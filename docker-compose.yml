@@ -1,16 +1,17 @@
-version: '3.8'
-
 services:
   evonet-studio:
-    build: .
+    build:
+      context: .
+      args:
+        INSTALL_GPU: "false"
     container_name: evonet-studio
     ports:
-      - "7860:7860" # Gradio UI
-      - "8000:8000" # API Deployment Server
+      - "7860:7860" # EvoNet-Studio Native Web UI (Zero-Gradio)
+      - "8000:8000" # EvoNetGateway Inference API Server
     volumes:
       - ./outputs:/app/outputs
+      - ./data:/app/data
       - ./dataset:/app/dataset
-    # Hardware acceleration mapping
     deploy:
       resources:
         reservations:
@@ -20,4 +21,5 @@ services:
               capabilities: [gpu]
     restart: unless-stopped
     environment:
-      - GRADIO_SERVER_NAME=0.0.0.0
+      - EVONET_HOST=0.0.0.0
+      - EVONET_PORT=7860

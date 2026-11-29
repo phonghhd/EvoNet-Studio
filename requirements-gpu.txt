@@ -1,0 +1,7 @@
+# Optional GPU / Deep Learning / Fast Fine-Tuning Acceleration
+# Recommended on Linux with NVIDIA CUDA (Python 3.10 - 3.13)
+-r requirements.txt
+vietnamese-ai[dl,fast,rag,export]>=31.3.0
+bitsandbytes>=0.43.0
+vllm>=0.6.0
+lm-eval>=0.4.0

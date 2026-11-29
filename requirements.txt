@@ -1,19 +1,11 @@
-gradio>=4.0.0
-vietnamese-ai
-unsloth[colab-new] @ git+https://github.com/unslothai/unsloth.git
-torch
-transformers
-trl
-datasets
-numpy
-pandas
-psutil
-pynvml
-evaluate
-rouge_score
-sentence-transformers
-PyPDF2
-fastapi
-uvicorn
-presidio-analyzer\npresidio-anonymizer\nspacy\nfastapi\nuvicorn\nCython\n
-pytest\nhttpx\n
+# EvoNet-Studio Core & Native Web Studio (Powered by vietnamese-ai v31.3.0)
+# Lightweight, CPU/Edge-ready, Zero-Gradio
+vietnamese-ai[api,llm]>=31.3.0
+pypdf>=3.0.0
+networkx>=2.6
+pillow>=10.0.0
+jinja2>=3.1.0
+python-multipart>=0.0.9
+huggingface-hub>=0.23.0
+httpx>=0.27.0
+pytest>=8.0.0

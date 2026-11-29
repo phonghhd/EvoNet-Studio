@@ -1,186 +1,161 @@
 <div align="center">
-  <h1>🚀 EvoNet-Studio Pro</h1>
-  <p><b>The Ultimate Open-Source AI Fine-Tuning & LLMOps Lifecycle Platform</b></p>
+  <h1>🚀 EvoNet-Studio Pro v2</h1>
+  <p><b>Pure Native AI Fine-Tuning &amp; LLMOps Lifecycle Platform — Zero-Gradio</b></p>
 
   <img src="https://img.shields.io/badge/Python-3.10%2B-blue" alt="Python Version">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="License">
-  <img src="https://img.shields.io/badge/Framework-vietnamese--ai-red" alt="Framework">
-  <img src="https://img.shields.io/badge/Accelerated_by-Unsloth-pink" alt="Unsloth">
+  <img src="https://img.shields.io/badge/Framework-vietnamese--ai%20v31.3.0-red" alt="Framework">
+  <img src="https://img.shields.io/badge/Architecture-Pure%20Native%20Zero--Gradio-purple" alt="Pure Native">
+  <img src="https://img.shields.io/badge/Offline%20%2F%20Air--Gapped-Ready-10b981" alt="Air-Gapped Ready">
 </div>
 
 ---
 
-EvoNet-Studio Pro is a cutting-edge, web-based (Gradio) interface designed to make Supervised Fine-Tuning (SFT), Reinforcement Learning (RLHF), and Model Deployment accessible, fast, and secure. Built on top of the robust [vietnamese-ai](https://github.com/phonghhd/vietnamese-ai) framework and optimized with **Unsloth**, this studio allows you to build, align, test, and deploy state-of-the-art Large Language Models (LLMs) and Vision-Language Models (VLMs) right from your local machine.
-
-## ✨ Super Features
+**EvoNet-Studio Pro v2** là nền tảng Web Studio quản trị toàn bộ vòng đời LLMOps thuần gốc (**Pure Native — Zero-Gradio**), được xây dựng trực tiếp trên sức mạnh của framework [**vietnamese-ai v31.3.0**](https://github.com/phonghhd/vietnamese-ai). Giao diện Dark Glassmorphism với **6 phân khu Sidebar** (tự động mở phân khu thứ 7 **Enterprise Admin** trên bản Doanh nghiệp) chạy trực tiếp trên **FastAPI + SSE Streaming**, hoàn toàn không phụ thuộc CDN ngoài và sẵn sàng triển khai On-Premise / Air-Gapped hoặc CPU/Edge Zero-GPU.
 
 [![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.20375290-blue?style=flat-square)](https://doi.org/10.5281/zenodo.20375290)
 
-[Kaggle Notebook](https://www.kaggle.com/code/phonglucian/no-code-evonet-studio-faster-llm-fine-tuning)
+---
 
-### 1. ⚖️ Alignment Tuning (RLHF)
-Move beyond basic SFT. EvoNet-Studio supports the holy trinity of AI alignment:
-- **DPO** (Direct Preference Optimization)
-- **ORPO** (Odds Ratio Preference Optimization) - *Highly VRAM efficient!*
-- **KTO** (Kahneman-Tversky Optimization)
+## ✨ 6 Phân Khu LLMOps Trên Lõi `vietnamese-ai` v31.3.0
 
-### 2. 🤖 Agentic & VLM Fine-Tuning
-- **Agent Tuning:** Train models to use external APIs and Tools via standard ReAct or function-calling formats (ChatML, Llama-3-Instruct).
-- **Vision-Language Models (VLM):** Built-in toggle to fine-tune multi-modal models like LLaVA or Qwen-VL using `FastVisionModel`.
+### 1. 📊 Tổng quan & Giám sát Hệ thống
+- **Zero-Dependency Monitoring:** Đo CPU/RAM trực tiếp qua `TheoDoiHeThong` (`/proc`) và GPU/VRAM/Nhiệt độ/Công suất qua `TheoDoiGPU` (NVML).
+- **Cost Engine (`MayTinhTien`):** Ước tính chi phí điện năng thực (Watt → kWh → VNĐ) và chi phí thuê GPU (USD).
+- **Async JobManager + SSE:** Mọi tác vụ nặng (Training, Agent Tuning, Synthesis, Benchmark, LoRA Merge, HF Push, Cloud Sync) chạy bất đồng bộ với `job_id`, tiến độ trực tiếp, log SSE thời gian thực và hỗ trợ hủy tác vụ.
+- **Observability:** Xuất trực tiếp chỉ số **Prometheus** (`/api/metrics`) và báo cáo minh bạch ranh giới tính năng (`bao_cao_ranh_gioi_he_thong`).
 
-### 3. 🧬 Data Synthesis (Knowledge Distillation)
-Stop scraping data! Use the integrated **Google Gemini API** (or OpenAI/Anthropic/Local LLMs) to dynamically generate high-quality `.jsonl` datasets (Alpaca/ChatML format) based on your custom prompt.
+### 2. 🧬 Dữ liệu, DataLake DVC & Data Defense
+- **DataLake & DVC (`HoDuLieu`, `QuanLyPhienBan`):** Quản lý lịch sử phiên bản tập dữ liệu, nạp bộ mẫu tiếng Việt sẵn có, upload `.jsonl/.json/.csv` hoặc xem trước trực tiếp từ HuggingFace Hub.
+- **Data Defense Đa tầng (`PhongThuDuLieu`, `CongChatLuongDauVao`, `KhienBaoVeHinhAnh`, `DataSanitizer`):**
+  - Phát hiện & cô lập **Sleeper Backdoor / Split-Payload Poisoning**.
+  - Tước bỏ ký tự độc hại **Unicode Trojan Bidi**, xóa trùng lặp/câu ngắn và tự động ẩn **PII/Secrets**.
+  - Quét & khử độc ảnh **CDR** (Polyglot, Decompression Bomb, LSB Stego).
+- **Data Synthesis (`SinhDuLieuTuDong` & `llm.wrappers`):** Sinh tập huấn luyện Alpaca/ChatML bằng chế độ Offline Self-Data hoặc kết nối Gemini (`google-genai`), OpenAI, Ollama, vLLM kèm nút **Fetch Models** tự động.
 
-### 4. 📚 RAG Studio
-Test your fine-tuned model's ability to extract facts from private documents:
-- Upload `.pdf` or `.txt` files.
-- The built-in Local Vector Database (`sentence-transformers`) chunks and embeds the document.
-- Chat with your model securely offline and verify its RAG capabilities.
+### 3. 🚀 Huấn luyện, Căn chỉnh & Cloud GPU Burst
+- **Bộ tinh chỉnh hợp nhất (`BoTinhChinhMoHinh`):** Hỗ trợ đầy đủ **SFT**, **CPT**, **DPO**, **cDPO**, **SimPO** (-50% VRAM không cần reference model), **ORPO**, **KTO**, **GRPO** (chuỗi tư duy `<think>`), **RLHF**, **Vision VLM**, **1.58-bit BitLoRA (`BitLoRALinear`)**, **DeepSpeed ZeRO-3** (tự sinh `ds_config.json`), kèm **LoRA / DoRA / rsLoRA**, `Warmup Steps`, `Max Seq Length`, **Sequence Packing** và **Unsloth 2x** khi có CUDA GPU.
+- **Dự toán VRAM (Anti-OOM Planner) & Training Presets:** Tự động tính toán VRAM dự kiến (Weights / LoRA / Activations) và gợi ý GPU trước khi bấm Train; nạp/lưu nhanh cấu hình Preset 1-click.
+- **ViAlign-SafeLoop (`VongLapCanChinhAnToan`):** Vòng lặp căn chỉnh liên tục chống suy giảm: lọc nhiễu 6 tín hiệu + Replay Buffer chống quên + Eval Gate tự động rollback.
+- **Cloud GPU Burst (`BoDieuPhoiTinhChinhXa`):** Lập kế hoạch Dry-Run hoặc đẩy tinh chỉnh từ xa lên **Modal Serverless GPU**, **SSH GPU nội bộ**, hoặc **Local Subprocess** với trần ngân sách USD và ẩn PII tự động.
+- **Experiment Tracker (`TheoDoiThiNghiem`):** Bảng so sánh lịch sử thí nghiệm trực quan kèm biểu đồ Loss SSE và nút đăng ký nhanh **→ Model Registry**.
 
-### 5. 📉 LLM-as-a-Judge & LLM Arena (DPO Synthesis)
-Ditch traditional Perplexity metrics. Use our built-in **LLM Arena** to blindly test two models side-by-side. Your votes are automatically saved as a high-quality DPO dataset (`outputs/arena_dpo_dataset.jsonl`). You can also use Gemini, GPT-4, or Claude to automatically grade your model's responses.
+### 4. 📚 RAG Studio, `.vaidb` HNSW & Workspaces
+- **Kho tri thức bền vững (`KhoTriThucVAIDB` + `RAGPipeline`):** Lưu trữ bền vững trong 1 tệp `.vaidb`, hỗ trợ nạp văn bản/PDF và xây dựng chỉ mục tìm kiếm lai **Hybrid + HNSW**.
+- **GraphRAG thực (`GraphExtractor` + `NetworkXStore`):** Tự động trích xuất thực thể & quan hệ và vẽ đồ thị tri thức trực tiếp trên HTML5 Canvas.
+- **Đánh giá RAGAS trực quan (`DanhGiaRAG`):** Hiển thị 5 thanh điểm trực quan (Tổng RAGAS, Faithfulness, Answer Relevancy, Context Precision, Context Recall) kèm thẻ trích dẫn nguồn.
+- **Multi-Workspace (`QuanLyPhienChatWorkspace`):** Quản lý đa không gian làm việc, lịch sử hội thoại và xuất tập DPO từ phản hồi người dùng.
 
-### 6. ✨ Auto-Prompt Optimizer (DSPy Style)
-Stop struggling with prompt engineering! Enter a basic idea (e.g., "A customer service bot") and our built-in Auto-Prompt Optimizer will use advanced Meta-Prompting to generate a highly structured, professional System Prompt (Role, Objective, Rules, Format) instantly.
+### 5. 🤖 Chat, Edge Inference, Agents & Workflow DAG
+- **Chat Streaming & Edge Zero-GPU (`DongCoSuyLuanEdge`):** Chạy ngay trên CPU/Edge (GGUF mmap + BPE) hoặc kết nối Ollama, Gemini, OpenAI, vLLM, HuggingFace; tích hợp **MemGPT (`HethongNhoMemGPT`)** gắn `.vaidb` và RAG Grounding.
+- **Auto-Prompt Optimizer (`MauPrompt`), Multi-Agent Swarm (`HeThongSwarm`) & Agent Tool-Calling Fine-Tuning:** Tối ưu System Prompt 4 phần, điều phối Planner → Executor → Reviewer, và tinh chỉnh Agent gọi công cụ theo chuẩn `ChatML`, `Llama-3-Instruct`, `OpenAI-JSON`.
+- **LLMOps DAG Builder (`DongChayDAG`, `NutCongViec`, `StudioKeoTha`):** Dựng và thực thi pipeline DAG theo thứ tự topological cùng template Classic ML.
+- **LLM Arena & Data Flywheel Correction Station:** So sánh mù A vs B (hỗ trợ đa Provider + nút Hòa/Tie), bảng chọn log lỗi (`score = -1`) để hiệu chỉnh thành cặp `Chosen/Rejected`, và lọc nhiễu 6 tín hiệu (`BoLocNhieuCapUuTien`).
 
-### 7. 🧹 Data Cleaning & Preprocessing Studio
-Garbage in, garbage out! Use the built-in Data Cleaner to instantly analyze your raw `.jsonl` datasets. It automatically detects and removes duplicate records, identifies missing keys, strips out overly short responses, and estimates total tokens to ensure your dataset is perfectly healthy before wasting VRAM on training.
-
-### 8. 📊 Automated Academic Benchmark Suite
-Stop guessing if your model is smart! We integrated `lm-eval` (HuggingFace Evaluation Harness) directly into EvoNet-Studio. Select your fine-tuned model, choose tests like **MMLU, GSM8k, or HellaSwag**, and run a rigorous academic benchmark locally to get objective scores.
-
-### 9. 🔄 Data Flywheel (Closed-Loop Telemetry)
-The Holy Grail of AI: A closed feedback loop! When deploying the model via our Native API, all chats are logged. External apps can send Thumbs Up/Down feedback to the `/v1/feedback` endpoint. Inside the **Telemetry Studio**, you can view bad responses, correct them manually, and instantly push them to your DPO Dataset to make your next model version smarter!
-
-### 10. ⚡ 1-Click Deployment (vLLM & Fallback)
-Once trained, deploy your model as a production-grade API server (`http://localhost:8000/v1/chat/completions`) with a single click.
-- **vLLM Engine:** For those with powerful GPUs, deploy with PagedAttention for maximum throughput.
-- **FastAPI Engine:** Native CPU/GPU fallback using standard Transformers (supports Production Telemetry).
-
-### 11. 🧩 Multi-LoRA MoE Router (LoRAX) & LoRA Manager
-Never suffer from Catastrophic Forgetting again! Instead of overwriting your base model, train isolated LoRA experts (e.g., Code, Math, Law). In the API Deployment tab, load your Base Model and pass a JSON dictionary of your LoRA adapters. The Native Server acts as a **Mixture-of-Experts (MoE) Router**, dynamically analyzing incoming prompts and hot-swapping the correct LoRA adapter in 0.01s before generating a response. Serve 50 experts from a single GPU without OOM!
-You can easily manage all your trained adapters using the dedicated **LoRA Manager** Tab.
-
-### 12. 🔄 Dynamic HuggingFace Hub Fetcher
-EvoNet-Studio is future-proof. Click the "Fetch Latest Models" button to instantly query the HuggingFace API and pull down the top trending models (e.g., latest Llama, Qwen, Gemma variants from Unsloth) straight into your training dropdowns.
-
-### 13. 📦 Model Merging, GGUF Export & Ollama Push
-Merge your trained LoRA adapters directly into the Base Model and instantly push the standalone model to the **HuggingFace Hub** to share with the world. You can also export the model to **GGUF** format and push it directly to **Ollama** with a single click to run on local CPU/Edge devices!
-
-### 14. 📚 Continued Pre-Training (CPT)
-Train your model on massive amounts of raw text (e.g., medical textbooks, legal documents) without formatting them into Q&A. The new CPT mode allows you to inject deep domain knowledge natively into the base model before you fine-tune it for conversation.
-
-### 15. ☁️ Cloud Workspace Sync (Backup & Restore)
-Never lose your precious datasets or fine-tuned weights! The Cloud Sync tab allows you to compress your entire `outputs/` folder and securely back it up to a Private HuggingFace Dataset repository. Switch computers? Just click "Restore Workspace" to pull everything down and pick up exactly where you left off.
+### 6. ⚡ Eval Gate, Model Registry, Edge Hub, Export & 1-Click Deployment
+- **Eval Gate 4 trục + Paired Bootstrap 95% CI (`CongKiemDinhMoHinh`):** Hiển thị trực quan badge `PROMOTE`/`REJECT`, khoảng tin cậy 95% CI và 5 thẻ điểm kiểm định.
+- **Đánh giá Thống kê, LLM-as-a-Judge & Academic Benchmarks:** Hỗ trợ `Perplexity`, `ROUGE-L`, `LLM-as-a-Judge` (thang 1-10), `BenchmarkRunner` tiếng Việt, `BoDoLuongDoiDau` và `lm-eval` (`mmlu`, `gsm8k`, `arc`, `hellaswag`, `truthfulqa`).
+- **AI Firewall & Red-Team (`TuongLuaBaoVeFramework`, `RedTeamSimulator`):** Chống Prompt Injection/Jailbreak bằng Aho-Corasick tốc độ cao.
+- **Model Registry (`QuanLyMoHinh`), LoRA Manager & Edge Model Hub 1-Click (`QuanLyMoHinhEdge`):** Quản lý version (`Register`/`Promote`/`Rollback`), bảng LoRA tương tác (`→ Dùng cho Merge` / `→ Thêm vào MoE`), và danh mục tải nhanh mô hình GGUF tiếng Việt gợi ý theo RAM máy.
+- **LoRA Merging, Export GGUF v3 (`XuatGGUF`) / ONNX (`XuatONNX`), HF Hub, Ollama & Cloud Sync:** Gộp LoRA vào base model, xuất GGUF v3/ONNX, đẩy lên HuggingFace Hub/Ollama, sao lưu/khôi phục `outputs/` an toàn bằng `tarfile` + `HfApi`.
+- **1-Click API Server (`EvoNetGateway`):** Triển khai chuẩn OpenAI (`/v1/chat/completions`, `/v1/feedback`, `/metrics`) hỗ trợ engine `edge`/`native`/`vllm`, Multi-LoRA MoE an toàn đa luồng, Canary A/B thật kèm sẵn **Python & cURL Snippets** sao chép 1-click.
 
 ---
 
-## 💼 Enterprise Features (Paid Version Only)
+## 💼 Phiên Bản Doanh Nghiệp (Enterprise Edition)
 
-For corporate environments and heavy workloads, the **EvoNet-Studio Enterprise Edition** includes:
-1. **API Key Gateway & Rate Limiting:** Prevent D-DoS and control token usage with internal API keys.
-2. **SSO & OAuth2 Integration:** 1-Click login via Google/Microsoft Azure AD for entire teams.
-3. **Multi-Node Distributed Training:** Seamlessly enable DeepSpeed ZeRO-3 to distribute heavy training across multiple physical GPU nodes.
-4. **GPU Cost Dashboard:** Real-time tracking of GPU uptime and estimated compute costs (in USD).
-5. **Canary & A/B Deployments:** Safely route a percentage of API traffic to a Challenger Model to test in production.
-6. **Hardware Lock & Auto PII Masking:** Compliance and security for sensitive data.
+Khi triển khai bản Enterprise (`app_enterprise.py`), Sidebar tự động mở phân khu thứ 7 **🏢 Enterprise Admin Console**:
+- **Chứng thư bản quyền ký số Schnorr RFC5114 (`vietnamese_ai.crypto.schnorr`):** Chống giả mạo payload, khóa phần cứng theo địa chỉ MAC và kiểm tra hạn sử dụng.
+- **Xác thực RBAC & Audit Log thật (`HeThongXacThuc`, `NhatKyHoatDong`):** Băm mật khẩu PBKDF2, phân quyền `admin`/`developer`/`viewer`, theo dõi nhật ký kiểm toán trực quan.
+- **Multi-Tenant SaaS & API Gateway (`NenTangDichVu`, `BoGioiHanTocDo`):** Quản lý tenant theo gói dịch vụ, cấp phát API Key, hạn mức token và giới hạn tốc độ chống DDoS.
+- **Auto PII Masking (`DataSanitizer`):** Ẩn danh dữ liệu nhạy cảm Việt Nam & quốc tế (CCCD, SĐT, Email, IP, Thẻ ngân hàng, Họ tên, Secrets).
+- **Đóng gói Cython:** Biên dịch phân hệ Enterprise sang binary `.so` cho triển khai On-Premise.
 
 ---
 
-## ⚙️ Installation
+## ⚙️ Cài Đặt & Khởi Chạy
 
-We provide an automated setup script that creates an optimized virtual environment:
+EvoNet-Studio hỗ trợ cài đặt **phân tầng**: chạy ngay bản Core/Edge trên mọi máy (không cần GPU), và tùy chọn cài thêm GPU/DL stack khi triển khai trên máy chủ NVIDIA CUDA.
 
 ```bash
-# 1. Clone the repository
+# 1. Clone mã nguồn
 git clone https://github.com/phonghhd/EvoNet-Studio.git
 cd EvoNet-Studio
 
-# 2. Run the setup script
+# 2. Cài đặt môi trường Core + vietnamese-ai v31.3.0 (nhanh, nhẹ, Zero-Gradio)
 bash setup.sh
 
-# 3. Activate the environment
+# (Tùy chọn) Cài thêm tăng tốc GPU / Unsloth / vLLM / lm-eval (Linux CUDA, Python 3.10-3.13):
+# bash setup.sh --gpu
+
+# 3. Kích hoạt môi trường ảo
 source venv/bin/activate
 
-# 4. Start the Studio!
-
-Bạn có thể khởi động EvoNet-Studio Pro bằng nhiều cách tùy theo nhu cầu bảo mật:
-
-**Chạy Cục bộ (Local - Khuyên dùng cho cá nhân):**
-```bash
+# 4. Khởi chạy EvoNet-Studio Pro (mặc định http://localhost:7860)
 python3 app.py
 ```
-*(Chỉ truy cập được từ máy tính của bạn thông qua `http://localhost:7860`)*
 
-**Chạy trên Cloud/Kaggle (Cần Public Link):**
-```bash
-python3 app.py --share
-```
-*(Tạo đường link `.gradio.live`. Lưu ý: Ai có link cũng có thể vào được!)*
+### Tùy chọn dòng lệnh
 
-**Chạy trên Cloud với Mật khẩu Bảo mật (Khuyên dùng):**
 ```bash
-python3 app.py --share --auth admin:matkhau123
+# Chạy với bảo mật HTTP Basic Auth
+python3 app.py --host 0.0.0.0 --port 7860 --auth admin:matkhau123
+
+# Chạy chế độ hoàn toàn Offline / Air-Gapped
+python3 app.py --offline
+
+# Kiểm tra trạng thái API nhanh sau khi khởi động
+curl http://127.0.0.1:7860/health
 ```
-*(Tạo link Public nhưng bị khóa bởi màn hình Đăng nhập. Thay đổi `admin:matkhau123` thành tài khoản và mật khẩu của bạn).*
 
 ---
 
-## 🐳 Docker Deployment (Enterprise / Cloud)
-
-For enterprise users looking to deploy EvoNet-Studio on cloud instances (AWS EC2, GCP, Azure) or local servers, we provide a production-ready Docker setup.
+## 🐳 Triển Khai Docker
 
 ```bash
-# 1. Clone the repository
-git clone https://github.com/phonghhd/EvoNet-Studio.git
-cd EvoNet-Studio
+# Bản Open-Source (Core/Edge mặc định)
+docker compose up -d --build
 
-# 2. Deploy with Docker Compose (requires NVIDIA Container Toolkit)
-docker-compose up -d --build
+# Build kèm full GPU stack
+docker build --build-arg INSTALL_GPU=true -t evonet-studio:gpu .
 ```
-
-**What this does:**
-- Automatically builds an isolated container using `pytorch:2.2.1-cuda12.1` as the base image.
-- Passes GPU passthrough to the container (`capabilities: [gpu]`).
-- Exposes port `7860` for the Studio UI and port `8000` for the API Deployment server.
-- Mounts local `/outputs` and `/dataset` directories to prevent data loss when the container restarts.
 
 ---
 
-## 🖥️ Hybrid Architecture (CPU / GPU)
+## 📁 Cấu Trúc Mã Nguồn
 
-EvoNet-Studio intelligently detects your hardware capabilities:
-- **GPU Present:** The system will dynamically load `Unsloth` kernels to perform 4-bit quantization fine-tuning, resulting in 2x faster training and 70% less VRAM usage.
-- **CPU Only:** The system gracefully falls back to native HuggingFace `transformers` and `trl`, allowing you to develop, test, and run the entire pipeline even without a dedicated graphics card.
+```text
+EvoNet-Studio/
+├── app.py                        # Entry point Open-Source (FastAPI + Uvicorn, cổng 7860)
+├── evonet_studio/
+│   ├── engine.py                 # Facade StudioEngine điều phối toàn bộ dịch vụ
+│   ├── server.py                 # 1-Click Production API Server (EvoNetGateway, OpenAI-compatible)
+│   ├── core/                     # StudioConfig & Async JobManager (SSE)
+│   ├── services/                 # 7 domain services gọi trực tiếp vietnamese-ai v31.3.0
+│   ├── api/app_factory.py        # Toàn bộ REST & SSE API endpoints
+│   └── web/                      # Frontend HTML/CSS/JS thuần (Zero-CDN, Air-Gapped)
+├── docs/                         # Tài liệu Open-Source & Enterprise
+├── requirements.txt              # Gói Core/Edge nhẹ (Zero-Gradio)
+├── requirements-gpu.txt          # Gói tăng tốc GPU tùy chọn (Unsloth, vLLM, lm-eval)
+├── setup.sh                      # Script cài đặt phân tầng tự động
+├── Dockerfile & docker-compose.yml
+└── LICENSE                       # MIT License
+```
 
-## 📚 Official Documentation
+---
 
-Tài liệu hướng dẫn chi tiết dành cho các phiên bản của EvoNet-Studio:
-- [📖 Hướng Dẫn Bản Open-Source Miễn Phí (Github)](docs/Open_Source_Guide.md)
-- [🏢 Tài Liệu Vận Hành Bản Enterprise (Doanh Nghiệp)](docs/Enterprise_Manual.md)
+## 📚 Tài Liệu Chính Thức
 
-## 🚀 Future Roadmap
-
-EvoNet-Studio is constantly evolving. In the upcoming Q3/Q4 releases, we are planning to introduce:
-- **Apple Silicon (MPS) Optimization:** Enhanced hardware acceleration for MacOS users without NVIDIA cards.
-- **Llama.cpp WebUI Integration:** Connect directly to local model management interfaces for smoother execution.
-- **Multi-Tenant Architecture (Enterprise):** True SaaS-ready architecture allowing a single installation to serve multiple isolated departments.
-- **Advanced RAG Evaluation Suites (Enterprise):** Built-in RAG measurement tools (RAGAS, TruLens) directly on the dashboard to score AI factual accuracy.
-
-## 🤝 Contributing
-
-Contributions are welcome! If you'd like to add support for new Alignment algorithms, better UI elements, or new Deployment engines, feel free to submit a Pull Request.
+- [📚 Trung Tâm Tài Liệu (Documentation Hub)](docs/README.md)
+- [📖 Hướng Dẫn Bản Open-Source](docs/Open_Source_Guide.md)
+- [🏢 Tài Liệu Vận Hành Bản Enterprise](docs/Enterprise_Manual.md)
 
 ## 📜 License
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+Dự án phát hành theo giấy phép MIT — xem tệp [LICENSE](LICENSE).
 
 ---
 
-## 💖 Support & Donate (Ủng hộ dự án)
-
-Nếu bạn thấy **EvoNet-Studio Pro** hữu ích cho công việc, học tập của bạn, hãy cân nhắc ủng hộ (donate) để tiếp thêm động lực cho chúng tôi duy trì và phát triển thêm nhiều siêu tính năng mới trong tương lai!
-
-Mọi sự đóng góp dù nhỏ nhất đều là nguồn động viên vô giá đối với những người làm mã nguồn mở.
+## 💖 Ủng Hộ Dự Án (Donate)
 
 - **Ngân hàng:** MB BANK
 - **Số tài khoản:** 0948622661
@@ -188,5 +163,3 @@ Mọi sự đóng góp dù nhỏ nhất đều là nguồn động viên vô gi�
 - **Nội dung:** Donate EvoNet Studio
 
 <img src="QR.jpg" alt="QR Code Donate" width="200"/>
-
-Cảm ơn bạn rất nhiều vì đã đồng hành cùng sự phát triển của Trí tuệ Nhân tạo Việt Nam! 🇻🇳
