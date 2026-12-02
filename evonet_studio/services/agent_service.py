@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
+import json
 import threading
 import time
 from pathlib import Path
@@ -64,8 +66,13 @@ class AgentService:
         self.loaded_chat_tokenizer: Optional[Any] = None
         self.loaded_model_info: Dict[str, Any] = {"backend": "none", "model": None}
 
-        # Persistent MemGPT memory linked directly to KhoTriThucVAIDB
-        self.memgpt = HethongNhoMemGPT(
+        # Per-user / per-session isolated MemGPT & API wrapper storage (prevents cross-user leakage in Enterprise)
+        self._session_lock = threading.RLock()
+        self._max_sessions = 128
+        self._memgpt_sessions: "OrderedDict[str, HethongNhoMemGPT]" = OrderedDict()
+        self._session_wrappers: "OrderedDict[str, Any]" = OrderedDict()
+        self._session_model_info: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+        self._memgpt_sessions["default"] = HethongNhoMemGPT(
             system_prompt="Bạn là trợ lý AI của EvoNet-Studio (vietnamese-ai v31.3.0).",
             max_core_tokens=2000,
             vector_store=rag_service.rag_pipeline.csdl_vector,
@@ -79,6 +86,44 @@ class AgentService:
             {"id": "eval_gate", "type": "eval_gate", "label": "Kiểm định Eval Gate 4 Trục"},
         ]
 
+    @property
+    def memgpt(self) -> HethongNhoMemGPT:
+        """Backwards-compatible accessor for the default session's MemGPT instance."""
+        return self.get_memgpt("default")
+
+    def get_memgpt(self, session_key: str = "default") -> HethongNhoMemGPT:
+        """Return an isolated MemGPT memory instance scoped strictly to `session_key`."""
+        key = (session_key or "default").strip() or "default"
+        with self._session_lock:
+            existing = self._memgpt_sessions.get(key)
+            if existing is not None:
+                self._memgpt_sessions.move_to_end(key)
+                return existing
+            # Dedicated vector_store only for default OSS session; multi-user Enterprise sessions keep memory isolated in RAM
+            vs = self.rag_service.rag_pipeline.csdl_vector if key == "default" else None
+            inst = HethongNhoMemGPT(
+                system_prompt="Bạn là trợ lý AI của EvoNet-Studio (vietnamese-ai v31.3.0).",
+                max_core_tokens=2000,
+                vector_store=vs,
+            )
+            self._memgpt_sessions[key] = inst
+            while len(self._memgpt_sessions) > max(2, self._max_sessions):
+                oldest_k, oldest_val = self._memgpt_sessions.popitem(last=False)
+                if oldest_k == "default":
+                    # Preserve the real default session without overwriting it with the newly created session
+                    self._memgpt_sessions["default"] = oldest_val
+                    if len(self._memgpt_sessions) <= 2:
+                        break
+                    continue
+            return inst
+
+    def get_loaded_model_info(self, session_key: str = "default") -> Dict[str, Any]:
+        key = (session_key or "default").strip() or "default"
+        with self._session_lock:
+            if key != "default" and key in self._session_model_info:
+                return dict(self._session_model_info[key])
+            return dict(self.loaded_model_info)
+
     # ------------------------------------------------------------------
     # Chat & Edge Inference
     # ------------------------------------------------------------------
@@ -89,20 +134,33 @@ class AgentService:
         provider: str = "",
         api_key: str = "",
         base_url: str = "",
+        session_key: str = "default",
     ) -> str:
         backend_norm = backend.lower().strip()
+        key = (session_key or "default").strip() or "default"
         try:
             if backend_norm in ("gemini", "openai", "ollama", "vllm") or provider:
                 prov = provider or backend_norm
-                self.api_llm_wrapper = self.data_service.build_llm_wrapper(
+                wrapper = self.data_service.build_llm_wrapper(
                     prov,
                     api_key=api_key,
                     model_name=model_path,
                     base_url=base_url or None,
                 )
-                self.edge_engine = None
-                self.loaded_chat_model = None
-                self.loaded_model_info = {"backend": f"api:{prov}", "model": model_path}
+                info = {"backend": f"api:{prov}", "model": model_path}
+                with self._session_lock:
+                    if key == "default":
+                        self.api_llm_wrapper = wrapper
+                        self.edge_engine = None
+                        self.loaded_chat_model = None
+                        self.loaded_model_info = info
+                    else:
+                        self._session_wrappers[key] = wrapper
+                        self._session_model_info[key] = info
+                        self._session_wrappers.move_to_end(key)
+                        while len(self._session_wrappers) > self._max_sessions:
+                            old_k, _ = self._session_wrappers.popitem(last=False)
+                            self._session_model_info.pop(old_k, None)
                 return f"Connected {prov} model '{model_path}' successfully!"
 
             if backend_norm == "edge" or model_path.endswith(".gguf"):
@@ -111,12 +169,17 @@ class AgentService:
                     duong_dan_mo_hinh=p if (p and p.exists()) else None,
                     rag_pipeline=self.rag_service.rag_pipeline,
                 )
-                self.api_llm_wrapper = None
-                self.loaded_chat_model = None
-                self.loaded_model_info = {
-                    "backend": "vietnamese_ai.DongCoSuyLuanEdge",
-                    "model": str(p) if (p and p.exists()) else "micro-core-edge",
-                }
+                with self._session_lock:
+                    if key == "default":
+                        self.api_llm_wrapper = None
+                    else:
+                        self._session_wrappers.pop(key, None)
+                        self._session_model_info.pop(key, None)
+                    self.loaded_chat_model = None
+                    self.loaded_model_info = {
+                        "backend": "vietnamese_ai.DongCoSuyLuanEdge",
+                        "model": str(p) if (p and p.exists()) else "micro-core-edge",
+                    }
                 return f"Loaded Edge Zero-GPU Engine ({self.loaded_model_info['model']}) successfully!"
 
             # Native Transformers fallback when PyTorch/Transformers is installed
@@ -126,7 +189,12 @@ class AgentService:
             kwargs: Dict[str, Any] = {}
             if torch.cuda.is_available():
                 kwargs["device_map"] = "auto"
-                kwargs["load_in_4bit"] = True
+                try:
+                    from transformers import BitsAndBytesConfig
+
+                    kwargs["quantization_config"] = BitsAndBytesConfig(load_in_4bit=True)
+                except Exception:
+                    kwargs["load_in_4bit"] = True
             self.loaded_chat_tokenizer = AutoTokenizer.from_pretrained(model_path)
             self.loaded_chat_model = AutoModelForCausalLM.from_pretrained(model_path, **kwargs)
             self.edge_engine = None
@@ -143,9 +211,16 @@ class AgentService:
         enable_memgpt: bool = False,
         enable_rag: bool = False,
         show_speed: bool = True,
+        session_key: str = "default",
     ) -> Iterator[str]:
         history = history or []
         start_time = time.time()
+        key = (session_key or "default").strip() or "default"
+        session_memgpt = self.get_memgpt(key) if enable_memgpt else None
+
+        with self._session_lock:
+            active_wrapper = self._session_wrappers.get(key) if key != "default" else self.api_llm_wrapper
+            active_model_info = self._session_model_info.get(key) if (key != "default" and key in self._session_model_info) else self.loaded_model_info
 
         context_prefix = ""
         if enable_rag:
@@ -162,11 +237,16 @@ class AgentService:
                 pass
 
         prompt_parts: List[str] = []
-        if enable_memgpt:
-            self.memgpt.them_tin_nhan("user", message)
-            for msg in self.memgpt.lich_su:
+        if enable_memgpt and session_memgpt is not None:
+            session_memgpt.them_tin_nhan("user", message)
+            history_msgs = list(session_memgpt.lich_su)
+            for idx, msg in enumerate(history_msgs):
                 role = "Assistant" if msg["role"] == "assistant" else msg["role"].capitalize()
-                prompt_parts.append(f"{role}: {msg['content']}")
+                content = msg["content"]
+                # Preserve RAG context when both MemGPT and RAG are enabled simultaneously
+                if context_prefix and idx == len(history_msgs) - 1 and msg["role"] == "user":
+                    content = f"{context_prefix}{content}"
+                prompt_parts.append(f"{role}: {content}")
         else:
             for turn in history:
                 if isinstance(turn, dict):
@@ -177,8 +257,8 @@ class AgentService:
 
         full_prompt = "\n".join(prompt_parts) + "\nAssistant:"
 
-        # 1. Transformers model streaming
-        if self.loaded_chat_model is not None and self.loaded_chat_tokenizer is not None:
+        # 1. Transformers model streaming (with deadlock-proof streamer.end() in finally)
+        if active_wrapper is None and self.loaded_chat_model is not None and self.loaded_chat_tokenizer is not None:
             try:
                 from transformers import TextIteratorStreamer
 
@@ -188,16 +268,41 @@ class AgentService:
                 streamer = TextIteratorStreamer(
                     self.loaded_chat_tokenizer, skip_prompt=True, skip_special_tokens=True
                 )
-                gen_kwargs = dict(inputs, streamer=streamer, max_new_tokens=512, temperature=0.7, top_p=0.9)
-                threading.Thread(target=self.loaded_chat_model.generate, kwargs=gen_kwargs, daemon=True).start()
+                gen_kwargs = dict(
+                    inputs,
+                    streamer=streamer,
+                    max_new_tokens=512,
+                    do_sample=True,
+                    temperature=0.7,
+                    top_p=0.9,
+                )
+                gen_error: List[Optional[Exception]] = [None]
+
+                def _run_generate() -> None:
+                    try:
+                        self.loaded_chat_model.generate(**gen_kwargs)
+                    except Exception as exc:
+                        gen_error[0] = exc
+                    finally:
+                        try:
+                            streamer.end()
+                        except Exception:
+                            pass
+
+                gen_thread = threading.Thread(target=_run_generate, daemon=True)
+                gen_thread.start()
                 generated = ""
                 tokens = 0
                 for chunk in streamer:
                     generated += chunk
                     tokens += 1
                     yield generated
-                if enable_memgpt:
-                    self.memgpt.them_tin_nhan("assistant", generated)
+                gen_thread.join(timeout=2.0)
+                if gen_error[0] is not None:
+                    yield f"{generated}\n\nError during generation: {gen_error[0]}" if generated else f"Error during generation: {gen_error[0]}"
+                    return
+                if enable_memgpt and session_memgpt is not None:
+                    session_memgpt.them_tin_nhan("assistant", generated)
                 if show_speed and tokens > 0:
                     elapsed = max(1e-4, time.time() - start_time)
                     yield generated + f"\n\n*(Speed: {tokens / elapsed:.2f} tokens/sec)*"
@@ -206,16 +311,16 @@ class AgentService:
                 yield f"Error during generation: {exc}"
                 return
 
-        # 2. API LLM Wrapper
-        if self.api_llm_wrapper is not None:
+        # 2. Per-Session API LLM Wrapper
+        if active_wrapper is not None:
             try:
-                reply = self.api_llm_wrapper.sinh_van_ban(full_prompt)
-                if enable_memgpt:
-                    self.memgpt.them_tin_nhan("assistant", reply)
+                reply = active_wrapper.sinh_van_ban(full_prompt)
+                if enable_memgpt and session_memgpt is not None:
+                    session_memgpt.them_tin_nhan("assistant", reply)
                 if show_speed:
                     elapsed = max(1e-4, time.time() - start_time)
                     words = max(1, len(reply.split()))
-                    reply += f"\n\n*(Speed: {words / elapsed:.2f} tok/s — {self.loaded_model_info['backend']})*"
+                    reply += f"\n\n*(Speed: {words / elapsed:.2f} tok/s — {active_model_info['backend']})*"
                 yield reply
                 return
             except Exception as exc:
@@ -239,18 +344,20 @@ class AgentService:
                     tokens += 1
                     yield acc
                 reply = acc
-                if enable_memgpt:
-                    self.memgpt.them_tin_nhan("assistant", reply)
+                if enable_memgpt and session_memgpt is not None:
+                    session_memgpt.them_tin_nhan("assistant", reply)
                 if show_speed and tokens > 0:
                     elapsed = max(1e-4, time.time() - start_time)
                     yield reply + f"\n\n*(Speed: {tokens / elapsed:.2f} tokens/sec — Edge Native)*"
                 return
 
-            if enable_memgpt:
-                self.memgpt.them_tin_nhan("assistant", reply)
+            if enable_memgpt and session_memgpt is not None:
+                session_memgpt.them_tin_nhan("assistant", reply)
             if show_speed:
                 elapsed = max(1e-4, time.time() - start_time)
                 yield reply + f"\n\n*(Elapsed: {elapsed:.2f}s — Edge RAG)*"
+            else:
+                yield reply
         except Exception as exc:
             yield f"Edge Inference Error: {exc}"
 
@@ -366,35 +473,104 @@ class AgentService:
             ntype = spec.get("type", "data_ingest")
 
             def _fn(**ctx: Any) -> Dict[str, Any]:
+                prev = ctx.get(in_key, {}) if in_key else {}
+                if not isinstance(prev, dict):
+                    prev = {}
+
                 if ntype == "data_ingest":
                     raw = ctx.get("dataset_sample") or (
                         '{"instruction": "Chính sách bảo mật là gì?", "output": "Tuân thủ Nghị định 13/2023/NĐ-CP."}\n'
                         '{"instruction": "Thời giờ làm việc?", "output": "Không quá 8 giờ/ngày và 48 giờ/tuần."}'
                     )
                     return {out_key: {"status": "ok", "lines": len(raw.splitlines()), "raw": raw}}
+
                 if ntype == "data_defense":
-                    prev = ctx.get(in_key, {}) if in_key else {}
-                    raw = prev.get("raw") or ctx.get("dataset_sample") or '{"text": "Mẫu dữ liệu sạch tiếng Việt"}'
+                    raw = str(prev.get("raw") or ctx.get("dataset_sample") or '{"text": "Mẫu dữ liệu sạch tiếng Việt"}')
                     report = self.data_service.scan_dataset_content(raw, fmt="jsonl")
-                    return {out_key: {"status": "ok", "defense": report}}
+                    # Extract clean textual content for downstream RAG indexing
+                    clean_chunks: List[str] = []
+                    for line in raw.splitlines():
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            obj = json.loads(line)
+                            if isinstance(obj, dict):
+                                parts = [
+                                    str(obj.get(k, "")).strip()
+                                    for k in ("instruction", "input", "output", "prompt", "chosen", "text")
+                                    if obj.get(k)
+                                ]
+                                if parts:
+                                    clean_chunks.append(" — ".join(parts))
+                                continue
+                        except json.JSONDecodeError:
+                            pass
+                        clean_chunks.append(line)
+                    cleaned_text = "\n".join(clean_chunks) if clean_chunks else raw
+                    return {
+                        out_key: {
+                            "status": "ok",
+                            "defense": report,
+                            "raw": raw,
+                            "cleaned_text": cleaned_text,
+                        }
+                    }
+
                 if ntype == "rag_index":
+                    upstream_text = str(
+                        prev.get("cleaned_text")
+                        or prev.get("raw")
+                        or ctx.get("dataset_sample")
+                        or ""
+                    ).strip()
+                    if not upstream_text:
+                        upstream_text = "EvoNet-Studio tích hợp KhoTriThucVAIDB và HNSW cho RAG tốc độ cao."
                     res = self.rag_service.ingest_text(
                         doc_id=f"dag_{spec.get('id', 'doc')}",
-                        text="EvoNet-Studio tích hợp KhoTriThucVAIDB và HNSW cho RAG tốc độ cao.",
+                        text=upstream_text,
                     )
-                    return {out_key: {"status": "ok", "rag": res}}
+                    return {
+                        out_key: {
+                            "status": "ok",
+                            "ingested_chars": len(upstream_text),
+                            "rag": res,
+                            "cleaned_text": upstream_text,
+                        }
+                    }
+
                 if ntype == "eval_gate":
                     from vietnamese_ai.fine_tuning.eval_gate import CongKiemDinhMoHinh
 
                     gate = CongKiemDinhMoHinh()
-                    metrics = gate.danh_gia_mot_mo_hinh(
-                        lambda q: "Theo quy định pháp luật hiện hành, yêu cầu cần tuân thủ đầy đủ căn cứ.",
-                        gioi_han_mau=4,
-                    )
-                    return {out_key: {"status": "ok", "eval_gate": metrics}}
+
+                    def _studio_model_fn(question: str) -> Dict[str, Any]:
+                        rag_res = self.rag_service.query(question, top_k=3, evaluate_ragas=False)
+                        ans = str(rag_res.get("answer") or "").strip()
+                        if not ans:
+                            for partial in self.chat_inference_stream(
+                                question, enable_rag=False, enable_memgpt=False, show_speed=False
+                            ):
+                                ans = partial
+                        return {"tra_loi": ans, "nguon": rag_res.get("sources", [])}
+
+                    metrics = gate.danh_gia_mot_mo_hinh(_studio_model_fn, gioi_han_mau=4)
+                    return {out_key: {"status": "ok", "eval_gate": metrics, "upstream": prev.get("status")}}
+
                 if ntype == "swarm_review":
-                    sw = self.run_swarm("Đánh giá quy trình LLMOps DAG")
-                    return {out_key: {"status": "ok", "swarm": sw["message"][:240]}}
+                    upstream_summary = json.dumps(
+                        {k: v for k, v in prev.items() if k != "raw"},
+                        ensure_ascii=False,
+                        default=str,
+                    )[:400]
+                    task_prompt = (
+                        f"Đánh giá kết quả bước trước trong LLMOps DAG: {upstream_summary}"
+                        if upstream_summary and upstream_summary != "{}"
+                        else "Đánh giá quy trình LLMOps DAG"
+                    )
+                    sw = self.run_swarm(task_prompt)
+                    return {out_key: {"status": "ok", "swarm": sw["message"][:240], "reviewed_input": task_prompt[:160]}}
+
                 return {out_key: {"status": "ok", "type": ntype}}
 
             return _fn

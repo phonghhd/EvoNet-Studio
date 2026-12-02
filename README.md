@@ -31,10 +31,12 @@
   - Phát hiện & cô lập **Sleeper Backdoor / Split-Payload Poisoning**.
   - Tước bỏ ký tự độc hại **Unicode Trojan Bidi**, xóa trùng lặp/câu ngắn và tự động ẩn **PII/Secrets**.
   - Quét & khử độc ảnh **CDR** (Polyglot, Decompression Bomb, LSB Stego).
+- **Data Recipes 1-Click (PDF/TXT/MD/CSV → Dataset Fine-Tuning):** Kéo thả hoặc dán tài liệu thô để tự tách chunk và sinh tập **SFT Hỏi-Đáp**, **GRPO Reasoning (`<think>`)**, hoặc **DPO Pairs**, tự động ẩn PII/diệt Trojan Bidi và commit vào DataLake.
 - **Data Synthesis (`SinhDuLieuTuDong` & `llm.wrappers`):** Sinh tập huấn luyện Alpaca/ChatML bằng chế độ Offline Self-Data hoặc kết nối Gemini (`google-genai`), OpenAI, Ollama, vLLM kèm nút **Fetch Models** tự động.
 
 ### 3. 🚀 Huấn luyện, Căn chỉnh & Cloud GPU Burst
-- **Bộ tinh chỉnh hợp nhất (`BoTinhChinhMoHinh`):** Hỗ trợ đầy đủ **SFT**, **CPT**, **DPO**, **cDPO**, **SimPO** (-50% VRAM không cần reference model), **ORPO**, **KTO**, **GRPO** (chuỗi tư duy `<think>`), **RLHF**, **Vision VLM**, **1.58-bit BitLoRA (`BitLoRALinear`)**, **DeepSpeed ZeRO-3** (tự sinh `ds_config.json`), kèm **LoRA / DoRA / rsLoRA**, `Warmup Steps`, `Max Seq Length`, **Sequence Packing** và **Unsloth 2x** khi có CUDA GPU.
+- **Bộ tinh chỉnh hợp nhất (`BoTinhChinhMoHinh`) + Tối ưu Unsloth-Grade (`training_accelerator`):** Hỗ trợ đầy đủ **SFT**, **CPT**, **DPO**, **cDPO**, **SimPO** (-50% VRAM), **ORPO**, **KTO**, **GRPO**, **RLHF**, **Vision VLM**, **1.58-bit BitLoRA**, **DeepSpeed ZeRO-3**, kèm các công tắc tối ưu trực tiếp từ lõi `vietnamese-ai`: **`train_on_responses_only` (Mask Prompt `-100`)**, **Chunked Cross-Entropy (`HamMatMatPhanManh`)**, **Padding-Free Sequence Packing (`BoGopChuoi`)**, **GaLore Optimizer (`BoToiUuGaLore`)** và **Unsloth 2x** trên GPU.
+- **Chat Template Visual Debugger, GRPO Reward Studio & Speed Benchmark:** Xem trước từng phân đoạn **Prompt bị Mask vs Assistant tính Loss** (`ChatML`, `Llama-3`, `Gemma`, `DeepSeek-R1`, `Alpaca`), dựng & chấm thử **GRPO Reward + Group Relative Advantage** trực tiếp trên nhiều ứng viên, và chạy vi-benchmark tốc độ phần cứng/KV-Cache.
 - **Dự toán VRAM (Anti-OOM Planner) & Training Presets:** Tự động tính toán VRAM dự kiến (Weights / LoRA / Activations) và gợi ý GPU trước khi bấm Train; nạp/lưu nhanh cấu hình Preset 1-click.
 - **ViAlign-SafeLoop (`VongLapCanChinhAnToan`):** Vòng lặp căn chỉnh liên tục chống suy giảm: lọc nhiễu 6 tín hiệu + Replay Buffer chống quên + Eval Gate tự động rollback.
 - **Cloud GPU Burst (`BoDieuPhoiTinhChinhXa`):** Lập kế hoạch Dry-Run hoặc đẩy tinh chỉnh từ xa lên **Modal Serverless GPU**, **SSH GPU nội bộ**, hoặc **Local Subprocess** với trần ngân sách USD và ẩn PII tự động.
@@ -50,26 +52,34 @@
 - **Chat Streaming & Edge Zero-GPU (`DongCoSuyLuanEdge`):** Chạy ngay trên CPU/Edge (GGUF mmap + BPE) hoặc kết nối Ollama, Gemini, OpenAI, vLLM, HuggingFace; tích hợp **MemGPT (`HethongNhoMemGPT`)** gắn `.vaidb` và RAG Grounding.
 - **Auto-Prompt Optimizer (`MauPrompt`), Multi-Agent Swarm (`HeThongSwarm`) & Agent Tool-Calling Fine-Tuning:** Tối ưu System Prompt 4 phần, điều phối Planner → Executor → Reviewer, và tinh chỉnh Agent gọi công cụ theo chuẩn `ChatML`, `Llama-3-Instruct`, `OpenAI-JSON`.
 - **LLMOps DAG Builder (`DongChayDAG`, `NutCongViec`, `StudioKeoTha`):** Dựng và thực thi pipeline DAG theo thứ tự topological cùng template Classic ML.
-- **LLM Arena & Data Flywheel Correction Station:** So sánh mù A vs B (hỗ trợ đa Provider + nút Hòa/Tie), bảng chọn log lỗi (`score = -1`) để hiệu chỉnh thành cặp `Chosen/Rejected`, và lọc nhiễu 6 tín hiệu (`BoLocNhieuCapUuTien`).
+- **Base vs Fine-Tuned Playground, LLM Arena & Data Flywheel Correction Station:** So sánh song song **Base Model vs Checkpoint/LoRA vừa train** với bộ chỉnh nóng `Temperature / Top-P / Min-P / Repeat Penalty` và đo `tok/s`, bảng chọn log lỗi (`score = -1`) để hiệu chỉnh `Chosen/Rejected`, và lọc nhiễu 6 tín hiệu (`BoLocNhieuCapUuTien`).
 
 ### 6. ⚡ Eval Gate, Model Registry, Edge Hub, Export & 1-Click Deployment
 - **Eval Gate 4 trục + Paired Bootstrap 95% CI (`CongKiemDinhMoHinh`):** Hiển thị trực quan badge `PROMOTE`/`REJECT`, khoảng tin cậy 95% CI và 5 thẻ điểm kiểm định.
 - **Đánh giá Thống kê, LLM-as-a-Judge & Academic Benchmarks:** Hỗ trợ `Perplexity`, `ROUGE-L`, `LLM-as-a-Judge` (thang 1-10), `BenchmarkRunner` tiếng Việt, `BoDoLuongDoiDau` và `lm-eval` (`mmlu`, `gsm8k`, `arc`, `hellaswag`, `truthfulqa`).
 - **AI Firewall & Red-Team (`TuongLuaBaoVeFramework`, `RedTeamSimulator`):** Chống Prompt Injection/Jailbreak bằng Aho-Corasick tốc độ cao.
 - **Model Registry (`QuanLyMoHinh`), LoRA Manager & Edge Model Hub 1-Click (`QuanLyMoHinhEdge`):** Quản lý version (`Register`/`Promote`/`Rollback`), bảng LoRA tương tác (`→ Dùng cho Merge` / `→ Thêm vào MoE`), và danh mục tải nhanh mô hình GGUF tiếng Việt gợi ý theo RAM máy.
-- **LoRA Merging, Export GGUF v3 (`XuatGGUF`) / ONNX (`XuatONNX`), HF Hub, Ollama & Cloud Sync:** Gộp LoRA vào base model, xuất GGUF v3/ONNX, đẩy lên HuggingFace Hub/Ollama, sao lưu/khôi phục `outputs/` an toàn bằng `tarfile` + `HfApi`.
-- **1-Click API Server (`EvoNetGateway`):** Triển khai chuẩn OpenAI (`/v1/chat/completions`, `/v1/feedback`, `/metrics`) hỗ trợ engine `edge`/`native`/`vllm`, Multi-LoRA MoE an toàn đa luồng, Canary A/B thật kèm sẵn **Python & cURL Snippets** sao chép 1-click.
+- **LoRA Merging, Multi-Quant GGUF Matrix (`q4_k_m`/`q5_k_m`/`q8_0`/`f16`), ONNX (`XuatONNX`), Storage Manager & Cloud Sync:** Gộp LoRA vào base model, xuất đồng loạt nhiều mức GGUF v3/ONNX, quản lý & dọn dung lượng checkpoints an toàn trong sandbox, đẩy lên HuggingFace Hub/Ollama và sao lưu/khôi phục `outputs/`.
+- **1-Click API Server (`EvoNetGateway`) & IDE Coding Agent Bridge:** Triển khai chuẩn OpenAI (`/v1/chat/completions` SSE Streaming, `/v1/feedback`, `/metrics`) kèm cấu hình copy 1-click cho **Python, cURL, Cursor, Continue.dev, Cline và Claude Code / Aider**.
 
 ---
 
-## 💼 Phiên Bản Doanh Nghiệp (Enterprise Edition)
+## 💼 So Sánh Phiên Bản Open-Source vs Enterprise
 
-Khi triển khai bản Enterprise (`app_enterprise.py`), Sidebar tự động mở phân khu thứ 7 **🏢 Enterprise Admin Console**:
-- **Chứng thư bản quyền ký số Schnorr RFC5114 (`vietnamese_ai.crypto.schnorr`):** Chống giả mạo payload, khóa phần cứng theo địa chỉ MAC và kiểm tra hạn sử dụng.
-- **Xác thực RBAC & Audit Log thật (`HeThongXacThuc`, `NhatKyHoatDong`):** Băm mật khẩu PBKDF2, phân quyền `admin`/`developer`/`viewer`, theo dõi nhật ký kiểm toán trực quan.
-- **Multi-Tenant SaaS & API Gateway (`NenTangDichVu`, `BoGioiHanTocDo`):** Quản lý tenant theo gói dịch vụ, cấp phát API Key, hạn mức token và giới hạn tốc độ chống DDoS.
-- **Auto PII Masking (`DataSanitizer`):** Ẩn danh dữ liệu nhạy cảm Việt Nam & quốc tế (CCCD, SĐT, Email, IP, Thẻ ngân hàng, Họ tên, Secrets).
-- **Đóng gói Cython:** Biên dịch phân hệ Enterprise sang binary `.so` cho triển khai On-Premise.
+| Tính năng | Open-Source (MIT — Miễn phí) | Enterprise Edition (Thương mại) |
+|---|---|---|
+| 6 phân khu LLMOps Pure Native (Data Defense, Train, RAG `.vaidb`, Agents/DAG, Eval Gate, Deploy) | ✅ Đầy đủ | ✅ Đầy đủ |
+| 1-Click OpenAI API Server (SSE Streaming + `--api-key`) & HTTP Basic Auth | ✅ Có sẵn | ✅ Nâng cấp Real Gateway |
+| Global RBAC Middleware (`admin`/`developer`/`viewer`) + Quản trị User PBKDF2 | ❌ | ✅ Bắt buộc trên mọi `/api/*` |
+| Chứng thư bản quyền **Schnorr RFC5114** (Verify-Only, Hot-Reload, Signed CRL) | ❌ | ✅ 1 máy (Pro Personal) / tối đa 5 máy (Team/Enterprise) |
+| Tài khoản Khách hàng (`/account`) tự gỡ máy cũ → kích hoạt máy mới 1-Click | ❌ | ✅ Quản lý Device Slots & CRL tức thì |
+| SQLite Persistent API Keys + Token Quota + Auto PII Masking + AI Firewall Gateway | ❌ | ✅ `/api/v1/chat/completions` |
+| Multi-Tenant Cô lập kho `.vaidb` & GraphRAG riêng theo phòng ban + Audit Logs | ❌ | ✅ Cô lập tuyệt đối |
+| Đóng gói nhị phân Cython & Hỗ trợ triển khai Air-Gapped / SLA Doanh nghiệp | ❌ | ✅ Có sẵn |
+
+> 🌐 **Cổng Đăng Ký & Cấp Chứng Thư Enterprise Tự Động 24/7 (VietQR / SePay):**
+> [**https://evonet-studio-portal.founder-27e.workers.dev**](https://evonet-studio-portal.founder-27e.workers.dev)
+> *(Bấm nút **🏢 Nâng cấp Enterprise** ngay ở góc dưới Sidebar trong Studio để tự động điền địa chỉ MAC máy chủ.)*
 
 ---
 
@@ -106,6 +116,9 @@ python3 app.py --offline
 
 # Kiểm tra trạng thái API nhanh sau khi khởi động
 curl http://127.0.0.1:7860/health
+
+# Chạy bộ kiểm thử Smoke Tests công khai (CI)
+pytest tests/ -v
 ```
 
 ---
@@ -113,11 +126,11 @@ curl http://127.0.0.1:7860/health
 ## 🐳 Triển Khai Docker
 
 ```bash
-# Bản Open-Source (Core/Edge mặc định)
+# Bản Open-Source (Core/Edge mặc định — chạy mượt trên mọi máy CPU/macOS/Windows/Linux)
 docker compose up -d --build
 
-# Build kèm full GPU stack
-docker build --build-arg INSTALL_GPU=true -t evonet-studio:gpu .
+# Bản Open-Source kèm tăng tốc NVIDIA CUDA GPU
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
 ```
 
 ---
@@ -149,6 +162,8 @@ EvoNet-Studio/
 - [📚 Trung Tâm Tài Liệu (Documentation Hub)](docs/README.md)
 - [📖 Hướng Dẫn Bản Open-Source](docs/Open_Source_Guide.md)
 - [🏢 Tài Liệu Vận Hành Bản Enterprise](docs/Enterprise_Manual.md)
+- [🤝 Hướng Dẫn Đóng Góp (Contributing)](CONTRIBUTING.md)
+- [🛡️ Chính Sách Bảo Mật (Security)](SECURITY.md)
 
 ## 📜 License
 Dự án phát hành theo giấy phép MIT — xem tệp [LICENSE](LICENSE).

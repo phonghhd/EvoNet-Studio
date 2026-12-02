@@ -50,6 +50,12 @@
       </nav>
 
       <div class="sidebar-footer">
+        <a id="upgrade-ent-link" class="btn btn-sm btn-outline" href="https://evonet-studio-portal.founder-27e.workers.dev/#checkout" target="_blank" rel="noopener noreferrer" style="width:100%;margin-bottom:0.4rem;text-decoration:none;display:none;">
+          🏢 Nâng cấp Pro / Enterprise
+        </a>
+        <a id="portal-account-link" class="btn btn-sm btn-outline" href="https://evonet-studio-portal.founder-27e.workers.dev/account" target="_blank" rel="noopener noreferrer" style="width:100%;margin-bottom:0.65rem;text-decoration:none;display:none;">
+          👤 Tài khoản &amp; Quản lý máy
+        </a>
         <div class="pill-row">
           <span class="status-dot online"></span>
           <span id="edition-pill">Pure Native • Zero-Gradio</span>
@@ -69,6 +75,7 @@
           </div>
         </div>
         <div class="topbar-right">
+          <span class="chip chip-info" id="user-role-chip" style="display:none;"></span>
           <span class="chip chip-info" id="active-jobs-chip">Jobs đang chạy: 0</span>
           <span class="chip chip-ok" id="server-state-chip">API Server: Offline</span>
           <button class="btn btn-outline btn-sm" id="global-refresh-btn">🔄 Làm mới</button>
@@ -78,6 +85,26 @@
       <main class="content" id="view-container">
         <div class="loading-box">Đang khởi tạo EvoNet-Studio Pro...</div>
       </main>
+    </div>
+  </div>
+
+  <!-- Enterprise SSO Login Overlay (auto-shown only in Enterprise Edition when unauthenticated) -->
+  <div id="ent-login-modal" class="modal-backdrop" style="display:none;">
+    <div class="modal-card">
+      <h2>🔐 Đăng nhập EvoNet-Studio Enterprise</h2>
+      <p class="subtitle" style="margin-bottom:1rem;">Global RBAC đang bật — đăng nhập tài khoản SSO để truy cập Studio.</p>
+      <div class="field">
+        <label>Tài khoản</label>
+        <input type="text" id="modal-ent-user" value="admin@enterprise.com" />
+      </div>
+      <div class="field">
+        <label>Mật khẩu</label>
+        <input type="password" id="modal-ent-pass" placeholder="Nhập mật khẩu SSO..." />
+      </div>
+      <div id="modal-ent-err" class="subtitle" style="color:#f87171;margin-bottom:0.6rem;"></div>
+      <div class="btn-row">
+        <button class="btn btn-ok" id="btn-modal-ent-login" style="width:100%;">🔓 Đăng nhập Enterprise SSO</button>
+      </div>
     </div>
   </div>
 

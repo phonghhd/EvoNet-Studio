@@ -1,15 +1,18 @@
 import {
+  apiDelete,
   apiGet,
   apiPost,
   apiUpload,
   bindSubtabs,
   copyText,
+  downloadFile,
   drawKnowledgeGraph,
   esc,
   renderMetricCard,
   streamJobSSE,
   streamPostSSE,
   toast,
+  withToastError,
 } from "./api.js";
 
 // =========================================================================
@@ -79,32 +82,47 @@ export async function renderRag(root) {
     </div>
 
     <div class="subpanel" id="sub-workspaces">
-      <div class="grid-2">
+      <div class="grid-asym">
         <div class="card">
-          <h3>🗂️ Quản lý Workspace (QuanLyPhienChatWorkspace)</h3>
+          <h3>💬 Phiên Chat Workspace Bền vững (SQLite + 👍/👎 → DPO)</h3>
           <div class="form-row">
-            <div><label>Tên Workspace mới</label><input type="text" id="ws-name" placeholder="VD: Phòng Kỹ Thuật AI" /></div>
-            <div style="display:flex;align-items:flex-end;"><button class="btn btn-ok" id="btn-ws-create">➕ Tạo Workspace</button></div>
+            <div>
+              <label>Chọn Workspace</label>
+              <select id="ws-select"><option value="mac_dinh">mac_dinh</option></select>
+            </div>
+            <div>
+              <label>Chọn Phiên Chat</label>
+              <select id="ws-sess-select"><option value="">-- Tạo phiên mới --</option></select>
+            </div>
+            <div style="display:flex;align-items:flex-end;gap:0.4rem;">
+              <button class="btn btn-outline btn-sm" id="btn-ws-new-sess">➕ Phiên mới</button>
+              <button class="btn btn-outline btn-sm" id="btn-ws-load-hist">🔄 Tải lại</button>
+            </div>
           </div>
-          <div class="btn-row">
-            <button class="btn btn-outline btn-sm" id="btn-ws-refresh">🔄 Tải danh sách</button>
-            <button class="btn btn-sm" id="btn-ws-dpo">📦 Xuất DPO từ Feedback Workspace</button>
+          <div class="chat-box" id="ws-chat-box" style="height:310px;">
+            <div class="msg msg-bot">Chọn Workspace và bấm ➕ Phiên mới để bắt đầu hỏi đáp có lưu trữ SQLite &amp; đánh giá 👍/👎.</div>
           </div>
-          <div class="console" id="ws-list-box" style="margin-top:0.75rem;max-height:260px;">Đang tải workspaces...</div>
+          <div class="form-row" style="grid-template-columns: 5fr 1fr;">
+            <input type="text" id="ws-msg-in" placeholder="Nhập câu hỏi trong Workspace..." />
+            <button class="btn btn-ok" id="btn-ws-send">Gửi</button>
+          </div>
         </div>
 
         <div class="card">
-          <h3>💬 Chat theo Phiên Workspace &amp; Gửi Feedback</h3>
+          <h3>🗂️ Quản lý Workspace &amp; Xuất DPO (QuanLyPhienChatWorkspace)</h3>
           <div class="form-row">
-            <div><label>Session ID</label><input type="text" id="ws-sess-id" placeholder="Bấm Tạo Phiên mới" /></div>
-            <div style="display:flex;align-items:flex-end;"><button class="btn btn-outline btn-sm" id="btn-ws-new-sess">➕ Tạo Phiên</button></div>
+            <div><label>Tên Workspace mới</label><input type="text" id="ws-name" placeholder="VD: Phòng Kỹ Thuật AI" /></div>
+            <div style="display:flex;align-items:flex-end;"><button class="btn btn-ok" id="btn-ws-create">➕ Tạo</button></div>
           </div>
-          <div class="field">
-            <label>Tin nhắn</label>
-            <input type="text" id="ws-msg-in" placeholder="Hỏi đáp trong workspace..." />
+          <div class="btn-row">
+            <button class="btn btn-outline btn-sm" id="btn-ws-refresh">🔄 Tải danh sách</button>
+            <button class="btn btn-sm" id="btn-ws-dpo">📦 Xuất DPO từ Feedback</button>
+            <button class="btn btn-outline btn-sm" id="btn-ws-dl-dpo">⬇️ Tải file DPO</button>
           </div>
-          <button class="btn" id="btn-ws-send">Gửi Tin nhắn</button>
-          <div class="console" id="ws-chat-out" style="margin-top:0.75rem;max-height:220px;">Chưa có hội thoại...</div>
+          <details class="raw-json" open>
+            <summary>Danh sách Workspaces &amp; Kết quả Xuất DPO</summary>
+            <div class="console" id="ws-list-box" style="max-height:260px;">Đang tải workspaces...</div>
+          </details>
         </div>
       </div>
     </div>
@@ -200,35 +218,166 @@ export async function renderRag(root) {
     }
   };
 
+  let lastWsDpoPath = "outputs/workspace_dpo_dataset.jsonl";
+
+  const renderWsMessages = async (sessionId) => {
+    const box = root.querySelector("#ws-chat-box");
+    if (!sessionId) {
+      box.innerHTML = `<div class="msg msg-bot">Chọn hoặc tạo phiên chat để xem lịch sử bền vững.</div>`;
+      return;
+    }
+    const res = await apiGet(`/api/workspaces/messages?session_id=${encodeURIComponent(sessionId)}`);
+    const msgs = res.messages || [];
+    if (!msgs.length) {
+      box.innerHTML = `<div class="msg msg-bot">Phiên <code>${esc(sessionId)}</code> sẵn sàng. Hãy gửi câu hỏi đầu tiên!</div>`;
+      return;
+    }
+    box.innerHTML = msgs
+      .map((m) => {
+        const isUser = m.vai_tro === "user" || m.role === "user";
+        const content = m.noi_dung || m.content || "";
+        const mid = m.id || m.id_tin_nhan;
+        if (isUser) {
+          return `<div class="msg msg-user">${esc(content)}</div>`;
+        }
+        const rated = m.danh_gia || m.rating || "";
+        return `<div class="msg msg-bot">
+          <div>${esc(content)}</div>
+          ${
+            mid
+              ? `<div class="msg-actions">
+                  <button class="btn btn-sm btn-outline btn-ws-fb" data-id="${mid}" data-rate="up">👍 Tốt</button>
+                  <button class="btn btn-sm btn-outline btn-ws-fb" data-id="${mid}" data-rate="down">👎 Chưa tốt</button>
+                  <button class="btn btn-sm btn-outline btn-ws-fix" data-id="${mid}">✏️ Sửa → DPO</button>
+                  ${rated ? `<span class="chip chip-info">${esc(rated)}</span>` : ""}
+                </div>`
+              : ""
+          }
+        </div>`;
+      })
+      .join("");
+    box.scrollTop = box.scrollHeight;
+
+    box.querySelectorAll(".btn-ws-fb").forEach((b) => {
+      b.onclick = async () => {
+        try {
+          await apiPost("/api/workspaces/feedback", { message_id: Number(b.dataset.id), rating: b.dataset.rate });
+          toast(`Đã ghi nhận đánh giá ${b.dataset.rate === "up" ? "👍" : "👎"}!`, "ok");
+          await renderWsMessages(sessionId);
+        } catch (e) {
+          toast(e.message, "error");
+        }
+      };
+    });
+    box.querySelectorAll(".btn-ws-fix").forEach((b) => {
+      b.onclick = async () => {
+        const fixed = window.prompt("Nhập câu trả lời chuẩn (Chosen) để lưu thành cặp DPO:");
+        if (!fixed || !fixed.trim()) return;
+        try {
+          await apiPost("/api/workspaces/feedback", {
+            message_id: Number(b.dataset.id),
+            rating: "down",
+            corrected_answer: fixed.trim(),
+          });
+          toast("Đã lưu câu trả lời hiệu chỉnh (Chosen) cho DPO!", "ok");
+          await renderWsMessages(sessionId);
+        } catch (e) {
+          toast(e.message, "error");
+        }
+      };
+    });
+  };
+
+  const refreshSessions = async () => {
+    const wid = root.querySelector("#ws-select").value || "mac_dinh";
+    const sRes = await apiGet(`/api/workspaces/sessions?workspace_id=${encodeURIComponent(wid)}`);
+    const sessions = sRes.sessions || [];
+    const sel = root.querySelector("#ws-sess-select");
+    if (!sessions.length) {
+      sel.innerHTML = `<option value="">-- Chưa có phiên nào --</option>`;
+      await renderWsMessages("");
+      return;
+    }
+    const prev = sel.value;
+    sel.innerHTML = sessions
+      .map((s) => {
+        const sid = s.ma_phien || s.id;
+        return `<option value="${esc(sid)}">${esc(s.tieu_de || sid)} (${esc(sid)})</option>`;
+      })
+      .join("");
+    if (prev && sessions.some((s) => (s.ma_phien || s.id) === prev)) {
+      sel.value = prev;
+    }
+    await renderWsMessages(sel.value);
+  };
+
   const refreshWorkspaces = async () => {
     const ws = await apiGet("/api/workspaces");
+    const list = ws.workspaces || [];
     root.querySelector("#ws-list-box").textContent = JSON.stringify(ws, null, 2);
+    const sel = root.querySelector("#ws-select");
+    const prev = sel.value;
+    if (list.length) {
+      sel.innerHTML = list
+        .map((w) => {
+          const id = w.ma_workspace || w.id || "mac_dinh";
+          return `<option value="${esc(id)}">${esc(w.ten || id)} (${esc(id)})</option>`;
+        })
+        .join("");
+      if (prev && list.some((w) => (w.ma_workspace || w.id) === prev)) sel.value = prev;
+    }
+    await refreshSessions();
   };
+
+  root.querySelector("#ws-select").onchange = refreshSessions;
+  root.querySelector("#ws-sess-select").onchange = () => renderWsMessages(root.querySelector("#ws-sess-select").value);
+  root.querySelector("#btn-ws-load-hist").onclick = () => renderWsMessages(root.querySelector("#ws-sess-select").value);
   root.querySelector("#btn-ws-refresh").onclick = refreshWorkspaces;
-  root.querySelector("#btn-ws-create").onclick = async () => {
+  root.querySelector("#btn-ws-create").onclick = withToastError(async () => {
     const name = root.querySelector("#ws-name").value.trim();
     if (!name) return;
     await apiPost("/api/workspaces", { name });
     toast(`Đã tạo workspace '${name}'`, "ok");
     await refreshWorkspaces();
-  };
-  root.querySelector("#btn-ws-dpo").onclick = async () => {
-    const res = await apiPost("/api/workspaces/export-dpo", {});
+  });
+  root.querySelector("#btn-ws-dpo").onclick = withToastError(async () => {
+    const wid = root.querySelector("#ws-select").value || null;
+    const res = await apiPost("/api/workspaces/export-dpo", { workspace_id: wid });
     root.querySelector("#ws-list-box").textContent = JSON.stringify(res, null, 2);
+    if (res.duong_dan) lastWsDpoPath = res.duong_dan;
     toast("Đã xuất DPO dataset từ Workspace!", "ok");
-  };
-  root.querySelector("#btn-ws-new-sess").onclick = async () => {
-    const res = await apiPost("/api/workspaces/sessions", { workspace_id: "mac_dinh", title: "Phiên Studio" });
-    root.querySelector("#ws-sess-id").value = res.ma_phien || res.id || "";
-    toast("Đã tạo phiên chat mới!", "ok");
-  };
-  root.querySelector("#btn-ws-send").onclick = async () => {
-    const sid = root.querySelector("#ws-sess-id").value.trim();
+  });
+  root.querySelector("#btn-ws-dl-dpo").onclick = () => downloadFile(lastWsDpoPath);
+  root.querySelector("#btn-ws-new-sess").onclick = withToastError(async () => {
+    const wid = root.querySelector("#ws-select").value || "mac_dinh";
+    const res = await apiPost("/api/workspaces/sessions", { workspace_id: wid, title: `Phiên ${new Date().toLocaleTimeString()}` });
+    await refreshSessions();
+    const sid = res.ma_phien || res.id || "";
+    if (sid) {
+      root.querySelector("#ws-sess-select").value = sid;
+      await renderWsMessages(sid);
+    }
+    toast("Đã tạo phiên chat bền vững mới!", "ok");
+  });
+  const sendWsMsg = async () => {
+    let sid = root.querySelector("#ws-sess-select").value;
     const msg = root.querySelector("#ws-msg-in").value.trim();
-    if (!sid || !msg) return toast("Cần Session ID và tin nhắn", "error");
-    const res = await apiPost("/api/workspaces/messages", { session_id: sid, message: msg });
-    root.querySelector("#ws-chat-out").textContent = JSON.stringify(res, null, 2);
+    if (!msg) return;
+    if (!sid) {
+      const wid = root.querySelector("#ws-select").value || "mac_dinh";
+      const created = await apiPost("/api/workspaces/sessions", { workspace_id: wid, title: "Phiên nhanh" });
+      sid = created.ma_phien || created.id;
+      await refreshSessions();
+      root.querySelector("#ws-sess-select").value = sid;
+    }
+    root.querySelector("#ws-msg-in").value = "";
+    await apiPost("/api/workspaces/messages", { session_id: sid, message: msg });
+    await renderWsMessages(sid);
   };
+  root.querySelector("#btn-ws-send").onclick = sendWsMsg;
+  root.querySelector("#ws-msg-in").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") sendWsMsg();
+  });
 
   await Promise.all([refreshGraphAndStats(), refreshWorkspaces()]);
 }
@@ -378,8 +527,14 @@ export async function renderAgents(root) {
             <button class="btn btn-ok" id="btn-dag-run">🚀 Chạy DAG Pipeline</button>
           </div>
         </div>
+        <div class="field">
+          <label>Mẫu dữ liệu đầu vào cho DAG (dataset_sample tùy chọn)</label>
+          <input type="text" id="dag-sample" placeholder="VD: EvoNet-Studio triển khai kiểm định dữ liệu tiếng Việt an toàn." />
+        </div>
         <div class="btn-row">
           <button class="btn btn-sm btn-outline" id="btn-classic-run">🧪 Chạy Classic ML Template (StudioKeoTha)</button>
+          <button class="btn btn-sm btn-outline" id="btn-dag-save">💾 Lưu DAG Template</button>
+          <button class="btn btn-sm btn-outline" id="btn-dag-load">📂 Nạp DAG Đã lưu</button>
         </div>
         <div class="console" id="dag-out" style="margin-top:0.85rem;">Kết quả sắp xếp Topological &amp; thực thi DAG...</div>
       </div>
@@ -388,7 +543,7 @@ export async function renderAgents(root) {
     <div class="subpanel" id="sub-arena">
       <div class="grid-2">
         <div class="card">
-          <h3>⚔️ LLM Arena (Blind Comparison → DPO Dataset)</h3>
+          <h3>⚔️ Base vs Fine-Tuned Playground &amp; LLM Arena (→ DPO Dataset)</h3>
           <div class="form-row">
             <div>
               <label>Provider</label>
@@ -400,17 +555,30 @@ export async function renderAgents(root) {
                 <option value="vLLM">Local vLLM</option>
               </select>
             </div>
-            <div><label>Model ID</label><input type="text" id="ar-model" value="gemini-2.0-flash" /></div>
+            <div><label>Model A (Base)</label><input type="text" id="ar-model" value="Base (micro-core-edge)" /></div>
+            <div><label>Model B (Checkpoint / LoRA)</label><input type="text" id="ar-model-b" value="outputs/evonet_model" /></div>
             <div><label>API Key (tùy chọn)</label><input type="password" id="ar-key" placeholder="Chỉ cần cho Cloud" /></div>
+          </div>
+          <div class="form-row">
+            <div><label>Temperature</label><input type="number" id="ar-temp" value="0.7" min="0" max="2" step="0.05" /></div>
+            <div><label>Top-P</label><input type="number" id="ar-topp" value="0.9" min="0.1" max="1" step="0.05" /></div>
+            <div><label>Min-P</label><input type="number" id="ar-minp" value="0.05" min="0" max="1" step="0.01" /></div>
+            <div><label>Repeat Penalty</label><input type="number" id="ar-rep" value="1.1" min="1" max="2" step="0.05" /></div>
           </div>
           <div class="field">
             <label>Câu hỏi thử thách</label>
             <input type="text" id="ar-prompt" value="So sánh LoRA, DoRA và QLoRA khi fine-tune LLM tiếng Việt" />
           </div>
-          <button class="btn" id="btn-ar-fight">⚔️ Đối đầu A vs B</button>
+          <button class="btn" id="btn-ar-fight">⚔️ So sánh Song song A vs B</button>
           <div class="grid-2" style="margin-top:0.8rem;">
-            <div><label>Model A</label><div class="console" id="ar-a" style="min-height:110px;">--</div></div>
-            <div><label>Model B</label><div class="console" id="ar-b" style="min-height:110px;">--</div></div>
+            <div>
+              <label>Model A <span class="chip chip-info" id="ar-meta-a">--</span></label>
+              <div class="console" id="ar-a" style="min-height:110px;">--</div>
+            </div>
+            <div>
+              <label>Model B <span class="chip chip-ok" id="ar-meta-b">--</span></label>
+              <div class="console" id="ar-b" style="min-height:110px;">--</div>
+            </div>
           </div>
           <div class="btn-row">
             <button class="btn btn-ok btn-sm" id="btn-ar-vote-a">👈 Chọn A tốt hơn</button>
@@ -455,7 +623,7 @@ export async function renderAgents(root) {
 
   // Chat
   const history = [];
-  root.querySelector("#btn-ch-load").onclick = async () => {
+  root.querySelector("#btn-ch-load").onclick = withToastError(async () => {
     const res = await apiPost("/api/chat/load", {
       backend: root.querySelector("#ch-backend").value,
       model_path: root.querySelector("#ch-model").value.trim(),
@@ -463,7 +631,7 @@ export async function renderAgents(root) {
     });
     root.querySelector("#ch-loaded-badge").textContent = `Đang dùng: ${res.loaded.backend} (${res.loaded.model})`;
     toast(res.status, "ok");
-  };
+  });
 
   const sendChat = async () => {
     const input = root.querySelector("#ch-input");
@@ -517,7 +685,7 @@ export async function renderAgents(root) {
     })
     .catch(() => {});
 
-  root.querySelector("#btn-opt-run").onclick = async () => {
+  root.querySelector("#btn-opt-run").onclick = withToastError(async () => {
     const res = await apiPost("/api/agents/optimize-prompt", {
       raw_prompt: root.querySelector("#opt-idea").value,
       provider: root.querySelector("#opt-prov").value,
@@ -525,11 +693,11 @@ export async function renderAgents(root) {
       api_key: root.querySelector("#opt-key").value,
     });
     root.querySelector("#opt-out").textContent = res.optimized_prompt;
-  };
-  root.querySelector("#btn-sw-run").onclick = async () => {
+  });
+  root.querySelector("#btn-sw-run").onclick = withToastError(async () => {
     const res = await apiPost("/api/agents/swarm", { task: root.querySelector("#sw-task").value });
     root.querySelector("#sw-out").textContent = JSON.stringify(res, null, 2);
-  };
+  });
   root.querySelector("#btn-ag-train").onclick = async () => {
     const con = root.querySelector("#ag-console");
     con.textContent = "Đang gửi job huấn luyện Agent Tool-Calling...\n";
@@ -596,9 +764,27 @@ export async function renderAgents(root) {
   };
   root.querySelector("#btn-dag-run").onclick = async () => {
     try {
-      const res = await apiPost("/api/workflow/run-dag", { nodes: dagNodes });
+      const res = await apiPost("/api/workflow/run-dag", {
+        nodes: dagNodes,
+        dataset_sample: root.querySelector("#dag-sample").value.trim(),
+      });
       root.querySelector("#dag-out").textContent = JSON.stringify(res, null, 2);
       toast("Thực thi DAG thành công!", "ok");
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  };
+  root.querySelector("#btn-dag-save").onclick = () => {
+    localStorage.setItem("evonet_saved_dag", JSON.stringify(dagNodes));
+    toast(`Đã lưu DAG template (${dagNodes.length} nodes) vào trình duyệt!`, "ok");
+  };
+  root.querySelector("#btn-dag-load").onclick = () => {
+    const raw = localStorage.getItem("evonet_saved_dag");
+    if (!raw) return toast("Chưa có DAG template nào được lưu.", "error");
+    try {
+      dagNodes = JSON.parse(raw);
+      drawDag();
+      toast(`Đã nạp DAG (${dagNodes.length} nodes)!`, "ok");
     } catch (e) {
       toast(e.message, "error");
     }
@@ -613,30 +799,41 @@ export async function renderAgents(root) {
   let lastB = "";
   root.querySelector("#btn-ar-fight").onclick = async () => {
     try {
-      const res = await apiPost("/api/arena/fight", {
+      const res = await apiPost("/api/arena/compare", {
         prompt: root.querySelector("#ar-prompt").value,
         provider: root.querySelector("#ar-prov").value,
-        model_name: root.querySelector("#ar-model").value.trim(),
+        model_a: root.querySelector("#ar-model").value.trim() || "Base",
+        model_b: root.querySelector("#ar-model-b").value.trim() || "Fine-Tuned",
         api_key: root.querySelector("#ar-key").value,
+        temperature: Number(root.querySelector("#ar-temp").value || 0.7),
+        top_p: Number(root.querySelector("#ar-topp").value || 0.9),
+        min_p: Number(root.querySelector("#ar-minp").value || 0.05),
+        repeat_penalty: Number(root.querySelector("#ar-rep").value || 1.1),
       });
       lastA = res.response_a;
       lastB = res.response_b;
       root.querySelector("#ar-a").textContent = lastA;
       root.querySelector("#ar-b").textContent = lastB;
+      if (res.metrics_a) {
+        root.querySelector("#ar-meta-a").textContent = `${res.metrics_a.tok_per_sec} tok/s • ${res.metrics_a.elapsed_ms} ms`;
+      }
+      if (res.metrics_b) {
+        root.querySelector("#ar-meta-b").textContent = `${res.metrics_b.tok_per_sec} tok/s • ${res.metrics_b.elapsed_ms} ms`;
+      }
     } catch (e) {
       toast(e.message, "error");
     }
   };
-  root.querySelector("#btn-ar-vote-a").onclick = async () => {
+  root.querySelector("#btn-ar-vote-a").onclick = withToastError(async () => {
     if (!lastA) return toast("Hãy bấm Đối đầu A vs B trước!", "error");
     const r = await apiPost("/api/arena/vote", { prompt: root.querySelector("#ar-prompt").value, chosen: lastA, rejected: lastB });
     toast(r.message, "ok");
-  };
-  root.querySelector("#btn-ar-vote-b").onclick = async () => {
+  });
+  root.querySelector("#btn-ar-vote-b").onclick = withToastError(async () => {
     if (!lastB) return toast("Hãy bấm Đối đầu A vs B trước!", "error");
     const r = await apiPost("/api/arena/vote", { prompt: root.querySelector("#ar-prompt").value, chosen: lastB, rejected: lastA });
     toast(r.message, "ok");
-  };
+  });
   root.querySelector("#btn-ar-tie").onclick = () => {
     lastA = "";
     lastB = "";
@@ -645,7 +842,7 @@ export async function renderAgents(root) {
     toast("Đã bỏ qua cặp hòa (Tie — không lưu vào DPO).", "info");
   };
 
-  root.querySelector("#btn-fw-logs").onclick = async () => {
+  root.querySelector("#btn-fw-logs").onclick = withToastError(async () => {
     const r = await apiGet("/api/flywheel/logs");
     root.querySelector("#fw-out").textContent = JSON.stringify(r, null, 2);
     const bad = r.bad_logs || [];
@@ -657,7 +854,7 @@ export async function renderAgents(root) {
     tbody.innerHTML = bad
       .map(
         (lg, idx) => `<tr class="clickable-row" data-idx="${idx}">
-          <td><code>${esc(lg.id || idx + 1)}</code></td>
+          <td><code>${esc(lg.log_id || lg.id || idx + 1)}</code></td>
           <td>${esc(lg.model || "default")}</td>
           <td>${esc(String(lg.prompt || "").slice(0, 70))}</td>
           <td>${esc(String(lg.response || "").slice(0, 70))}</td>
@@ -670,13 +867,13 @@ export async function renderAgents(root) {
         tbody.querySelectorAll("tr").forEach((x) => x.classList.remove("selected-row"));
         tr.classList.add("selected-row");
         const item = bad[Number(tr.dataset.idx)];
-        root.querySelector("#fw-sel-id").value = item.id || String(Number(tr.dataset.idx) + 1);
+        root.querySelector("#fw-sel-id").value = item.log_id || item.id || String(Number(tr.dataset.idx) + 1);
         root.querySelector("#fw-sel-prompt").value = item.prompt || "";
         root.querySelector("#fw-sel-rejected").value = item.response || "";
         root.querySelector("#fw-sel-chosen").focus();
       };
     });
-  };
+  });
 
   root.querySelector("#btn-fw-push-dpo").onclick = async () => {
     const prompt = root.querySelector("#fw-sel-prompt").value.trim();
@@ -694,11 +891,11 @@ export async function renderAgents(root) {
     }
   };
 
-  root.querySelector("#btn-fw-filter").onclick = async () => {
+  root.querySelector("#btn-fw-filter").onclick = withToastError(async () => {
     const r = await apiPost("/api/flywheel/filter-dpo", {});
     root.querySelector("#fw-out").textContent = JSON.stringify(r, null, 2);
     toast("Đã lọc nhiễu 6 tín hiệu DPO!", "ok");
-  };
+  });
 }
 
 // =========================================================================
@@ -939,7 +1136,15 @@ export async function renderDeploy(root) {
           </div>
           <div class="btn-row">
             <button class="btn btn-ok" id="btn-exp-gguf">💾 Xuất GGUF v3</button>
+            <button class="btn" id="btn-exp-gguf-matrix">📦 Xuất Multi-Quant GGUF</button>
             <button class="btn" id="btn-exp-onnx">🧊 Xuất ONNX (XuatONNX)</button>
+            <button class="btn btn-outline" id="btn-dl-export" style="display:none;">⬇️ Tải file vừa xuất</button>
+          </div>
+          <div class="check-row" id="exp-matrix-quants" style="margin-top:0.55rem;">
+            <label class="check-label"><input type="checkbox" value="q4_k_m" checked /> q4_k_m</label>
+            <label class="check-label"><input type="checkbox" value="q5_k_m" checked /> q5_k_m</label>
+            <label class="check-label"><input type="checkbox" value="q8_0" checked /> q8_0</label>
+            <label class="check-label"><input type="checkbox" value="f16" /> f16</label>
           </div>
           <div class="form-row" style="margin-top:0.8rem;">
             <div><label>Tên Model Ollama</label><input type="text" id="exp-ollama-name" value="evonet-model" /></div>
@@ -957,6 +1162,22 @@ export async function renderDeploy(root) {
             <button class="btn" id="btn-cs-backup">⬆️ Backup outputs/ (SSE)</button>
             <button class="btn btn-outline" id="btn-cs-restore">⬇️ Restore outputs/ (SSE)</button>
           </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>
+          <span>🧹 5. Quản lý Dung lượng Checkpoints, GGUF &amp; Edge Models (Storage Manager)</span>
+          <span>
+            <span class="chip chip-info" id="st-total-chip">Tổng: 0 MB</span>
+            <button class="btn btn-sm btn-outline" id="btn-st-refresh" style="margin-left:0.4rem;">🔄 Quét ổ đĩa</button>
+          </span>
+        </h3>
+        <div class="table-wrap" style="max-height:240px;overflow:auto;">
+          <table>
+            <thead><tr><th>Tệp / Thư mục</th><th>Loại</th><th>Dung lượng</th><th>Cập nhật</th><th>Thao tác</th></tr></thead>
+            <tbody id="st-tbody"><tr><td colspan="5">Đang quét outputs/ &amp; edge_models/...</td></tr></tbody>
+          </table>
         </div>
       </div>
 
@@ -986,6 +1207,10 @@ export async function renderDeploy(root) {
           <div class="field">
             <label>Multi-LoRA MoE Experts JSON (tùy chọn)</label>
             <input type="text" id="srv-loras" placeholder='{"code": "outputs/lora_code", "math": "outputs/lora_math"}' />
+          </div>
+          <div class="field">
+            <label>API Key bảo vệ Endpoint /v1/* (tùy chọn — để trống nếu chạy nội bộ)</label>
+            <input type="password" id="srv-apikey" placeholder="VD: evonet-secret-key" />
           </div>
           <div class="form-row">
             <label class="check-label"><input type="checkbox" id="srv-ab" /> Bật Canary A/B</label>
@@ -1020,6 +1245,22 @@ export async function renderDeploy(root) {
             <button class="btn btn-sm btn-outline copy-btn" id="btn-copy-curl">📋 Copy</button>
             <div class="console" id="snip-curl" style="max-height:240px;"></div>
           </div>
+        </div>
+      </div>
+
+      <!-- Gói Tinh Hoa 2: 1-Click Coding Agents & IDE Local Bridge -->
+      <div class="card">
+        <h3>
+          <span>🤖 Kết Nối 1-Click vào IDE &amp; Coding Agents (Cursor / Continue / Cline / Claude Code)</span>
+          <select id="ide-target" style="width:auto;margin:0;padding:0.3rem 0.6rem;">
+            <option value="claude_code">Claude Code (CLI Env)</option>
+            <option value="continue">Continue.dev (config.yaml)</option>
+            <option value="cursor">Cursor / Cline (OpenAI Base URL)</option>
+          </select>
+        </h3>
+        <div class="copy-box">
+          <button class="btn btn-sm btn-outline copy-btn" id="btn-copy-ide">📋 Copy Config</button>
+          <div class="console" id="snip-ide" style="max-height:230px;"></div>
         </div>
       </div>
     </div>
@@ -1073,24 +1314,24 @@ export async function renderDeploy(root) {
       toast(e.message, "error");
     }
   };
-  root.querySelector("#btn-vn-bench").onclick = async () => {
+  root.querySelector("#btn-vn-bench").onclick = withToastError(async () => {
     const r = await apiPost("/api/eval/benchmark/vn", {});
     root.querySelector("#eg-out").textContent = JSON.stringify(r, null, 2);
     toast("Đã chạy Benchmark Vietnamese LLM!", "ok");
-  };
-  root.querySelector("#btn-comp-bench").onclick = async () => {
+  });
+  root.querySelector("#btn-comp-bench").onclick = withToastError(async () => {
     const r = await apiPost("/api/eval/benchmark/comparative", {});
     root.querySelector("#eg-out").textContent = JSON.stringify(r, null, 2);
     toast("Đã chạy Comparative Benchmark!", "ok");
-  };
-  root.querySelector("#btn-fw-test").onclick = async () => {
+  });
+  root.querySelector("#btn-fw-test").onclick = withToastError(async () => {
     const r = await apiPost("/api/eval/firewall", { prompt: root.querySelector("#fw-test-prompt").value });
     root.querySelector("#fw-test-out").textContent = JSON.stringify(r, null, 2);
-  };
-  root.querySelector("#btn-red-team").onclick = async () => {
+  });
+  root.querySelector("#btn-red-team").onclick = withToastError(async () => {
     const r = await apiPost("/api/eval/red-team", {});
     root.querySelector("#fw-test-out").textContent = JSON.stringify(r, null, 2);
-  };
+  });
 
   // --- Restored Statistical / LLM-as-a-Judge ---
   const toggleEvalMode = () => {
@@ -1368,93 +1609,194 @@ export async function renderDeploy(root) {
       toast(e.message, "error");
     }
   };
-  root.querySelector("#btn-exp-gguf").onclick = async () => {
+  let lastExportedPath = "";
+  const dlExportBtn = root.querySelector("#btn-dl-export");
+  dlExportBtn.onclick = () => downloadFile(lastExportedPath);
+
+  root.querySelector("#btn-exp-gguf").onclick = withToastError(async () => {
     const r = await apiPost("/api/export/gguf", {
       model_path: root.querySelector("#exp-path").value.trim(),
       quantization: root.querySelector("#exp-quant").value,
     });
     expConsole.textContent = JSON.stringify(r, null, 2);
-    toast(`Xuất GGUF v3 thành công: ${r.gguf_path}`, "ok");
+    if (r.gguf_path) {
+      lastExportedPath = r.gguf_path;
+      dlExportBtn.style.display = "inline-flex";
+    }
+    toast(
+      r.warning ? `⚠️ ${r.warning}` : `Xuất GGUF v3 thành công: ${r.gguf_path}`,
+      r.warning ? "warn" : "ok"
+    );
+    await refreshStorage();
+  });
+  root.querySelector("#btn-exp-gguf-matrix").onclick = async () => {
+    const quants = Array.from(root.querySelectorAll("#exp-matrix-quants input:checked")).map((el) => el.value);
+    if (!quants.length) return toast("Chọn ít nhất 1 mức Quantization!", "warn");
+    try {
+      const r = await apiPost("/api/export/gguf-matrix", {
+        model_path: root.querySelector("#exp-path").value.trim(),
+        quantizations: quants,
+      });
+      expConsole.textContent = JSON.stringify(r, null, 2);
+      toast(`Đã xuất ${r.count} biến thể GGUF (${quants.join(", ")})!`, "ok");
+      await refreshStorage();
+    } catch (e) {
+      toast(e.message, "error");
+    }
   };
+
+  const refreshStorage = async () => {
+    try {
+      const st = await apiGet("/api/deploy/storage");
+      root.querySelector("#st-total-chip").textContent = `Tổng: ${st.total_mb} MB (${st.item_count} mục)`;
+      const tbody = root.querySelector("#st-tbody");
+      if (!st.items || !st.items.length) {
+        tbody.innerHTML = `<tr><td colspan="5">Thư mục outputs/ &amp; edge_models/ đang trống.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = st.items
+        .map(
+          (it) => `<tr>
+            <td><code>${esc(it.relative_path)}</code></td>
+            <td><span class="chip chip-info">${esc(it.kind)}</span></td>
+            <td><strong>${it.size_mb} MB</strong></td>
+            <td><small>${esc(it.modified_at)}</small></td>
+            <td><button class="btn btn-sm btn-danger btn-st-del" data-path="${esc(it.relative_path)}">🗑️ Xóa</button></td>
+          </tr>`
+        )
+        .join("");
+      tbody.querySelectorAll(".btn-st-del").forEach((b) => {
+        b.onclick = async () => {
+          if (!confirm(`Xác nhận xóa '${b.dataset.path}' khỏi workspace?`)) return;
+          try {
+            const res = await apiDelete(`/api/deploy/storage?path=${encodeURIComponent(b.dataset.path)}`);
+            toast(`Đã giải phóng ${res.freed_mb} MB!`, "ok");
+            await refreshStorage();
+          } catch (e) {
+            toast(e.message, "error");
+          }
+        };
+      });
+    } catch (_) {}
+  };
+  root.querySelector("#btn-st-refresh").onclick = refreshStorage;
   root.querySelector("#btn-exp-onnx").onclick = async () => {
     try {
       const r = await apiPost("/api/export/onnx", {
         model_path: root.querySelector("#exp-path").value.trim(),
       });
       expConsole.textContent = JSON.stringify(r, null, 2);
+      if (r.onnx_path) {
+        lastExportedPath = r.onnx_path;
+        dlExportBtn.style.display = "inline-flex";
+      }
       toast(`Xuất ONNX (${r.status}): ${r.onnx_path}`, "ok");
     } catch (e) {
       toast(e.message, "error");
     }
   };
-  root.querySelector("#btn-exp-ollama").onclick = async () => {
+  root.querySelector("#btn-exp-ollama").onclick = withToastError(async () => {
     const j = await apiPost("/api/export/push-ollama", {
       gguf_path: root.querySelector("#exp-path").value.trim(),
       model_name: root.querySelector("#exp-ollama-name").value.trim(),
     });
     attachJobConsole(j.job_id, expConsole, "Push Ollama");
-  };
-  root.querySelector("#btn-cs-backup").onclick = async () => {
+  });
+  root.querySelector("#btn-cs-backup").onclick = withToastError(async () => {
     const j = await apiPost("/api/cloud/backup", {
       hf_token: root.querySelector("#cs-token").value,
       repo_id: root.querySelector("#cs-repo").value.trim(),
     });
     attachJobConsole(j.job_id, expConsole, "Cloud Backup");
-  };
-  root.querySelector("#btn-cs-restore").onclick = async () => {
+  });
+  root.querySelector("#btn-cs-restore").onclick = withToastError(async () => {
     const j = await apiPost("/api/cloud/restore", {
       hf_token: root.querySelector("#cs-token").value,
       repo_id: root.querySelector("#cs-repo").value.trim(),
     });
     attachJobConsole(j.job_id, expConsole, "Cloud Restore");
-  };
+  });
 
   // --- 1-Click Server & Copyable Snippets ---
   const renderSnippets = () => {
     const port = Number(root.querySelector("#srv-port").value || 8000);
     const model = root.querySelector("#srv-model").value.trim() || "evonet-model";
+    const apiKey = root.querySelector("#srv-apikey").value.trim() || "evonet-local";
+    const authHeaderLine = root.querySelector("#srv-apikey").value.trim()
+      ? `  -H "Authorization: Bearer ${apiKey}" \\\n`
+      : "";
     const pyCode = `from openai import OpenAI
 
 client = OpenAI(
     base_url="http://127.0.0.1:${port}/v1",
-    api_key="evonet-local",
+    api_key="${apiKey}",
 )
 
+# Hỗ trợ cả stream=False và stream=True (SSE)
 resp = client.chat.completions.create(
     model="${model}",
     messages=[{"role": "user", "content": "Xin chào EvoNet-Studio!"}],
+    stream=True,
 )
-print(resp.choices[0].message.content)`;
+for chunk in resp:
+    print(chunk.choices[0].delta.content or "", end="", flush=True)`;
 
-    const curlCode = `# 1. OpenAI-Compatible Chat Completions
-curl -X POST http://127.0.0.1:${port}/v1/chat/completions \\
+    const curlCode = `# 1. OpenAI-Compatible Chat Completions (stream=true hỗ trợ SSE)
+curl -N -X POST http://127.0.0.1:${port}/v1/chat/completions \\
   -H "Content-Type: application/json" \\
-  -d '{"model":"${model}","messages":[{"role":"user","content":"Xin chào!"}]}'
+${authHeaderLine}  -d '{"model":"${model}","stream":true,"messages":[{"role":"user","content":"Xin chào!"}]}'
 
-# 2. Data Flywheel User Feedback (score: 1 hoặc -1)
+# 2. Data Flywheel User Feedback (dùng id trả về ở bước 1; score: 1 hoặc -1)
 curl -X POST http://127.0.0.1:${port}/v1/feedback \\
   -H "Content-Type: application/json" \\
-  -d '{"prompt":"Xin chào!","response":"Chào bạn!","score":-1,"model":"${model}"}'
+${authHeaderLine}  -d '{"log_id":"chatcmpl-xxxx","score":-1}'
 
 # 3. Prometheus Telemetry Metrics
 curl http://127.0.0.1:${port}/metrics`;
 
     root.querySelector("#snip-py").textContent = pyCode;
     root.querySelector("#snip-curl").textContent = curlCode;
+
+    const target = root.querySelector("#ide-target").value;
+    let ideCode = "";
+    if (target === "continue") {
+      ideCode = `# ~/.continue/config.yaml — Kết nối Continue.dev tới EvoNet-Studio Local
+models:
+  - name: EvoNet Local (${model})
+    provider: openai
+    model: ${model}
+    apiBase: http://127.0.0.1:${port}/v1
+    apiKey: ${apiKey}`;
+    } else if (target === "cursor") {
+      ideCode = `# Cursor Settings -> Models -> Override OpenAI Base URL (hoặc Cline Custom OpenAI):
+Base URL : http://127.0.0.1:${port}/v1
+API Key  : ${apiKey}
+Model ID : ${model}`;
+    } else {
+      ideCode = `# Kết nối Coding Agent (Claude Code / OpenCode / Aider) chạy Local 100% Air-Gapped:
+export OPENAI_API_BASE="http://127.0.0.1:${port}/v1"
+export OPENAI_API_KEY="${apiKey}"
+# Ví dụ chạy với Aider / OpenAI-compatible CLI:
+aider --model openai/${model}`;
+    }
+    root.querySelector("#snip-ide").textContent = ideCode;
   };
   renderSnippets();
   root.querySelector("#srv-port").addEventListener("input", renderSnippets);
   root.querySelector("#srv-model").addEventListener("input", renderSnippets);
+  root.querySelector("#srv-apikey").addEventListener("input", renderSnippets);
+  root.querySelector("#ide-target").addEventListener("change", renderSnippets);
   root.querySelector("#btn-copy-py").onclick = () => copyText(root.querySelector("#snip-py").textContent, "Python snippet");
   root.querySelector("#btn-copy-curl").onclick = () => copyText(root.querySelector("#snip-curl").textContent, "cURL snippet");
+  root.querySelector("#btn-copy-ide").onclick = () => copyText(root.querySelector("#snip-ide").textContent, "IDE Config");
 
   const refreshSrv = async () => {
     const s = await apiGet("/api/deploy/status");
     root.querySelector("#srv-logs").textContent =
       `Running: ${s.running} | PID: ${s.pid ?? "N/A"}\n---\n` + (s.logs || []).join("\n");
   };
-  root.querySelector("#btn-srv-refresh").onclick = refreshSrv;
-  root.querySelector("#btn-srv-start").onclick = async () => {
+  root.querySelector("#btn-srv-refresh").onclick = withToastError(refreshSrv);
+  root.querySelector("#btn-srv-start").onclick = withToastError(async () => {
     const r = await apiPost("/api/deploy/start", {
       model_path: root.querySelector("#srv-model").value.trim(),
       engine_type: root.querySelector("#srv-engine").value,
@@ -1463,15 +1805,16 @@ curl http://127.0.0.1:${port}/metrics`;
       ab_enable: root.querySelector("#srv-ab").checked,
       path_b: root.querySelector("#srv-model-b").value.trim(),
       split: Number(root.querySelector("#srv-split").value),
+      api_key: root.querySelector("#srv-apikey").value.trim(),
     });
     toast(`API Server: ${r.status} (PID ${r.pid ?? "-"})`, "ok");
     await refreshSrv();
-  };
-  root.querySelector("#btn-srv-stop").onclick = async () => {
+  });
+  root.querySelector("#btn-srv-stop").onclick = withToastError(async () => {
     const r = await apiPost("/api/deploy/stop", {});
     toast(r.message || "Stopped", "info");
     await refreshSrv();
-  };
+  });
 
-  await Promise.all([refreshReg(), refreshEdgeHub(), refreshSrv()]);
+  await Promise.all([refreshReg(), refreshEdgeHub(), refreshStorage(), refreshSrv()]);
 }

@@ -3,9 +3,20 @@
 from __future__ import annotations
 
 import os
+import re
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, List, Optional, Sequence
+from urllib.parse import quote
+
+_SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_DEFAULT_LOCAL_CORS_ORIGINS = [
+    "http://localhost:7860",
+    "http://127.0.0.1:7860",
+    "http://localhost:8080",
+    "http://127.0.0.1:8080",
+]
 
 
 @dataclass
@@ -23,6 +34,18 @@ class StudioConfig:
     gpu_hourly_rate_usd: float = 2.10
     electricity_rate_vnd_kwh: float = 3000.0
     max_upload_bytes: int = 32 * 1024 * 1024
+    portal_url: str = field(
+        default_factory=lambda: os.environ.get(
+            "EVONET_PORTAL_URL",
+            "https://evonet-studio-portal.founder-27e.workers.dev",
+        ).rstrip("/")
+    )
+
+    @staticmethod
+    def get_machine_mac() -> str:
+        """Return canonical XX-XX-XX-XX-XX-XX server MAC matching LicenseManager."""
+        mac_num = f"{uuid.getnode():012X}"
+        return "-".join(mac_num[i : i + 2] for i in range(0, 12, 2))
 
     def __post_init__(self) -> None:
         self.base_dir = Path(self.base_dir).resolve()
@@ -91,15 +114,139 @@ class StudioConfig:
         ):
             path.mkdir(parents=True, exist_ok=True)
 
-    def resolve_safe_path(self, raw_path: str, allowed_root: Optional[Path] = None) -> Path:
-        """Resolve a user-provided path and prevent escaping allowed_root when enforced."""
+    @property
+    def jobs_file(self) -> Path:
+        return self.data_dir / "jobs_history.json"
+
+    @property
+    def cors_origins(self) -> List[str]:
+        raw = os.environ.get("EVONET_CORS_ORIGINS", "").strip()
+        if not raw:
+            return list(_DEFAULT_LOCAL_CORS_ORIGINS)
+        if raw == "*":
+            return ["*"]
+        return [o.strip() for o in raw.split(",") if o.strip()]
+
+    @property
+    def safe_read_roots(self) -> List[Path]:
+        """Allowed directories for reading user datasets, uploads, and local model artifacts."""
+        return [
+            self.outputs_dir.resolve(),
+            self.datalake_dir.resolve(),
+            (self.data_dir / "uploads").resolve(),
+            self.edge_models_dir.resolve(),
+            (self.base_dir / "dataset").resolve(),
+        ]
+
+    @property
+    def safe_write_roots(self) -> List[Path]:
+        """Allowed directories for writing user outputs, datasets, and exported artifacts."""
+        return [
+            self.outputs_dir.resolve(),
+            self.datalake_dir.resolve(),
+        ]
+
+    @staticmethod
+    def sanitize_filename(name: Optional[str], default: str = "file") -> str:
+        """Sanitize an untrusted filename into a safe single-segment basename without traversal."""
+        raw = str(name or "").strip()
+        if not raw or "\x00" in raw:
+            return default
+        base = Path(raw.replace("\\", "/")).name
+        if base in ("", ".", ".."):
+            return default
+        cleaned = _SAFE_NAME_RE.sub("_", base).strip(".")
+        if not cleaned or cleaned in (".", ".."):
+            return default
+        return cleaned[:180]
+
+    def resolve_safe_path(
+        self,
+        raw_path: str,
+        allowed_root: Optional[Path] = None,
+        allowed_roots: Optional[Sequence[Path]] = None,
+    ) -> Path:
+        """Resolve a user-provided path and strictly prevent escaping allowed workspace roots."""
+        if not raw_path or "\x00" in raw_path:
+            raise ValueError("Invalid or empty file path.")
         p = Path(raw_path)
         resolved = p.resolve() if p.is_absolute() else (self.base_dir / p).resolve()
+
+        roots: List[Path] = []
         if allowed_root is not None:
-            root = Path(allowed_root).resolve()
-            if root not in resolved.parents and resolved != root:
-                raise ValueError(f"Path '{raw_path}' escapes allowed root '{root}'.")
+            roots.append(Path(allowed_root).resolve())
+        elif allowed_roots is not None:
+            roots.extend(Path(r).resolve() for r in allowed_roots)
+        else:
+            roots = self.safe_read_roots
+
+        if not any(resolved == r or r in resolved.parents for r in roots):
+            raise ValueError(f"Path '{raw_path}' escapes allowed workspace directories.")
         return resolved
+
+    def resolve_output_path(self, raw_path: str) -> Path:
+        """Strictly resolve a writable output path inside outputs/ or data/datalake/ only."""
+        resolved = self.resolve_safe_path(raw_path, allowed_roots=self.safe_write_roots)
+        if any(resolved == r for r in self.safe_write_roots):
+            raise ValueError("Output path must target a file or subdirectory, not the root directory.")
+        return resolved
+
+    def resolve_download_path(self, raw_path: str) -> Path:
+        """Strictly resolve a downloadable artifact inside safe user artifact roots only (excludes data/auth, data/tenants, data/audit)."""
+        resolved = self.resolve_safe_path(
+            raw_path,
+            allowed_roots=self.safe_read_roots,
+        )
+        if not resolved.exists() or not resolved.is_file():
+            raise FileNotFoundError(f"Artifact not found: '{raw_path}'")
+        return resolved
+
+    def list_workspace_files(self) -> Dict[str, Any]:
+        """Scan outputs/ and data/ for datasets, downloadable artifacts, and local models."""
+        datasets: List[Dict[str, Any]] = []
+        artifacts: List[Dict[str, Any]] = []
+        local_models: List[str] = []
+
+        dataset_exts = {".jsonl", ".json", ".csv", ".txt"}
+        artifact_exts = {".gguf", ".onnx", ".jsonl", ".json", ".gz", ".zip", ".vaidb"}
+
+        def _rel(path: Path) -> str:
+            try:
+                return str(path.relative_to(self.base_dir))
+            except ValueError:
+                return str(path)
+
+        for scan_root in (self.outputs_dir, self.datalake_dir, self.data_dir / "uploads"):
+            if not scan_root.exists():
+                continue
+            for root_dir, _dirs, files in os.walk(scan_root):
+                root_p = Path(root_dir)
+                if "adapter_config.json" in files or "config.json" in files:
+                    local_models.append(_rel(root_p))
+                for fname in sorted(files):
+                    fp = root_p / fname
+                    if not fp.is_file():
+                        continue
+                    ext = fp.suffix.lower()
+                    size_kb = round(fp.stat().st_size / 1024.0, 2)
+                    rel_path = _rel(fp)
+                    if ext in dataset_exts and not fname.endswith(".onnx.json") and fname != "jobs_history.json":
+                        datasets.append({"path": rel_path, "name": fname, "size_kb": size_kb})
+                    if ext in artifact_exts and fname != "jobs_history.json":
+                        artifacts.append(
+                            {
+                                "path": rel_path,
+                                "name": fname,
+                                "size_kb": size_kb,
+                                "download_url": f"/api/files/download?path={quote(rel_path, safe='/')}",
+                            }
+                        )
+
+        return {
+            "datasets": datasets[:120],
+            "artifacts": artifacts[:120],
+            "local_models": sorted(set(local_models))[:80],
+        }
 
 
 def get_default_config(offline_mode: bool = False) -> StudioConfig:

@@ -18,9 +18,36 @@ export function toast(msg, kind = "info") {
   setTimeout(() => el.remove(), 4200);
 }
 
+const ENT_TOKEN_KEY = "evonet_ent_jwt";
+
+export function getEntToken() {
+  return sessionStorage.getItem(ENT_TOKEN_KEY) || "";
+}
+
+export function setEntToken(token) {
+  if (token) sessionStorage.setItem(ENT_TOKEN_KEY, token);
+  else sessionStorage.removeItem(ENT_TOKEN_KEY);
+}
+
+function mergeAuthHeaders(extra = {}) {
+  const hdrs = { ...extra };
+  const tok = getEntToken();
+  if (tok && !hdrs.Authorization && !hdrs["X-API-Key"]) {
+    hdrs.Authorization = `Bearer ${tok}`;
+  }
+  return hdrs;
+}
+
+function handleUnauthorized(status) {
+  if (status === 401 && window.evoEdition === "Enterprise" && window.evoApp && window.evoApp.requireLogin) {
+    window.evoApp.requireLogin();
+  }
+}
+
 export async function apiGet(url, headers = {}) {
-  const res = await fetch(url, { headers });
+  const res = await fetch(url, { headers: mergeAuthHeaders(headers) });
   if (!res.ok) {
+    handleUnauthorized(res.status);
     const txt = await res.text();
     throw new Error(txt || `HTTP ${res.status}`);
   }
@@ -31,10 +58,11 @@ export async function apiGet(url, headers = {}) {
 export async function apiPost(url, body = {}, headers = {}) {
   const res = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...headers },
+    headers: mergeAuthHeaders({ "Content-Type": "application/json", ...headers }),
     body: JSON.stringify(body),
   });
   if (!res.ok) {
+    handleUnauthorized(res.status);
     let detail = `HTTP ${res.status}`;
     try {
       const errJson = await res.json();
@@ -45,6 +73,50 @@ export async function apiPost(url, body = {}, headers = {}) {
     throw new Error(detail);
   }
   return await res.json();
+}
+
+export async function apiDelete(url, headers = {}) {
+  const res = await fetch(url, {
+    method: "DELETE",
+    headers: mergeAuthHeaders(headers),
+  });
+  if (!res.ok) {
+    handleUnauthorized(res.status);
+    let detail = `HTTP ${res.status}`;
+    try {
+      const errJson = await res.json();
+      detail = errJson.detail || errJson.error || JSON.stringify(errJson);
+    } catch (_) {
+      detail = await res.text();
+    }
+    throw new Error(detail);
+  }
+  return await res.json();
+}
+
+export async function downloadFile(relPath) {
+  if (!relPath) return toast("Không có đường dẫn file để tải!", "error");
+  try {
+    const res = await fetch(`/api/files/download?path=${encodeURIComponent(relPath)}`, {
+      headers: mergeAuthHeaders(),
+    });
+    if (!res.ok) {
+      handleUnauthorized(res.status);
+      throw new Error(await res.text());
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = relPath.split("/").pop() || "artifact";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast(`Đang tải ${a.download}...`, "ok");
+  } catch (e) {
+    toast(`Tải file thất bại: ${e.message}`, "error");
+  }
 }
 
 export async function copyText(text, label = "Nội dung") {
@@ -78,16 +150,37 @@ export function renderMetricCard(label, value, maxVal = 1.0, suffix = "") {
 }
 
 export async function apiUpload(url, formData) {
-  const res = await fetch(url, { method: "POST", body: formData });
+  const res = await fetch(url, { method: "POST", headers: mergeAuthHeaders(), body: formData });
   if (!res.ok) {
+    handleUnauthorized(res.status);
     const txt = await res.text();
     throw new Error(txt || `HTTP ${res.status}`);
   }
   return await res.json();
 }
 
+const _activeEventSources = new Set();
+
+export function closeAllEventStreams() {
+  for (const es of _activeEventSources) {
+    try {
+      es.close();
+    } catch (_) {}
+  }
+  _activeEventSources.clear();
+}
+
 export function streamJobSSE(jobId, handlers = {}) {
-  const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/stream`);
+  const tok = getEntToken();
+  const qs = tok ? `?token=${encodeURIComponent(tok)}` : "";
+  const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/stream${qs}`);
+  _activeEventSources.add(es);
+  const cleanup = () => {
+    _activeEventSources.delete(es);
+    try {
+      es.close();
+    } catch (_) {}
+  };
   es.addEventListener("log", (ev) => {
     if (handlers.onLog) handlers.onLog(JSON.parse(ev.data));
   });
@@ -99,10 +192,10 @@ export function streamJobSSE(jobId, handlers = {}) {
   });
   es.addEventListener("done", (ev) => {
     if (handlers.onDone) handlers.onDone(JSON.parse(ev.data));
-    es.close();
+    cleanup();
   });
   es.onerror = () => {
-    es.close();
+    cleanup();
   };
   return es;
 }
@@ -110,10 +203,11 @@ export function streamJobSSE(jobId, handlers = {}) {
 export async function streamPostSSE(url, body, onEvent) {
   const res = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: mergeAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(body),
   });
   if (!res.ok || !res.body) {
+    handleUnauthorized(res.status);
     throw new Error(`Stream error HTTP ${res.status}`);
   }
   const reader = res.body.getReader();
@@ -259,6 +353,16 @@ export function drawKnowledgeGraph(canvas, graphData) {
     ctx.font = "11px sans-serif";
     ctx.fillText(p.label.slice(0, 22), p.x + 11, p.y + 4);
   });
+}
+
+export function withToastError(fn) {
+  return async (...args) => {
+    try {
+      return await fn(...args);
+    } catch (err) {
+      toast((err && err.message) || String(err), "error");
+    }
+  };
 }
 
 export function bindSubtabs(rootEl) {

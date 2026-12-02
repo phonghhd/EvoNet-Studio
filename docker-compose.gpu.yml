@@ -1,0 +1,17 @@
+# NVIDIA CUDA GPU Override for EvoNet-Studio Pro v2
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+services:
+  evonet-studio:
+    build:
+      context: .
+      args:
+        BASE_IMAGE: pytorch/pytorch:2.4.1-cuda12.1-cudnn9-runtime
+        INSTALL_GPU: "true"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

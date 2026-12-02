@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import os
 import threading
 import time
 import traceback
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from pathlib import Path
+from typing import Any, AsyncIterator, Callable, Dict, Iterator, List, Optional, Tuple
 
 
 @dataclass
@@ -28,6 +32,7 @@ class JobRecord:
     result: Optional[Any] = None
     error: Optional[str] = None
     logs: List[str] = field(default_factory=list)
+    log_offset: int = 0
     cancel_requested: bool = False
 
     def to_dict(self, include_logs: bool = True) -> Dict[str, Any]:
@@ -51,7 +56,7 @@ class JobRecord:
             "loss_history": self.loss_history,
             "result": self.result,
             "error": self.error,
-            "log_count": len(self.logs),
+            "log_count": self.log_offset + len(self.logs),
         }
         if include_logs:
             payload["logs"] = self.logs[-300:]
@@ -89,11 +94,89 @@ class JobContext:
 class JobManager:
     """Manages isolated background jobs across Training, Synthesis, Benchmark, Export, and Sync."""
 
-    def __init__(self, max_jobs: int = 200) -> None:
+    _HEAVY_JOB_TYPES = frozenset({
+        "training",
+        "remote_gpu",
+        "merge_lora",
+        "export_gguf",
+        "export_gguf_matrix",
+        "export_onnx",
+        "benchmark",
+        "cloud_backup",
+        "cloud_restore",
+    })
+    _TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "interrupted"})
+
+    def __init__(
+        self,
+        max_jobs: int = 200,
+        storage_path: Optional[Path] = None,
+        max_concurrent_heavy_jobs: Optional[int] = None,
+    ) -> None:
         self._jobs: Dict[str, JobRecord] = {}
         self._order: List[str] = []
         self._lock = threading.RLock()
-        self._max_jobs = max_jobs
+        self._max_jobs = max(1, int(max_jobs))
+        self._storage_path = Path(storage_path) if storage_path else None
+        heavy_cap = max_concurrent_heavy_jobs
+        if heavy_cap is None:
+            try:
+                heavy_cap = int(os.environ.get("EVONET_MAX_CONCURRENT_JOBS", "2"))
+            except ValueError:
+                heavy_cap = 2
+        self._max_concurrent_heavy_jobs = max(1, int(heavy_cap))
+        self._heavy_sem = threading.Semaphore(self._max_concurrent_heavy_jobs)
+        self._load_persisted()
+
+    def _load_persisted(self) -> None:
+        if not self._storage_path or not self._storage_path.exists():
+            return
+        try:
+            raw = json.loads(self._storage_path.read_text(encoding="utf-8"))
+            items = raw if isinstance(raw, list) else []
+            for item in items[-self._max_jobs :]:
+                if not isinstance(item, dict) or not item.get("job_id"):
+                    continue
+                status = str(item.get("status", "completed"))
+                if status in ("pending", "running"):
+                    status = "interrupted"
+                rec = JobRecord(
+                    job_id=str(item["job_id"]),
+                    job_type=str(item.get("job_type", "unknown")),
+                    name=str(item.get("name", "")),
+                    status=status,
+                    progress=float(item.get("progress", 0.0)),
+                    created_at=float(item.get("created_at", time.time())),
+                    started_at=item.get("started_at"),
+                    finished_at=item.get("finished_at"),
+                    params=item.get("params") or {},
+                    metrics=item.get("metrics") or {},
+                    loss_history=item.get("loss_history") or [],
+                    result=item.get("result"),
+                    error=item.get("error"),
+                    logs=list(item.get("logs") or [])[-300:],
+                )
+                self._jobs[rec.job_id] = rec
+                self._order.append(rec.job_id)
+        except Exception:
+            pass
+
+    def _persist(self) -> None:
+        if not self._storage_path:
+            return
+        try:
+            with self._lock:
+                snapshot = [
+                    self._jobs[jid].to_dict(include_logs=True)
+                    for jid in self._order[-self._max_jobs :]
+                    if jid in self._jobs
+                ]
+                self._storage_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self._storage_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(snapshot, ensure_ascii=False, default=str), encoding="utf-8")
+                tmp.replace(self._storage_path)
+        except Exception:
+            pass
 
     def submit(
         self,
@@ -113,37 +196,74 @@ class JobManager:
         with self._lock:
             self._jobs[job_id] = record
             self._order.append(job_id)
-            while len(self._order) > self._max_jobs:
-                oldest = self._order.pop(0)
-                if oldest in self._jobs and self._jobs[oldest].status in ("completed", "failed", "cancelled"):
-                    del self._jobs[oldest]
+            # Evict ONLY oldest terminal jobs from BOTH _order and _jobs (never orphan running jobs)
+            if len(self._order) > self._max_jobs:
+                evict_idx = 0
+                while len(self._order) > self._max_jobs and evict_idx < len(self._order):
+                    candidate = self._order[evict_idx]
+                    cand_rec = self._jobs.get(candidate)
+                    if cand_rec is None or cand_rec.status in self._TERMINAL_STATUSES:
+                        self._order.pop(evict_idx)
+                        self._jobs.pop(candidate, None)
+                    else:
+                        evict_idx += 1
+        self._persist()
 
         ctx = JobContext(self, job_id)
+        is_heavy = job_type in self._HEAVY_JOB_TYPES
 
         def _runner() -> None:
-            with self._lock:
-                record.status = "running"
-                record.started_at = time.time()
-            ctx.log(f"Started job [{job_type}] {name}")
+            acquired = False
+            if is_heavy:
+                if not self._heavy_sem.acquire(blocking=False):
+                    ctx.log(
+                        f"Queued [{job_type}] waiting for available worker slot "
+                        f"(limit={self._max_concurrent_heavy_jobs})..."
+                    )
+                    self._heavy_sem.acquire()
+                acquired = True
             try:
-                res = fn(ctx)
                 with self._lock:
                     if record.cancel_requested:
                         record.status = "cancelled"
-                    else:
-                        record.status = "completed"
-                        record.progress = 100.0
-                    record.result = res
-                    record.finished_at = time.time()
-                ctx.log(f"Job finished with status: {record.status}")
-            except Exception as exc:
-                tb = traceback.format_exc()
-                with self._lock:
-                    record.status = "failed"
-                    record.error = str(exc)
-                    record.finished_at = time.time()
-                ctx.log(f"ERROR: {exc}")
-                ctx.log(tb)
+                        record.finished_at = time.time()
+                        self._persist()
+                        return
+                    record.status = "running"
+                    record.started_at = time.time()
+                    ctx.log(f"Started job [{job_type}] {name}")
+                    self._persist()
+                try:
+                    res = fn(ctx)
+                    with self._lock:
+                        if record.cancel_requested:
+                            record.status = "cancelled"
+                        else:
+                            record.status = "completed"
+                            record.progress = 100.0
+                        record.result = res
+                        record.finished_at = time.time()
+                        ctx.log(f"Job finished with status: {record.status}")
+                        self._persist()
+                except InterruptedError as exc:
+                    with self._lock:
+                        record.status = "cancelled"
+                        record.error = str(exc) or "Cancelled by user"
+                        record.finished_at = time.time()
+                        ctx.log(f"Job cancelled: {record.error}")
+                        self._persist()
+                except Exception as exc:
+                    tb = traceback.format_exc()
+                    with self._lock:
+                        record.status = "cancelled" if record.cancel_requested else "failed"
+                        record.error = str(exc)
+                        record.finished_at = time.time()
+                        ctx.log(f"ERROR: {exc}")
+                        ctx.log(tb)
+                        self._persist()
+            finally:
+                if acquired:
+                    self._heavy_sem.release()
 
         thread = threading.Thread(target=_runner, name=f"job-{job_id}", daemon=True)
         thread.start()
@@ -157,7 +277,9 @@ class JobManager:
             if job is not None:
                 job.logs.append(line)
                 if len(job.logs) > 2000:
-                    job.logs = job.logs[-1500:]
+                    trim = len(job.logs) - 1500
+                    job.logs = job.logs[trim:]
+                    job.log_offset += trim
 
     def update_progress(
         self,
@@ -186,7 +308,8 @@ class JobManager:
             if job.status == "pending":
                 job.status = "cancelled"
                 job.finished_at = time.time()
-            return True
+        self._persist()
+        return True
 
     def is_cancelled(self, job_id: str) -> bool:
         with self._lock:
@@ -222,7 +345,7 @@ class JobManager:
 
     def stream_events(self, job_id: str, poll_interval: float = 0.25) -> Iterator[Tuple[str, Dict[str, Any]]]:
         """Yield SSE `(event_name, payload)` frames until the job finishes."""
-        last_log_idx = 0
+        last_log_seq = 0
         last_loss_idx = 0
         while True:
             with self._lock:
@@ -230,8 +353,9 @@ class JobManager:
                 if job is None:
                     yield ("error", {"error": f"Job '{job_id}' not found."})
                     return
-                new_logs = job.logs[last_log_idx:]
-                last_log_idx = len(job.logs)
+                rel_idx = max(0, last_log_seq - job.log_offset)
+                new_logs = job.logs[rel_idx:]
+                last_log_seq = job.log_offset + len(job.logs)
                 new_losses = job.loss_history[last_loss_idx:]
                 last_loss_idx = len(job.loss_history)
                 snapshot = job.to_dict(include_logs=False)
@@ -242,7 +366,37 @@ class JobManager:
                 yield ("loss", {"job_id": job_id, "points": new_losses})
             yield ("status", snapshot)
 
-            if snapshot["status"] in ("completed", "failed", "cancelled"):
+            if snapshot["status"] in self._TERMINAL_STATUSES:
                 yield ("done", snapshot)
                 return
             time.sleep(poll_interval)
+
+    async def astream_events(
+        self, job_id: str, poll_interval: float = 0.25
+    ) -> AsyncIterator[Tuple[str, Dict[str, Any]]]:
+        """Async SSE generator (non-blocking asyncio.sleep; avoids FastAPI threadpool starvation)."""
+        last_log_seq = 0
+        last_loss_idx = 0
+        while True:
+            with self._lock:
+                job = self._jobs.get(job_id)
+                if job is None:
+                    yield ("error", {"error": f"Job '{job_id}' not found."})
+                    return
+                rel_idx = max(0, last_log_seq - job.log_offset)
+                new_logs = job.logs[rel_idx:]
+                last_log_seq = job.log_offset + len(job.logs)
+                new_losses = job.loss_history[last_loss_idx:]
+                last_loss_idx = len(job.loss_history)
+                snapshot = job.to_dict(include_logs=False)
+
+            if new_logs:
+                yield ("log", {"job_id": job_id, "lines": new_logs})
+            if new_losses:
+                yield ("loss", {"job_id": job_id, "points": new_losses})
+            yield ("status", snapshot)
+
+            if snapshot["status"] in self._TERMINAL_STATUSES:
+                yield ("done", snapshot)
+                return
+            await asyncio.sleep(poll_interval)

@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import base64
+from contextlib import asynccontextmanager
+import ipaddress
 import json
+import re
 import secrets
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
+import anyio
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from vietnamese_ai.api.fastapi_server import BoThuThapTelemetryAPI
 
 from evonet_studio.core.config import StudioConfig
@@ -43,7 +48,7 @@ class RestoreDatasetReq(BaseModel):
 class PreviewDatasetReq(BaseModel):
     file_path: Optional[str] = None
     hf_id: Optional[str] = None
-    limit: int = 50
+    limit: int = Field(default=50, ge=1, le=500)
 
 
 class AnalyzeDatasetReq(BaseModel):
@@ -79,7 +84,7 @@ class SynthesizeReq(BaseModel):
     api_key: str = ""
     model_name: str = "gemini-2.0-flash"
     topic: str
-    count: int = 10
+    count: int = Field(default=10, ge=1, le=1000)
     format: str = "Alpaca"
     out_path: str = "outputs/dataset_synthetic.jsonl"
     commit_to_datalake: bool = True
@@ -93,17 +98,17 @@ class StartTrainingReq(BaseModel):
     model_name: str = "vgpt2"
     dataset_path: str = ""
     task: str = "sft"
-    epochs: int = 3
-    batch_size: int = 2
-    learning_rate: float = 2e-4
-    lora_rank: int = 16
-    lora_alpha: int = 16
-    warmup_steps: int = 10
-    max_seq_length: int = 2048
+    epochs: int = Field(default=3, ge=1, le=100)
+    batch_size: int = Field(default=2, ge=1, le=256)
+    learning_rate: float = Field(default=2e-4, gt=0.0, le=1.0)
+    lora_rank: int = Field(default=16, ge=1, le=512)
+    lora_alpha: int = Field(default=16, ge=1, le=1024)
+    warmup_steps: int = Field(default=10, ge=0, le=100000)
+    max_seq_length: int = Field(default=2048, ge=64, le=131072)
     use_rslora: bool = False
     use_dora: bool = False
     accel_mode: str = "auto"
-    beta: float = 0.1
+    beta: float = Field(default=0.1, ge=0.001, le=10.0)
     output_dir: str = "outputs/evonet_model"
     offline_mode: Optional[bool] = None
     scan_data_defense: bool = True
@@ -112,18 +117,72 @@ class StartTrainingReq(BaseModel):
     is_distributed: bool = False
     is_agent: bool = False
     tool_format: str = "ChatML"
+    chat_template: str = "ChatML"
+    train_on_responses_only: bool = True
+    use_chunked_ce: bool = True
+    use_sequence_packing: bool = True
+    use_galore: bool = False
 
 
 class EstimateVramReq(BaseModel):
     model_name: str = "vgpt2"
-    batch_size: int = 2
-    max_seq_length: int = 2048
-    lora_rank: int = 16
+    batch_size: int = Field(default=2, ge=1, le=256)
+    max_seq_length: int = Field(default=2048, ge=64, le=131072)
+    lora_rank: int = Field(default=16, ge=1, le=512)
     task: str = "sft"
     is_bitnet: bool = False
     is_vision: bool = False
     use_dora: bool = False
     quant_4bit: bool = True
+    use_chunked_ce: bool = True
+    use_galore: bool = False
+
+
+class DataRecipeReq(BaseModel):
+    source_text: str = ""
+    source_path: str = ""
+    recipe_type: str = "sft_qa"
+    chunk_size: int = Field(default=450, ge=50, le=10000)
+    max_samples: int = Field(default=30, ge=1, le=5000)
+    mask_pii: bool = True
+    out_path: str = "outputs/dataset_recipe.jsonl"
+    commit_to_datalake: bool = True
+
+
+class TemplatePreviewReq(BaseModel):
+    template_name: str = "ChatML"
+    dataset_path: str = ""
+    system_prompt: str = "Bạn là trợ lý AI chuyên nghiệp chạy trên EvoNet-Studio."
+    user_text: str = ""
+    assistant_text: str = ""
+    max_seq_length: int = Field(default=2048, ge=1, le=131072)
+    train_on_responses_only: bool = True
+
+
+class GrpoRewardTestReq(BaseModel):
+    prompt: str
+    expected_answer: str = ""
+    completions: List[str]
+    rules: List[str] = ["think_format", "exact_answer", "vietnamese_quality"]
+    custom_regex: str = ""
+
+
+class ArenaCompareReq(BaseModel):
+    prompt: str
+    provider: str = "offline"
+    api_key: str = ""
+    model_a: str = "Base (micro-core-edge)"
+    model_b: str = "Fine-Tuned / Checkpoint"
+    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    top_p: float = Field(default=0.9, ge=0.01, le=1.0)
+    min_p: float = Field(default=0.05, ge=0.0, le=1.0)
+    repeat_penalty: float = Field(default=1.1, ge=0.5, le=3.0)
+    max_tokens: int = Field(default=256, ge=1, le=8192)
+
+
+class ExportGgufMatrixReq(BaseModel):
+    model_path: str = "outputs/evonet_model"
+    quantizations: List[str] = ["q4_k_m", "q5_k_m", "q8_0"]
 
 
 class SavePresetReq(BaseModel):
@@ -137,10 +196,10 @@ class RemoteGPUReq(BaseModel):
     task: str = "sft"
     gpu_type: str = "T4"
     dataset_path: str = ""
-    epochs: int = 3
-    lora_rank: int = 8
-    learning_rate: float = 2e-4
-    budget_usd: float = 2.0
+    epochs: int = Field(default=3, ge=1, le=100)
+    lora_rank: int = Field(default=8, ge=1, le=512)
+    learning_rate: float = Field(default=2e-4, gt=0.0, le=1.0)
+    budget_usd: float = Field(default=2.0, gt=0.0, le=10000.0)
     export_format: str = "gguf"
     quantization: str = "q8_0"
     allow_cloud_upload: bool = False
@@ -155,14 +214,14 @@ class RagIngestTextReq(BaseModel):
 
 class RagQueryReq(BaseModel):
     question: str
-    top_k: int = 5
+    top_k: int = Field(default=5, ge=1, le=50)
     evaluate_ragas: bool = True
 
 
 class RagHnswReq(BaseModel):
-    m: int = 12
-    ef_construction: int = 64
-    ef_search: int = 48
+    m: int = Field(default=12, ge=2, le=128)
+    ef_construction: int = Field(default=64, ge=8, le=1024)
+    ef_search: int = Field(default=48, ge=4, le=1024)
 
 
 class WorkspaceCreateReq(BaseModel):
@@ -199,6 +258,7 @@ class LoadChatModelReq(BaseModel):
     provider: str = ""
     api_key: str = ""
     base_url: str = ""
+    session_id: Optional[str] = None
 
 
 class ChatStreamReq(BaseModel):
@@ -207,6 +267,7 @@ class ChatStreamReq(BaseModel):
     enable_memgpt: bool = False
     enable_rag: bool = False
     show_speed: bool = True
+    session_id: Optional[str] = None
 
 
 class OptimizePromptReq(BaseModel):
@@ -231,9 +292,9 @@ class ClassicTemplateReq(BaseModel):
 
 
 class EvalGateReq(BaseModel):
-    sample_limit: int = 6
+    sample_limit: int = Field(default=6, ge=1, le=500)
     with_baseline_bootstrap: bool = True
-    min_pass_score: float = 0.65
+    min_pass_score: float = Field(default=0.65, ge=0.0, le=1.0)
 
 
 class FirewallTestReq(BaseModel):
@@ -247,8 +308,8 @@ class VnBenchmarkReq(BaseModel):
 class LmEvalReq(BaseModel):
     model_path: str = "outputs/evonet_model"
     tasks: List[str] = ["perplexity", "speed"]
-    num_fewshot: int = 0
-    limit: int = 10
+    num_fewshot: int = Field(default=0, ge=0, le=50)
+    limit: int = Field(default=10, ge=1, le=5000)
 
 
 class EvaluateModelReq(BaseModel):
@@ -259,7 +320,7 @@ class EvaluateModelReq(BaseModel):
     judge_provider: str = "offline"
     judge_model: str = "gemini-2.0-flash"
     api_key: str = ""
-    sample_size: int = 10
+    sample_size: int = Field(default=10, ge=1, le=500)
 
 
 class ArenaFightReq(BaseModel):
@@ -286,6 +347,7 @@ class RegistryRegisterReq(BaseModel):
     params: Dict[str, Any] = {}
     tags: List[str] = ["evonet-studio"]
     notes: str = ""
+    artifact_path: str = ""
 
 
 class RegistryPromoteReq(BaseModel):
@@ -342,15 +404,84 @@ class CloudSyncReq(BaseModel):
 class DeployStartReq(BaseModel):
     model_path: str = "micro-core-edge"
     engine_type: str = "edge"
-    port: int = 8000
+    port: int = Field(default=8000, ge=1024, le=65535)
     loras_json: str = ""
     ab_enable: bool = False
     path_b: str = ""
-    split: int = 0
+    split: int = Field(default=0, ge=0, le=100)
+    api_key: str = ""
+
+
+_SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_SAFE_HF_MODEL_RE = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)?$")
+_SAFE_OLLAMA_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_SAFE_TASK_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_BLOCKED_SSRF_HOSTS = {"metadata.google.internal", "metadata.goog", "instance-data", "0.0.0.0"}
+
+
+async def _read_upload_bounded(file: UploadFile, max_bytes: int) -> bytes:
+    """Read an uploaded file incrementally and abort immediately if size exceeds max_bytes."""
+    chunks: List[bytes] = []
+    total = 0
+    chunk_size = 1024 * 1024
+    while True:
+        chunk = await file.read(chunk_size)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(status_code=413, detail="Uploaded file exceeds max allowed size.")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _validate_external_base_url(raw_url: str) -> str:
+    """Validate optional LLM provider base_url to block non-HTTP schemes and cloud metadata SSRF."""
+    url = (raw_url or "").strip()
+    if not url:
+        return ""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="Invalid base_url: only http:// or https:// URLs are allowed.")
+    host = parsed.hostname.lower().strip(".")
+    if host in _BLOCKED_SSRF_HOSTS:
+        raise HTTPException(status_code=400, detail="Blocked base_url target host (SSRF protection).")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+            raise HTTPException(status_code=400, detail="Blocked base_url IP range (SSRF protection).")
+    except ValueError:
+        pass
+    return url
 
 
 def _sse_frame(event: str, payload: Any) -> str:
     return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
+
+
+def add_outer_security_middlewares(app: FastAPI, cors_origins: List[str]) -> None:
+    """Attach security headers and CORSMiddleware as the outermost HTTP middlewares (Starlette LIFO)."""
+
+    @app.middleware("http")
+    async def security_headers_middleware(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'",
+        )
+        return response
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins,
+        allow_credentials=(cors_origins != ["*"]),
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 
 def create_studio_app(
@@ -360,30 +491,104 @@ def create_studio_app(
     auth_tuple: Optional[Tuple[str, str]] = None,
     title: str = "EvoNet-Studio Pro (vietnamese-ai v31.3.0)",
     edition: str = "Open-Source",
+    defer_outer_middleware: bool = False,
 ) -> FastAPI:
     """Build the Pure Native FastAPI Studio application (Zero-Gradio)."""
     studio_engine = engine or StudioEngine(config=config, offline_mode=offline_mode)
     telemetry = BoThuThapTelemetryAPI(ten_dich_vu="evonet-studio")
+    shutdown_callbacks: List[Callable[[], None]] = []
 
-    app = FastAPI(title=title, version="2.0.0")
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            for cb in list(shutdown_callbacks):
+                try:
+                    cb()
+                except Exception:
+                    pass
+            try:
+                studio_engine.close()
+            except Exception:
+                pass
+
+    app = FastAPI(title=title, version="2.0.0", lifespan=_lifespan)
     app.state.engine = studio_engine
     app.state.telemetry = telemetry
     app.state.edition = edition
+    app.state.shutdown_callbacks = shutdown_callbacks
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    def _guard_path(raw_path: Optional[str]) -> str:
+        if not raw_path or not raw_path.strip():
+            return ""
+        try:
+            return str(studio_engine.config.resolve_safe_path(raw_path.strip()))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    def _guard_write_path(raw_path: Optional[str]) -> str:
+        if not raw_path or not raw_path.strip():
+            return ""
+        try:
+            return str(studio_engine.config.resolve_output_path(raw_path.strip()))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    def _guard_identifier(raw_val: Optional[str], field_name: str = "identifier") -> str:
+        val = (raw_val or "").strip()
+        if not val or not _SAFE_IDENTIFIER_RE.match(val) or ".." in val:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid {field_name}: only alphanumeric, '.', '_', '-' allowed without traversal.",
+            )
+        return val
+
+    def _guard_model_or_path(raw_val: Optional[str], allow_empty: bool = False) -> str:
+        val = (raw_val or "").strip()
+        if not val:
+            if allow_empty:
+                return ""
+            raise HTTPException(status_code=400, detail="Model name or path is required.")
+        if any(ch in val for ch in ("\x00", "\r", "\n", ",", ";", "`", "$", "|", "&")) or val.startswith("-"):
+            raise HTTPException(status_code=400, detail=f"Invalid characters in model identifier '{val}'.")
+        if val == "micro-core-edge":
+            return val
+        looks_like_path = (
+            val.startswith(("/", "./", "../", "~"))
+            or ".." in val
+            or "\\" in val
+            or val.startswith(("outputs/", "data/", "dataset/"))
+            or val.endswith((".gguf", ".onnx", ".bin", ".pt", ".safetensors"))
+        )
+        if looks_like_path:
+            return _guard_path(val)
+        if not _SAFE_HF_MODEL_RE.match(val):
+            raise HTTPException(status_code=400, detail=f"Invalid model identifier '{val}'.")
+        return val
+
+    # Register inner middlewares first; CORSMiddleware is added last so it wraps outermost (Starlette LIFO).
+    @app.middleware("http")
+    async def telemetry_middleware(request: Request, call_next):
+        started = time.time()
+        try:
+            response = await call_next(request)
+            telemetry.ghi_nhan(
+                time.time() - started,
+                la_stream="stream" in request.url.path,
+                co_loi=response.status_code >= 500,
+            )
+            return response
+        except Exception:
+            telemetry.ghi_nhan(time.time() - started, co_loi=True)
+            raise
 
     if auth_tuple is not None:
         expected_user, expected_pwd = auth_tuple
 
         @app.middleware("http")
         async def basic_auth_middleware(request: Request, call_next):
-            if request.url.path == "/health":
+            if request.method == "OPTIONS" or request.url.path == "/health":
                 return await call_next(request)
             auth_header = request.headers.get("Authorization", "")
             if auth_header.startswith("Basic "):
@@ -400,20 +605,8 @@ def create_studio_app(
                 headers={"WWW-Authenticate": 'Basic realm="EvoNet-Studio"'},
             )
 
-    @app.middleware("http")
-    async def telemetry_middleware(request: Request, call_next):
-        started = time.time()
-        try:
-            response = await call_next(request)
-            telemetry.ghi_nhan(
-                time.time() - started,
-                la_stream="stream" in request.url.path,
-                co_loi=response.status_code >= 500,
-            )
-            return response
-        except Exception:
-            telemetry.ghi_nhan(time.time() - started, co_loi=True)
-            raise
+    if not defer_outer_middleware:
+        add_outer_security_middlewares(app, studio_engine.config.cors_origins)
 
     if WEB_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
@@ -436,43 +629,57 @@ def create_studio_app(
     async def prometheus_metrics() -> str:
         return telemetry.xuat_prometheus()
 
+    @app.get("/api/files/catalog")
+    def api_files_catalog() -> Dict[str, Any]:
+        return studio_engine.config.list_workspace_files()
+
+    @app.get("/api/files/download")
+    def api_files_download(path: str):
+        try:
+            safe_file = studio_engine.config.resolve_download_path(path)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        return FileResponse(str(safe_file), filename=safe_file.name, media_type="application/octet-stream")
+
     # ------------------------------------------------------------------
     # 1. Overview & Monitor
     # ------------------------------------------------------------------
     @app.get("/api/overview")
-    async def api_overview() -> Dict[str, Any]:
+    def api_overview() -> Dict[str, Any]:
         data = studio_engine.get_overview()
         data["edition"] = edition
         return data
 
     @app.get("/api/monitor/stats")
-    async def api_monitor_stats() -> Dict[str, Any]:
+    def api_monitor_stats() -> Dict[str, Any]:
         return studio_engine.monitor.get_system_stats()
 
     @app.get("/api/monitor/diagnostics")
-    async def api_monitor_diagnostics() -> Dict[str, Any]:
+    def api_monitor_diagnostics() -> Dict[str, Any]:
         return studio_engine.monitor.get_diagnostics()
 
     @app.get("/api/monitor/status-map")
-    async def api_monitor_status_map() -> Dict[str, Any]:
+    def api_monitor_status_map() -> Dict[str, Any]:
         return studio_engine.monitor.get_status_map()
 
     # ------------------------------------------------------------------
     # Async Jobs & SSE Streaming
     # ------------------------------------------------------------------
     @app.get("/api/jobs")
-    async def api_list_jobs(job_type: Optional[str] = None, limit: int = 50) -> Dict[str, Any]:
+    def api_list_jobs(job_type: Optional[str] = None, limit: int = 50) -> Dict[str, Any]:
         return {"jobs": studio_engine.jobs.list_jobs(job_type=job_type, limit=limit)}
 
     @app.get("/api/jobs/{job_id}")
-    async def api_get_job(job_id: str) -> Dict[str, Any]:
+    def api_get_job(job_id: str) -> Dict[str, Any]:
         job = studio_engine.jobs.get(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
         return job.to_dict(include_logs=True)
 
     @app.post("/api/jobs/{job_id}/cancel")
-    async def api_cancel_job(job_id: str) -> Dict[str, Any]:
+    def api_cancel_job(job_id: str) -> Dict[str, Any]:
         ok = studio_engine.jobs.cancel(job_id)
         if not ok:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
@@ -483,8 +690,8 @@ def create_studio_app(
         if studio_engine.jobs.get(job_id) is None:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
 
-        def _gen():
-            for event_name, payload in studio_engine.jobs.stream_events(job_id):
+        async def _gen():
+            async for event_name, payload in studio_engine.jobs.astream_events(job_id):
                 yield _sse_frame(event_name, payload)
 
         return StreamingResponse(_gen(), media_type="text/event-stream")
@@ -493,28 +700,36 @@ def create_studio_app(
     # 2. DataLake, Data Defense, Cleaner & Synthesis
     # ------------------------------------------------------------------
     @app.get("/api/data/datasets")
-    async def api_list_datasets() -> Dict[str, Any]:
+    def api_list_datasets() -> Dict[str, Any]:
         return studio_engine.data.list_datasets()
 
     @app.post("/api/data/sample")
-    async def api_load_sample(req: SampleDatasetReq) -> Dict[str, Any]:
+    def api_load_sample(req: SampleDatasetReq) -> Dict[str, Any]:
         return studio_engine.data.load_sample_to_datalake(req.sample_name)
 
     @app.post("/api/data/import")
-    async def api_import_dataset(req: ImportDatasetReq) -> Dict[str, Any]:
+    def api_import_dataset(req: ImportDatasetReq) -> Dict[str, Any]:
+        safe_src = _guard_path(req.source_path) if req.source_path else None
+        safe_ds_name = StudioConfig.sanitize_filename(req.dataset_name, default="studio_dataset.jsonl")
+        if safe_ds_name != (req.dataset_name or "").strip():
+            raise HTTPException(status_code=400, detail="Invalid dataset_name: path separators or traversal disallowed.")
         try:
             return studio_engine.data.import_to_datalake(
-                source_path=req.source_path,
-                dataset_name=req.dataset_name,
+                source_path=safe_src,
+                dataset_name=safe_ds_name,
                 commit_message=req.commit_message,
             )
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/data/restore")
-    async def api_restore_dataset(req: RestoreDatasetReq) -> Dict[str, Any]:
+    def api_restore_dataset(req: RestoreDatasetReq) -> Dict[str, Any]:
+        safe_ds_name = StudioConfig.sanitize_filename(req.dataset_name, default="")
+        if not safe_ds_name or safe_ds_name != (req.dataset_name or "").strip():
+            raise HTTPException(status_code=400, detail="Invalid dataset_name.")
+        safe_commit = _guard_identifier(req.commit_hash, "commit_hash")
         try:
-            return studio_engine.data.restore_dvc_version(req.dataset_name, req.commit_hash)
+            return studio_engine.data.restore_dvc_version(safe_ds_name, safe_commit)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
@@ -522,20 +737,23 @@ def create_studio_app(
     async def api_upload_dataset(file: UploadFile = File(...)) -> Dict[str, Any]:
         upload_dir = studio_engine.config.outputs_dir / "uploads"
         upload_dir.mkdir(parents=True, exist_ok=True)
-        safe_name = Path(file.filename or "uploaded_dataset.jsonl").name
-        dest = upload_dir / safe_name
-        raw = await file.read()
-        if len(raw) > studio_engine.config.max_upload_bytes:
-            raise HTTPException(status_code=413, detail="Uploaded file exceeds max allowed size.")
-        dest.write_bytes(raw)
-        preview = studio_engine.data.preview_dataset(file_path=str(dest), limit=20)
+        safe_name = StudioConfig.sanitize_filename(file.filename, default="uploaded_dataset.jsonl")
+        dest = (upload_dir / safe_name).resolve()
+        if upload_dir.resolve() not in dest.parents:
+            raise HTTPException(status_code=400, detail="Invalid upload filename.")
+        raw = await _read_upload_bounded(file, studio_engine.config.max_upload_bytes)
+        await anyio.to_thread.run_sync(dest.write_bytes, raw)
+        preview = await anyio.to_thread.run_sync(
+            lambda: studio_engine.data.preview_dataset(file_path=str(dest), limit=20)
+        )
         return {"status": "uploaded", "file_path": str(dest), "preview": preview}
 
     @app.post("/api/data/preview")
-    async def api_preview_dataset(req: PreviewDatasetReq) -> Dict[str, Any]:
+    def api_preview_dataset(req: PreviewDatasetReq) -> Dict[str, Any]:
+        safe_fp = _guard_path(req.file_path) if req.file_path else None
         try:
             return studio_engine.data.preview_dataset(
-                file_path=req.file_path,
+                file_path=safe_fp,
                 hf_id=req.hf_id,
                 limit=req.limit,
             )
@@ -543,40 +761,45 @@ def create_studio_app(
             raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/data/analyze")
-    async def api_analyze_dataset(req: AnalyzeDatasetReq) -> Dict[str, Any]:
-        return {"report": studio_engine.data.analyze_dataset(req.file_path)}
+    def api_analyze_dataset(req: AnalyzeDatasetReq) -> Dict[str, Any]:
+        safe_fp = _guard_path(req.file_path)
+        return {"report": studio_engine.data.analyze_dataset(safe_fp)}
 
     @app.post("/api/data/scan-content")
-    async def api_scan_content(req: ScanContentReq) -> Dict[str, Any]:
+    def api_scan_content(req: ScanContentReq) -> Dict[str, Any]:
         return studio_engine.data.scan_dataset_content(req.content, fmt=req.format)
 
     @app.post("/api/data/scan-image")
-    async def api_scan_image(req: ScanImageReq) -> Dict[str, Any]:
+    def api_scan_image(req: ScanImageReq) -> Dict[str, Any]:
         try:
             return studio_engine.data.scan_and_disarm_image(req.image_base64)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/data/clean")
-    async def api_clean_dataset(req: CleanDatasetReq) -> Dict[str, Any]:
+    def api_clean_dataset(req: CleanDatasetReq) -> Dict[str, Any]:
+        safe_in = _guard_path(req.file_path)
+        safe_out = _guard_write_path(req.output_path)
         return {
             "report": studio_engine.data.clean_dataset(
-                file_path=req.file_path,
-                output_path=req.output_path,
+                file_path=safe_in,
+                output_path=safe_out,
                 remove_dups=req.remove_dups,
                 remove_short=req.remove_short,
                 mask_pii=req.mask_pii,
                 strip_trojan=req.strip_trojan,
                 remove_poison=req.remove_poison,
-            )
+            ),
+            "output_path": safe_out,
         }
 
     @app.post("/api/data/llm-models")
-    async def api_fetch_llm_models(req: FetchLLMModelsReq) -> Dict[str, Any]:
+    def api_fetch_llm_models(req: FetchLLMModelsReq) -> Dict[str, Any]:
         return {"models": studio_engine.data.fetch_llm_models(req.provider, req.api_key)}
 
     @app.post("/api/data/synthesize")
-    async def api_synthesize(req: SynthesizeReq) -> Dict[str, Any]:
+    def api_synthesize(req: SynthesizeReq) -> Dict[str, Any]:
+        safe_out = _guard_write_path(req.out_path)
         job = studio_engine.data.start_synthesis_job(
             provider=req.provider,
             api_key=req.api_key,
@@ -584,29 +807,81 @@ def create_studio_app(
             topic=req.topic,
             count=req.count,
             fmt=req.format,
-            out_path=req.out_path,
+            out_path=safe_out,
             commit_to_datalake=req.commit_to_datalake,
         )
         return job.to_dict(include_logs=True)
+
+    @app.post("/api/data/recipes/build")
+    def api_data_recipe_build(req: DataRecipeReq) -> Dict[str, Any]:
+        safe_src = _guard_path(req.source_path) if req.source_path else ""
+        safe_out = _guard_write_path(req.out_path) if req.out_path else str(studio_engine.config.outputs_dir / "dataset_recipe.jsonl")
+        try:
+            return studio_engine.data.build_data_recipe(
+                source_text=req.source_text,
+                source_path=safe_src,
+                recipe_type=req.recipe_type,
+                chunk_size=req.chunk_size,
+                max_samples=req.max_samples,
+                mask_pii=req.mask_pii,
+                out_path=safe_out,
+                commit_to_datalake=req.commit_to_datalake,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/data/recipes/upload")
+    async def api_data_recipe_upload(
+        file: UploadFile = File(...),
+        recipe_type: str = Form("sft_qa"),
+        chunk_size: int = Form(450, ge=50, le=10000),
+        max_samples: int = Form(30, ge=1, le=5000),
+        mask_pii: bool = Form(True),
+        out_path: str = Form("outputs/dataset_recipe.jsonl"),
+    ) -> Dict[str, Any]:
+        upload_dir = studio_engine.config.outputs_dir / "recipe_sources"
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        safe_name = StudioConfig.sanitize_filename(file.filename, default="document.txt")
+        dest = (upload_dir / safe_name).resolve()
+        if upload_dir.resolve() not in dest.parents:
+            raise HTTPException(status_code=400, detail="Invalid upload filename.")
+        raw = await _read_upload_bounded(file, studio_engine.config.max_upload_bytes)
+        await anyio.to_thread.run_sync(dest.write_bytes, raw)
+        safe_out = _guard_write_path(out_path) if out_path else str(studio_engine.config.outputs_dir / "dataset_recipe.jsonl")
+        try:
+            return await anyio.to_thread.run_sync(
+                lambda: studio_engine.data.build_data_recipe(
+                    source_path=str(dest),
+                    recipe_type=recipe_type,
+                    chunk_size=chunk_size,
+                    max_samples=max_samples,
+                    mask_pii=mask_pii,
+                    out_path=safe_out,
+                    commit_to_datalake=True,
+                )
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     # ------------------------------------------------------------------
     # 3. Training, Alignment (DPO/SimPO/GRPO/SafeLoop) & Remote GPU
     # ------------------------------------------------------------------
     @app.get("/api/training/models")
-    async def api_training_models() -> Dict[str, Any]:
+    def api_training_models() -> Dict[str, Any]:
         return {"models": studio_engine.training.get_models()}
 
     @app.post("/api/training/fetch-hub")
-    async def api_fetch_hub_models() -> Dict[str, Any]:
+    def api_fetch_hub_models() -> Dict[str, Any]:
         return {"models": studio_engine.training.fetch_trending_models()}
 
     @app.post("/api/training/suggest-hp")
-    async def api_suggest_hp(req: SuggestHPReq) -> Dict[str, Any]:
-        e, b, lr = studio_engine.training.suggest_hyperparameters(req.dataset_path)
+    def api_suggest_hp(req: SuggestHPReq) -> Dict[str, Any]:
+        safe_ds = _guard_path(req.dataset_path) if req.dataset_path else ""
+        e, b, lr = studio_engine.training.suggest_hyperparameters(safe_ds)
         return {"epochs": e, "batch_size": b, "learning_rate": lr}
 
     @app.post("/api/training/estimate-vram")
-    async def api_estimate_vram(req: EstimateVramReq) -> Dict[str, Any]:
+    def api_estimate_vram(req: EstimateVramReq) -> Dict[str, Any]:
         return studio_engine.training.estimate_vram(
             model_name=req.model_name,
             batch_size=req.batch_size,
@@ -617,21 +892,56 @@ def create_studio_app(
             is_vision=req.is_vision,
             use_dora=req.use_dora,
             quant_4bit=req.quant_4bit,
+            use_chunked_ce=req.use_chunked_ce,
+            use_galore=req.use_galore,
         )
 
+    @app.post("/api/training/template-preview")
+    def api_template_preview(req: TemplatePreviewReq) -> Dict[str, Any]:
+        safe_ds = _guard_path(req.dataset_path) if req.dataset_path else ""
+        return studio_engine.training.preview_chat_template(
+            template_name=req.template_name,
+            dataset_path=safe_ds,
+            system_prompt=req.system_prompt,
+            user_text=req.user_text,
+            assistant_text=req.assistant_text,
+            max_seq_length=req.max_seq_length,
+            train_on_responses_only=req.train_on_responses_only,
+        )
+
+    @app.post("/api/training/grpo/test-rewards")
+    def api_grpo_test_rewards(req: GrpoRewardTestReq) -> Dict[str, Any]:
+        try:
+            return studio_engine.training.evaluate_grpo_rewards(
+                prompt=req.prompt,
+                expected_answer=req.expected_answer,
+                completions=req.completions,
+                rules=req.rules,
+                custom_regex=req.custom_regex,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/training/speed-benchmark")
+    def api_training_speed_benchmark() -> Dict[str, Any]:
+        return studio_engine.training.run_speed_benchmark()
+
     @app.get("/api/training/presets")
-    async def api_list_presets() -> Dict[str, Any]:
+    def api_list_presets() -> Dict[str, Any]:
         return {"presets": studio_engine.training.list_presets()}
 
     @app.post("/api/training/presets")
-    async def api_save_preset(req: SavePresetReq) -> Dict[str, Any]:
+    def api_save_preset(req: SavePresetReq) -> Dict[str, Any]:
         return studio_engine.training.save_preset(req.name, req.config)
 
     @app.post("/api/training/start")
-    async def api_start_training(req: StartTrainingReq) -> Dict[str, Any]:
+    def api_start_training(req: StartTrainingReq) -> Dict[str, Any]:
+        safe_model = _guard_model_or_path(req.model_name)
+        safe_ds = _guard_path(req.dataset_path) if req.dataset_path else ""
+        safe_out = _guard_write_path(req.output_dir) if req.output_dir else str(studio_engine.config.outputs_dir / "evonet_model")
         job = studio_engine.training.start_training_job(
-            model_name=req.model_name,
-            dataset_path=req.dataset_path,
+            model_name=safe_model,
+            dataset_path=safe_ds,
             task=req.task,
             epochs=req.epochs,
             batch_size=req.batch_size,
@@ -644,7 +954,7 @@ def create_studio_app(
             use_dora=req.use_dora,
             accel_mode=req.accel_mode,
             beta=req.beta,
-            output_dir=req.output_dir,
+            output_dir=safe_out,
             offline_mode=req.offline_mode,
             scan_data_defense=req.scan_data_defense,
             is_vision=req.is_vision,
@@ -652,22 +962,29 @@ def create_studio_app(
             is_distributed=req.is_distributed,
             is_agent=req.is_agent,
             tool_format=req.tool_format,
+            chat_template=req.chat_template,
+            train_on_responses_only=req.train_on_responses_only,
+            use_chunked_ce=req.use_chunked_ce,
+            use_sequence_packing=req.use_sequence_packing,
+            use_galore=req.use_galore,
         )
         return job.to_dict(include_logs=True)
 
     @app.get("/api/training/remote-gpu/providers")
-    async def api_remote_gpu_providers() -> Dict[str, Any]:
+    def api_remote_gpu_providers() -> Dict[str, Any]:
         return studio_engine.training.list_remote_gpu_providers()
 
     @app.post("/api/training/remote-gpu/run")
-    async def api_remote_gpu_run(req: RemoteGPUReq) -> Dict[str, Any]:
+    def api_remote_gpu_run(req: RemoteGPUReq) -> Dict[str, Any]:
+        safe_model = _guard_model_or_path(req.model_name)
+        safe_ds = _guard_path(req.dataset_path) if req.dataset_path else ""
         try:
             return studio_engine.training.run_remote_gpu_flywheel(
                 provider=req.provider,
-                model_name=req.model_name,
+                model_name=safe_model,
                 task=req.task,
                 gpu_type=req.gpu_type,
-                dataset_path=req.dataset_path,
+                dataset_path=safe_ds,
                 epochs=req.epochs,
                 lora_rank=req.lora_rank,
                 learning_rate=req.learning_rate,
@@ -682,75 +999,77 @@ def create_studio_app(
             raise HTTPException(status_code=400, detail=str(exc))
 
     @app.get("/api/training/experiments")
-    async def api_experiments() -> Dict[str, Any]:
+    def api_experiments() -> Dict[str, Any]:
         return studio_engine.training.get_experiments()
 
     # ------------------------------------------------------------------
     # 4. RAG Studio (.vaidb, HNSW, GraphRAG, RAGAS) & Workspaces
     # ------------------------------------------------------------------
     @app.get("/api/rag/stats")
-    async def api_rag_stats() -> Dict[str, Any]:
+    def api_rag_stats() -> Dict[str, Any]:
         return studio_engine.rag.get_stats()
 
     @app.post("/api/rag/ingest-text")
-    async def api_rag_ingest_text(req: RagIngestTextReq) -> Dict[str, Any]:
+    def api_rag_ingest_text(req: RagIngestTextReq) -> Dict[str, Any]:
         return studio_engine.rag.ingest_text(req.doc_id, req.text)
 
     @app.post("/api/rag/upload")
-    async def api_rag_upload(file: UploadFile = File(...), chunk_size: int = Form(300)) -> Dict[str, Any]:
+    async def api_rag_upload(file: UploadFile = File(...), chunk_size: int = Form(300, ge=50, le=10000)) -> Dict[str, Any]:
         upload_dir = studio_engine.config.outputs_dir / "rag_docs"
         upload_dir.mkdir(parents=True, exist_ok=True)
-        safe_name = Path(file.filename or "doc.txt").name
-        dest = upload_dir / safe_name
-        raw = await file.read()
-        if len(raw) > studio_engine.config.max_upload_bytes:
-            raise HTTPException(status_code=413, detail="Uploaded document too large.")
-        dest.write_bytes(raw)
+        safe_name = StudioConfig.sanitize_filename(file.filename, default="doc.txt")
+        dest = (upload_dir / safe_name).resolve()
+        if upload_dir.resolve() not in dest.parents:
+            raise HTTPException(status_code=400, detail="Invalid upload filename.")
+        raw = await _read_upload_bounded(file, studio_engine.config.max_upload_bytes)
+        await anyio.to_thread.run_sync(dest.write_bytes, raw)
         try:
-            return studio_engine.rag.ingest_file(str(dest), chunk_size=chunk_size)
+            return await anyio.to_thread.run_sync(
+                lambda: studio_engine.rag.ingest_file(str(dest), chunk_size=chunk_size)
+            )
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/rag/build-hnsw")
-    async def api_rag_build_hnsw(req: RagHnswReq) -> Dict[str, Any]:
+    def api_rag_build_hnsw(req: RagHnswReq) -> Dict[str, Any]:
         return studio_engine.rag.build_hnsw_index(
             m=req.m, ef_construction=req.ef_construction, ef_search=req.ef_search
         )
 
     @app.post("/api/rag/query")
-    async def api_rag_query(req: RagQueryReq) -> Dict[str, Any]:
+    def api_rag_query(req: RagQueryReq) -> Dict[str, Any]:
         return studio_engine.rag.query(req.question, top_k=req.top_k, evaluate_ragas=req.evaluate_ragas)
 
     @app.get("/api/rag/graph")
-    async def api_rag_graph(limit: int = 60) -> Dict[str, Any]:
+    def api_rag_graph(limit: int = 60) -> Dict[str, Any]:
         return studio_engine.rag.get_knowledge_graph(limit=limit)
 
     @app.get("/api/workspaces")
-    async def api_list_workspaces() -> Dict[str, Any]:
+    def api_list_workspaces() -> Dict[str, Any]:
         return {"workspaces": studio_engine.rag.list_workspaces()}
 
     @app.post("/api/workspaces")
-    async def api_create_workspace(req: WorkspaceCreateReq) -> Dict[str, Any]:
+    def api_create_workspace(req: WorkspaceCreateReq) -> Dict[str, Any]:
         return studio_engine.rag.create_workspace(req.name, description=req.description, owner=req.owner)
 
     @app.get("/api/workspaces/sessions")
-    async def api_list_sessions(workspace_id: Optional[str] = None) -> Dict[str, Any]:
+    def api_list_sessions(workspace_id: Optional[str] = None) -> Dict[str, Any]:
         return {"sessions": studio_engine.rag.list_sessions(workspace_id=workspace_id)}
 
     @app.post("/api/workspaces/sessions")
-    async def api_create_session(req: SessionCreateReq) -> Dict[str, Any]:
+    def api_create_session(req: SessionCreateReq) -> Dict[str, Any]:
         return studio_engine.rag.create_session(workspace_id=req.workspace_id, title=req.title)
 
     @app.get("/api/workspaces/messages")
-    async def api_session_messages(session_id: str) -> Dict[str, Any]:
+    def api_session_messages(session_id: str) -> Dict[str, Any]:
         return {"messages": studio_engine.rag.get_session_history(session_id)}
 
     @app.post("/api/workspaces/messages")
-    async def api_send_session_message(req: SessionMessageReq) -> Dict[str, Any]:
+    def api_send_session_message(req: SessionMessageReq) -> Dict[str, Any]:
         return studio_engine.rag.send_workspace_message(req.session_id, req.message)
 
     @app.post("/api/workspaces/feedback")
-    async def api_session_feedback(req: SessionFeedbackReq) -> Dict[str, Any]:
+    def api_session_feedback(req: SessionFeedbackReq) -> Dict[str, Any]:
         return studio_engine.rag.rate_workspace_message(
             message_id=req.message_id,
             rating=req.rating,
@@ -758,7 +1077,7 @@ def create_studio_app(
         )
 
     @app.post("/api/workspaces/export-dpo")
-    async def api_export_workspace_dpo(req: ExportWorkspaceDpoReq) -> Dict[str, Any]:
+    def api_export_workspace_dpo(req: ExportWorkspaceDpoReq) -> Dict[str, Any]:
         return studio_engine.rag.export_workspace_dpo(
             workspace_id=req.workspace_id,
             mask_pii=req.mask_pii,
@@ -768,19 +1087,40 @@ def create_studio_app(
     # ------------------------------------------------------------------
     # 5. Chat/Edge Inference, Agents, Swarm & Workflow DAG
     # ------------------------------------------------------------------
+    def _resolve_chat_session_key(request: Request, explicit_session_id: Optional[str] = None) -> str:
+        ent_user = getattr(request.state, "user", None)
+        if isinstance(ent_user, dict) and ent_user.get("username"):
+            base = f"user:{ent_user['username']}"
+            if explicit_session_id and explicit_session_id.strip():
+                return f"{base}:{explicit_session_id.strip()[:64]}"
+            return base
+        if explicit_session_id and explicit_session_id.strip():
+            return f"sess:{explicit_session_id.strip()[:64]}"
+        return "default"
+
     @app.post("/api/chat/load")
-    async def api_chat_load(req: LoadChatModelReq) -> Dict[str, Any]:
+    def api_chat_load(req: LoadChatModelReq, request: Request) -> Dict[str, Any]:
+        safe_base_url = _validate_external_base_url(req.base_url)
+        backend_norm = (req.backend or "").lower().strip()
+        if backend_norm in ("edge", "transformers", "auto") and not req.provider:
+            safe_model = _guard_model_or_path(req.model_path)
+        else:
+            safe_model = (req.model_path or "").strip()
+        sess_key = _resolve_chat_session_key(request, req.session_id)
         msg = studio_engine.agents.load_chat_model(
-            model_path=req.model_path,
+            model_path=safe_model,
             backend=req.backend,
             provider=req.provider,
             api_key=req.api_key,
-            base_url=req.base_url,
+            base_url=safe_base_url,
+            session_key=sess_key,
         )
-        return {"status": msg, "loaded": studio_engine.agents.loaded_model_info}
+        return {"status": msg, "loaded": studio_engine.agents.get_loaded_model_info(sess_key)}
 
     @app.post("/api/chat/stream")
-    async def api_chat_stream(req: ChatStreamReq):
+    def api_chat_stream(req: ChatStreamReq, request: Request):
+        sess_key = _resolve_chat_session_key(request, req.session_id)
+
         def _gen():
             last_text = ""
             for partial in studio_engine.agents.chat_inference_stream(
@@ -789,15 +1129,16 @@ def create_studio_app(
                 enable_memgpt=req.enable_memgpt,
                 enable_rag=req.enable_rag,
                 show_speed=req.show_speed,
+                session_key=sess_key,
             ):
                 last_text = partial
                 yield _sse_frame("token", {"text": partial})
-            yield _sse_frame("done", {"text": last_text, "model": studio_engine.agents.loaded_model_info})
+            yield _sse_frame("done", {"text": last_text, "model": studio_engine.agents.get_loaded_model_info(sess_key)})
 
         return StreamingResponse(_gen(), media_type="text/event-stream")
 
     @app.post("/api/agents/optimize-prompt")
-    async def api_optimize_prompt(req: OptimizePromptReq) -> Dict[str, Any]:
+    def api_optimize_prompt(req: OptimizePromptReq) -> Dict[str, Any]:
         prompt = studio_engine.agents.optimize_prompt(
             raw_prompt=req.raw_prompt,
             provider=req.provider,
@@ -807,22 +1148,23 @@ def create_studio_app(
         return {"optimized_prompt": prompt}
 
     @app.post("/api/agents/swarm")
-    async def api_run_swarm(req: SwarmReq) -> Dict[str, Any]:
-        return studio_engine.agents.run_swarm(req.task, model_path=req.model_path)
+    def api_run_swarm(req: SwarmReq) -> Dict[str, Any]:
+        safe_model = _guard_model_or_path(req.model_path, allow_empty=True)
+        return studio_engine.agents.run_swarm(req.task, model_path=safe_model)
 
     @app.get("/api/workflow/catalog")
-    async def api_workflow_catalog() -> Dict[str, Any]:
+    def api_workflow_catalog() -> Dict[str, Any]:
         return studio_engine.agents.get_workflow_catalog()
 
     @app.post("/api/workflow/run-dag")
-    async def api_workflow_run_dag(req: WorkflowDagReq) -> Dict[str, Any]:
+    def api_workflow_run_dag(req: WorkflowDagReq) -> Dict[str, Any]:
         try:
             return studio_engine.agents.execute_llmops_dag(req.nodes, dataset_sample=req.dataset_sample)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/workflow/run-classic")
-    async def api_workflow_run_classic(req: ClassicTemplateReq) -> Dict[str, Any]:
+    def api_workflow_run_classic(req: ClassicTemplateReq) -> Dict[str, Any]:
         try:
             return studio_engine.agents.run_classic_ml_template(req.template_name)
         except Exception as exc:
@@ -832,7 +1174,7 @@ def create_studio_app(
     # 6. Eval Gate, Firewall/Red-Team, Benchmarks, Arena & Flywheel
     # ------------------------------------------------------------------
     @app.post("/api/eval/gate")
-    async def api_eval_gate(req: EvalGateReq) -> Dict[str, Any]:
+    def api_eval_gate(req: EvalGateReq) -> Dict[str, Any]:
         return studio_engine.eval.run_eval_gate(
             sample_limit=req.sample_limit,
             with_baseline_bootstrap=req.with_baseline_bootstrap,
@@ -840,25 +1182,29 @@ def create_studio_app(
         )
 
     @app.post("/api/eval/firewall")
-    async def api_eval_firewall(req: FirewallTestReq) -> Dict[str, Any]:
+    def api_eval_firewall(req: FirewallTestReq) -> Dict[str, Any]:
         return studio_engine.eval.test_firewall_prompt(req.prompt)
 
     @app.post("/api/eval/red-team")
-    async def api_eval_red_team() -> Dict[str, Any]:
+    def api_eval_red_team() -> Dict[str, Any]:
         return studio_engine.eval.run_red_team_audit()
 
     @app.post("/api/eval/benchmark/vn")
-    async def api_eval_vn_benchmark(req: VnBenchmarkReq) -> Dict[str, Any]:
+    def api_eval_vn_benchmark(req: VnBenchmarkReq) -> Dict[str, Any]:
         return studio_engine.eval.run_vietnamese_benchmark(tasks=req.tasks)
 
     @app.post("/api/eval/benchmark/comparative")
-    async def api_eval_comparative() -> Dict[str, Any]:
+    def api_eval_comparative() -> Dict[str, Any]:
         return studio_engine.eval.run_comparative_benchmark()
 
     @app.post("/api/eval/benchmark/lm-eval")
-    async def api_eval_lm_eval(req: LmEvalReq) -> Dict[str, Any]:
+    def api_eval_lm_eval(req: LmEvalReq) -> Dict[str, Any]:
+        safe_model = _guard_model_or_path(req.model_path)
+        for task_name in req.tasks:
+            if not _SAFE_TASK_RE.match(str(task_name or "")):
+                raise HTTPException(status_code=400, detail=f"Invalid benchmark task name '{task_name}'.")
         job = studio_engine.eval.start_lm_eval_job(
-            model_path=req.model_path,
+            model_path=safe_model,
             tasks=req.tasks,
             num_fewshot=req.num_fewshot,
             limit=req.limit,
@@ -866,10 +1212,12 @@ def create_studio_app(
         return job.to_dict(include_logs=True)
 
     @app.post("/api/eval/evaluate")
-    async def api_eval_evaluate(req: EvaluateModelReq) -> Dict[str, Any]:
+    def api_eval_evaluate(req: EvaluateModelReq) -> Dict[str, Any]:
+        safe_model = _guard_model_or_path(req.model_path)
+        safe_ds = _guard_path(req.dataset_path) if req.dataset_path else ""
         return studio_engine.eval.evaluate_model(
-            model_path=req.model_path,
-            dataset_path=req.dataset_path,
+            model_path=safe_model,
+            dataset_path=safe_ds,
             method=req.method,
             metric_name=req.metric_name,
             judge_provider=req.judge_provider,
@@ -879,7 +1227,7 @@ def create_studio_app(
         )
 
     @app.post("/api/arena/fight")
-    async def api_arena_fight(req: ArenaFightReq) -> Dict[str, Any]:
+    def api_arena_fight(req: ArenaFightReq) -> Dict[str, Any]:
         a, b = studio_engine.eval.arena_chat(
             prompt=req.prompt,
             provider=req.provider,
@@ -888,78 +1236,131 @@ def create_studio_app(
         )
         return {"response_a": a, "response_b": b}
 
+    @app.post("/api/arena/compare")
+    def api_arena_compare(req: ArenaCompareReq) -> Dict[str, Any]:
+        return studio_engine.eval.arena_compare(
+            prompt=req.prompt,
+            provider=req.provider,
+            api_key=req.api_key,
+            model_a=req.model_a,
+            model_b=req.model_b,
+            temperature=req.temperature,
+            top_p=req.top_p,
+            min_p=req.min_p,
+            repeat_penalty=req.repeat_penalty,
+            max_tokens=req.max_tokens,
+        )
+
     @app.post("/api/arena/vote")
-    async def api_arena_vote(req: ArenaVoteReq) -> Dict[str, Any]:
+    def api_arena_vote(req: ArenaVoteReq) -> Dict[str, Any]:
         msg = studio_engine.eval.save_arena_vote(req.prompt, req.chosen, req.rejected)
         return {"status": "saved", "message": msg}
 
     @app.get("/api/flywheel/logs")
-    async def api_flywheel_logs() -> Dict[str, Any]:
+    def api_flywheel_logs() -> Dict[str, Any]:
         logs = studio_engine.eval.get_telemetry_logs()
         return {"logs": logs, "bad_logs": [x for x in logs if x.get("score") == -1]}
 
     @app.post("/api/flywheel/correct")
-    async def api_flywheel_correct(req: ArenaVoteReq) -> Dict[str, Any]:
+    def api_flywheel_correct(req: ArenaVoteReq) -> Dict[str, Any]:
         msg = studio_engine.eval.save_arena_vote(req.prompt, req.chosen, req.rejected)
         return {"status": "saved", "message": msg}
 
     @app.post("/api/flywheel/filter-dpo")
-    async def api_flywheel_filter_dpo(req: FilterDpoReq) -> Dict[str, Any]:
-        return studio_engine.eval.filter_dpo_preferences(req.file_path)
+    def api_flywheel_filter_dpo(req: FilterDpoReq) -> Dict[str, Any]:
+        safe_fp = _guard_path(req.file_path)
+        return studio_engine.eval.filter_dpo_preferences(safe_fp)
 
     # ------------------------------------------------------------------
     # 7. Model Registry, Export, Cloud Sync & 1-Click Deployment
     # ------------------------------------------------------------------
     @app.get("/api/registry/models")
-    async def api_registry_list(name: Optional[str] = None) -> Dict[str, Any]:
-        return studio_engine.deploy.list_registered_models(name=name)
+    def api_registry_list(name: Optional[str] = None) -> Dict[str, Any]:
+        safe_name = _guard_identifier(name, "model name") if name else None
+        return studio_engine.deploy.list_registered_models(name=safe_name)
 
     @app.post("/api/registry/register")
-    async def api_registry_register(req: RegistryRegisterReq) -> Dict[str, Any]:
+    def api_registry_register(req: RegistryRegisterReq) -> Dict[str, Any]:
+        safe_name = _guard_identifier(req.name, "model name")
+        safe_ver = _guard_identifier(req.version, "version") if req.version else None
+        safe_artifact = _guard_path(req.artifact_path) if req.artifact_path else ""
         return studio_engine.deploy.register_model_artifact(
-            name=req.name,
-            version=req.version,
+            name=safe_name,
+            version=safe_ver,
             metrics=req.metrics,
             params=req.params,
             tags=req.tags,
             notes=req.notes,
+            artifact_path=safe_artifact,
         )
 
     @app.post("/api/registry/promote")
-    async def api_registry_promote(req: RegistryPromoteReq) -> Dict[str, Any]:
+    def api_registry_promote(req: RegistryPromoteReq) -> Dict[str, Any]:
+        safe_name = _guard_identifier(req.name, "model name")
+        safe_ver = _guard_identifier(req.version, "version")
+        safe_alias = _guard_identifier(req.alias, "alias")
         try:
-            return studio_engine.deploy.promote_model(req.name, req.version, alias=req.alias)
+            return studio_engine.deploy.promote_model(safe_name, safe_ver, alias=safe_alias)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/registry/rollback")
-    async def api_registry_rollback(req: RegistryRollbackReq) -> Dict[str, Any]:
+    def api_registry_rollback(req: RegistryRollbackReq) -> Dict[str, Any]:
+        safe_name = _guard_identifier(req.name, "model name")
+        safe_target = _guard_identifier(req.target_version, "target_version") if req.target_version else None
+        safe_alias = _guard_identifier(req.alias, "alias")
         try:
             return studio_engine.deploy.rollback_model(
-                req.name, target_version=req.target_version, alias=req.alias
+                safe_name, target_version=safe_target, alias=safe_alias
             )
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/export/merge-lora")
-    async def api_merge_lora(req: MergeLoraReq) -> Dict[str, Any]:
-        job = studio_engine.deploy.start_merge_lora_job(req.base_model, req.lora_path, req.out_path)
+    def api_merge_lora(req: MergeLoraReq) -> Dict[str, Any]:
+        safe_base = _guard_model_or_path(req.base_model)
+        safe_lora = _guard_path(req.lora_path)
+        safe_out = _guard_write_path(req.out_path)
+        job = studio_engine.deploy.start_merge_lora_job(safe_base, safe_lora, safe_out)
         return job.to_dict(include_logs=True)
 
     @app.post("/api/export/gguf")
-    async def api_export_gguf(req: ExportGgufReq) -> Dict[str, Any]:
-        return studio_engine.deploy.export_gguf(req.model_path, quantization=req.quantization)
+    def api_export_gguf(req: ExportGgufReq) -> Dict[str, Any]:
+        safe_path = _guard_write_path(req.model_path)
+        return studio_engine.deploy.export_gguf(safe_path, quantization=req.quantization)
+
+    @app.post("/api/export/gguf-matrix")
+    def api_export_gguf_matrix(req: ExportGgufMatrixReq) -> Dict[str, Any]:
+        safe_path = _guard_write_path(req.model_path)
+        return studio_engine.deploy.export_gguf_matrix(safe_path, quantizations=req.quantizations)
+
+    @app.get("/api/deploy/storage")
+    def api_deploy_storage_list() -> Dict[str, Any]:
+        return studio_engine.deploy.list_storage_artifacts()
+
+    @app.delete("/api/deploy/storage")
+    def api_deploy_storage_delete(path: str) -> Dict[str, Any]:
+        try:
+            return studio_engine.deploy.delete_storage_artifact(path)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/export/onnx")
-    async def api_export_onnx(req: ExportOnnxReq) -> Dict[str, Any]:
-        return studio_engine.deploy.export_onnx(model_path=req.model_path, output_path=req.output_path)
+    def api_export_onnx(req: ExportOnnxReq) -> Dict[str, Any]:
+        safe_model = _guard_path(req.model_path) if req.model_path else str(studio_engine.config.outputs_dir / "evonet_model")
+        safe_out = _guard_write_path(req.output_path) if req.output_path else _guard_write_path(f"{safe_model}.onnx")
+        return studio_engine.deploy.export_onnx(model_path=safe_model, output_path=safe_out)
 
     @app.get("/api/edge/catalog")
-    async def api_edge_catalog() -> Dict[str, Any]:
+    def api_edge_catalog() -> Dict[str, Any]:
         return studio_engine.deploy.get_edge_catalog()
 
     @app.post("/api/edge/pull")
-    async def api_edge_pull(req: EdgePullReq) -> Dict[str, Any]:
+    def api_edge_pull(req: EdgePullReq) -> Dict[str, Any]:
         try:
             return studio_engine.deploy.pull_edge_model(
                 model_name=req.model_name,
@@ -971,43 +1372,69 @@ def create_studio_app(
             raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/export/push-hub")
-    async def api_push_hub(req: PushHubReq) -> Dict[str, Any]:
-        job = studio_engine.deploy.start_push_to_hub_job(req.model_path, req.token, req.repo_id)
+    def api_push_hub(req: PushHubReq) -> Dict[str, Any]:
+        safe_model_dir = _guard_path(req.model_path)
+        job = studio_engine.deploy.start_push_to_hub_job(safe_model_dir, req.token, req.repo_id)
         return job.to_dict(include_logs=True)
 
     @app.post("/api/export/push-ollama")
-    async def api_push_ollama(req: PushOllamaReq) -> Dict[str, Any]:
-        job = studio_engine.deploy.start_push_to_ollama_job(req.gguf_path, req.model_name)
+    def api_push_ollama(req: PushOllamaReq) -> Dict[str, Any]:
+        safe_gguf = _guard_path(req.gguf_path)
+        if any(ch in safe_gguf for ch in ("\r", "\n")):
+            raise HTTPException(status_code=400, detail="Invalid GGUF path.")
+        ollama_name = (req.model_name or "").strip()
+        if not _SAFE_OLLAMA_NAME_RE.match(ollama_name) or ".." in ollama_name:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid Ollama model_name: only alphanumeric and '._:-' allowed.",
+            )
+        job = studio_engine.deploy.start_push_to_ollama_job(safe_gguf, ollama_name)
         return job.to_dict(include_logs=True)
 
     @app.post("/api/cloud/backup")
-    async def api_cloud_backup(req: CloudSyncReq) -> Dict[str, Any]:
+    def api_cloud_backup(req: CloudSyncReq) -> Dict[str, Any]:
         job = studio_engine.deploy.start_cloud_backup_job(req.hf_token, req.repo_id)
         return job.to_dict(include_logs=True)
 
     @app.post("/api/cloud/restore")
-    async def api_cloud_restore(req: CloudSyncReq) -> Dict[str, Any]:
+    def api_cloud_restore(req: CloudSyncReq) -> Dict[str, Any]:
         job = studio_engine.deploy.start_cloud_restore_job(req.hf_token, req.repo_id)
         return job.to_dict(include_logs=True)
 
     @app.get("/api/deploy/status")
-    async def api_deploy_status() -> Dict[str, Any]:
+    def api_deploy_status() -> Dict[str, Any]:
         return studio_engine.deploy.get_server_status()
 
     @app.post("/api/deploy/start")
-    async def api_deploy_start(req: DeployStartReq) -> Dict[str, Any]:
+    def api_deploy_start(req: DeployStartReq) -> Dict[str, Any]:
+        safe_model = _guard_model_or_path(req.model_path)
+        safe_path_b = _guard_model_or_path(req.path_b, allow_empty=True) if req.ab_enable and req.path_b else ""
+        safe_loras_json = ""
+        if req.loras_json and req.loras_json.strip():
+            try:
+                parsed_loras = json.loads(req.loras_json)
+            except json.JSONDecodeError as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid loras_json: {exc}")
+            if not isinstance(parsed_loras, dict):
+                raise HTTPException(status_code=400, detail="loras_json must be a JSON object mapping expert -> path.")
+            validated_loras: Dict[str, str] = {}
+            for exp_name, exp_path in parsed_loras.items():
+                clean_exp = _guard_identifier(str(exp_name), "lora expert name")
+                validated_loras[clean_exp] = _guard_path(str(exp_path))
+            safe_loras_json = json.dumps(validated_loras)
         return studio_engine.deploy.start_server(
-            model_path=req.model_path,
+            model_path=safe_model,
             engine_type=req.engine_type,
             port=req.port,
-            loras_json=req.loras_json,
+            loras_json=safe_loras_json,
             ab_enable=req.ab_enable,
-            path_b=req.path_b,
+            path_b=safe_path_b,
             split=req.split,
+            api_key=req.api_key,
         )
 
     @app.post("/api/deploy/stop")
-    async def api_deploy_stop() -> Dict[str, Any]:
+    def api_deploy_stop() -> Dict[str, Any]:
         return studio_engine.deploy.stop_server()
 
     return app

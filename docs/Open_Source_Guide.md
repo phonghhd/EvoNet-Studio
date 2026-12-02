@@ -43,9 +43,10 @@ curl http://127.0.0.1:7860/health
 2. **🧬 Dữ liệu & Data Defense**:
    - **DataLake & DVC** (`HoDuLieu`, `QuanLyPhienBan`): nạp bộ mẫu tiếng Việt có sẵn, upload `.jsonl/.json/.csv` hoặc xem trước dataset từ HuggingFace Hub.
    - **Data Cleaner & Data Defense**: xóa trùng lặp, lọc câu ngắn, diệt **Sleeper Backdoor** (`PhongThuDuLieu`), tước **Unicode Trojan Bidi**, ẩn PII/Secrets (`DataSanitizer`) và quét/khử độc ảnh **CDR** (`KhienBaoVeHinhAnh`).
+   - **Data Recipes 1-Click (PDF/TXT/MD/CSV → SFT/GRPO/DPO):** tải lên tài liệu thô hoặc dán văn bản để tự tách chunk, ẩn PII, diệt Trojan Bidi và sinh tập huấn luyện commit thẳng vào DataLake.
    - **Data Synthesis**: sinh tập `.jsonl` Alpaca/ChatML qua `SinhDuLieuTuDong` (Offline) hoặc Gemini/OpenAI/Ollama/vLLM có nút **Fetch Models** tự động.
 3. **🚀 Huấn luyện & Căn chỉnh**:
-   - **Unified Fine-Tuning (`BoTinhChinhMoHinh`)**: hỗ trợ **SFT**, **CPT**, **DPO**, **cDPO**, **SimPO**, **ORPO**, **KTO**, **GRPO** (`<think>`), **RLHF**, **ViAlign-SafeLoop** (`VongLapCanChinhAnToan`), **Vision VLM**, **1.58-bit BitLoRA**, **DeepSpeed ZeRO-3** (tự sinh `ds_config.json`), LoRA/DoRA/rsLoRA, `Warmup Steps`, `Max Seq Length` và biểu đồ Loss SSE.
+   - **Unified Fine-Tuning (`BoTinhChinhMoHinh` + `training_accelerator`)**: hỗ trợ **SFT**, **CPT**, **DPO**, **cDPO**, **SimPO**, **ORPO**, **KTO**, **GRPO**, **RLHF**, **ViAlign-SafeLoop**, **Vision VLM**, **1.58-bit BitLoRA**, **DeepSpeed ZeRO-3**, kèm **`train_on_responses_only`**, **Chunked Cross-Entropy**, **Sequence Packing (`BoGopChuoi`)**, **GaLore Optimizer**, **Chat Template Visual Debugger**, **GRPO Reward Function Studio** và **Speed Benchmark**.
    - **Dự toán VRAM (Anti-OOM Planner) & Training Presets**: tính VRAM dự kiến theo thời gian thực trước khi train, nạp/lưu nhanh Preset 1-click.
    - **Cloud GPU Burst** (`BoDieuPhoiTinhChinhXa`): lập kế hoạch Dry-Run hoặc chạy trên Modal / SSH GPU / Local Subprocess có trần ngân sách USD và ẩn PII trước khi gửi lên Cloud.
    - **Experiment Tracker** (`TheoDoiThiNghiem`): bảng so sánh các lần chạy thí nghiệm kèm nút đẩy nhanh sang Model Registry.

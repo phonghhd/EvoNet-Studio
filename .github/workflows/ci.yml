@@ -1,0 +1,48 @@
+name: EvoNet-Studio CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  test-oss:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install Core & Native Web Studio dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Verify vietnamese-ai >= 31.3.0 & Zero-Gradio
+        run: |
+          python -c "import vietnamese_ai; print('vietnamese-ai:', vietnamese_ai.__version__)"
+          ! grep -rn "import gradio" app.py evonet_studio/
+
+      - name: Validate Frontend JavaScript syntax
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Run node --check on JS modules
+        run: |
+          for f in evonet_studio/web/js/*.js; do
+            node --check "$f"
+          done
+
+      - name: Run Open-Source Smoke Tests
+        run: |
+          pytest tests/ -v

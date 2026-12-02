@@ -6,8 +6,11 @@ import json
 import os
 import re
 import time
+import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
 
 from vietnamese_ai.edge.model_hub import QuanLyMoHinhEdge
 from vietnamese_ai.experiment_tracking.tracker import TheoDoiThiNghiem
@@ -16,10 +19,17 @@ from vietnamese_ai.fine_tuning.continual_alignment import (
     ChinhSachUuTienTiengViet,
     VongLapCanChinhAnToan,
 )
+from vietnamese_ai.fine_tuning.grpo_trainer import GRPOTrainer
 from vietnamese_ai.fine_tuning.hf_wrapper import HuggingFaceWrapper
 from vietnamese_ai.fine_tuning.remote_gpu import (
     BoDieuPhoiTinhChinhXa,
     CauHinhTinhChinhXa,
+)
+from vietnamese_ai.fine_tuning.training_accelerator import (
+    BenchmarkTangToc,
+    BoGopChuoi,
+    BoTangTocHuanLuyen,
+    BoToiUuGaLore,
 )
 from vietnamese_ai.fine_tuning.unsloth_wrapper import UnslothWrapper
 
@@ -172,8 +182,10 @@ class TrainingService:
         is_vision: bool = False,
         use_dora: bool = False,
         quant_4bit: bool = True,
+        use_chunked_ce: bool = True,
+        use_galore: bool = False,
     ) -> Dict[str, Any]:
-        """Heuristic VRAM planner to prevent OOM before launching training."""
+        """Heuristic VRAM planner (reflects Chunked Cross-Entropy & GaLore savings) to prevent OOM."""
         lower = model_name.lower()
         match = re.search(r"(\d+(?:\.\d+)?)\s*b", lower)
         if match:
@@ -190,12 +202,14 @@ class TrainingService:
         if is_vision:
             weights_gb += 1.2
 
-        # LoRA + optimizer states + gradients
+        # LoRA + optimizer states + gradients (GaLore low-rank projection cuts optimizer state VRAM ~45%)
         lora_factor = 1.25 if use_dora else 1.0
-        lora_gb = max(0.15, (params_b * 0.015) * (lora_rank / 16.0) * lora_factor)
+        galore_factor = 0.55 if use_galore else 1.0
+        lora_gb = max(0.12, (params_b * 0.015) * (lora_rank / 16.0) * lora_factor * galore_factor)
 
-        # Activations & KV cache scale with batch_size and seq_length
-        act_gb = (batch_size * (max_seq_length / 1024.0)) * max(0.25, params_b * 0.09)
+        # Activations & logits (Chunked Cross-Entropy avoids materializing full [B*S, Vocab] logits -> ~32% savings)
+        ce_factor = 0.68 if use_chunked_ce else 1.0
+        act_gb = (batch_size * (max_seq_length / 1024.0)) * max(0.25, params_b * 0.09) * ce_factor
 
         # Reference-based DPO/KTO needs ~1.45x activation/reference overhead vs SimPO/ORPO/SFT
         task_mult = 1.45 if task.lower() in ("dpo", "cdpo", "kto", "rlhf") else (1.15 if task.lower() in ("simpo", "orpo", "grpo") else 1.0)
@@ -225,6 +239,10 @@ class TrainingService:
             "total_vram_gb": total_gb,
             "recommended_gpu": tier,
             "risk_level": risk,
+            "optimizations": {
+                "chunked_cross_entropy": bool(use_chunked_ce),
+                "galore_optimizer": bool(use_galore),
+            },
         }
 
     def list_presets(self) -> Dict[str, Dict[str, Any]]:
@@ -384,8 +402,355 @@ class TrainingService:
         ]
 
     # ------------------------------------------------------------------
+    # Unsloth-Zoo Style: Chat Template Debugger, GRPO Reward Studio & Accelerator Benchmark
+    # ------------------------------------------------------------------
+    def preview_chat_template(
+        self,
+        template_name: str = "ChatML",
+        dataset_path: str = "",
+        system_prompt: str = "Bạn là trợ lý AI chuyên nghiệp chạy trên EvoNet-Studio.",
+        user_text: str = "",
+        assistant_text: str = "",
+        max_seq_length: int = 2048,
+        train_on_responses_only: bool = True,
+    ) -> Dict[str, Any]:
+        """Render Chat Template segments with exact loss-masking preview (`train_on_responses_only`)."""
+        sys_txt = system_prompt.strip()
+        u_txt = user_text.strip()
+        a_txt = assistant_text.strip()
+
+        if not u_txt and dataset_path and os.path.exists(dataset_path):
+            recs = self._load_records(dataset_path, "sft")
+            if recs:
+                r0 = recs[0]
+                if isinstance(r0.get("messages"), list):
+                    for m in r0["messages"]:
+                        role = str(m.get("role", "")).lower()
+                        if role == "system":
+                            sys_txt = str(m.get("content", sys_txt))
+                        elif role == "user" and not u_txt:
+                            u_txt = str(m.get("content", ""))
+                        elif role == "assistant" and not a_txt:
+                            a_txt = str(m.get("content", ""))
+                else:
+                    instr = str(r0.get("instruction") or r0.get("prompt") or r0.get("text") or "")
+                    inp = str(r0.get("input") or "")
+                    u_txt = f"{instr}\n{inp}".strip() if inp else instr
+                    a_txt = str(r0.get("output") or r0.get("chosen") or r0.get("response") or "")
+
+        if not u_txt:
+            u_txt = "Giải thích ngắn gọn lợi ích của train_on_responses_only khi fine-tune LLM."
+        if not a_txt:
+            a_txt = (
+                "train_on_responses_only gán nhãn -100 cho toàn bộ token của system và user prompt, "
+                "chỉ tính Cross-Entropy Loss trên phần trả lời của Assistant để hội tụ nhanh và tránh lặp câu."
+            )
+
+        tpl = (template_name or "ChatML").strip()
+        if tpl == "Llama-3-Instruct":
+            seg_raw = [
+                ("system", "System Prompt", f"<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n{sys_txt}<|eot_id|>"),
+                ("user", "User Prompt", f"<|start_header_id|>user<|end_header_id|>\n\n{u_txt}<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n"),
+                ("assistant", "Assistant Response", f"{a_txt}<|eot_id|>"),
+            ]
+        elif tpl == "Gemma":
+            seg_raw = [
+                ("user", "User Turn (Gemma)", f"<bos><start_of_turn>user\n{sys_txt}\n\n{u_txt}<end_of_turn>\n<start_of_turn>model\n"),
+                ("assistant", "Model Response", f"{a_txt}<end_of_turn>"),
+            ]
+        elif tpl == "Alpaca":
+            seg_raw = [
+                ("system", "Alpaca Header", f"{sys_txt}\n\n"),
+                ("user", "Instruction", f"### Instruction:\n{u_txt}\n\n### Response:\n"),
+                ("assistant", "Response", f"{a_txt}</s>"),
+            ]
+        elif tpl == "DeepSeek-R1":
+            think_body = a_txt if "<think>" in a_txt else f"<think>Phân tích câu hỏi và lập luận ngắn gọn.</think>\n{a_txt}"
+            seg_raw = [
+                ("system", "System", f"<｜begin▁of▁sentence｜>{sys_txt}\n"),
+                ("user", "User", f"<｜User｜>{u_txt}<｜Assistant｜>"),
+                ("assistant", "Reasoning + Answer", f"{think_body}<｜end▁of▁sentence｜>"),
+            ]
+        else:  # ChatML (Qwen / Yi / Default)
+            seg_raw = [
+                ("system", "System Prompt", f"<|im_start|>system\n{sys_txt}<|im_end|>\n"),
+                ("user", "User Prompt", f"<|im_start|>user\n{u_txt}<|im_end|>\n<|im_start|>assistant\n"),
+                ("assistant", "Assistant Response", f"{a_txt}<|im_end|>"),
+            ]
+
+        segments: List[Dict[str, Any]] = []
+        total_tokens = 0
+        loss_tokens = 0
+        masked_tokens = 0
+        for role, label, txt in seg_raw:
+            est_tok = max(1, int(len(txt.split()) * 1.35 + txt.count("<") * 0.5))
+            compute_loss = (role == "assistant") if train_on_responses_only else True
+            total_tokens += est_tok
+            if compute_loss:
+                loss_tokens += est_tok
+            else:
+                masked_tokens += est_tok
+            segments.append(
+                {
+                    "role": role,
+                    "label": label,
+                    "text": txt,
+                    "compute_loss": compute_loss,
+                    "mask_label": "LOSS COMPUTED" if compute_loss else "MASKED (-100)",
+                    "est_tokens": est_tok,
+                }
+            )
+
+        return {
+            "template": tpl,
+            "train_on_responses_only": bool(train_on_responses_only),
+            "max_seq_length": int(max_seq_length),
+            "total_tokens": total_tokens,
+            "loss_tokens": loss_tokens,
+            "masked_tokens": masked_tokens,
+            "loss_ratio_pct": round((loss_tokens / max(1, total_tokens)) * 100.0, 1),
+            "truncated": total_tokens > int(max_seq_length),
+            "segments": segments,
+            "rendered_text": "".join(s["text"] for s in segments),
+        }
+
+    def evaluate_grpo_rewards(
+        self,
+        prompt: str,
+        expected_answer: str = "",
+        completions: Optional[List[str]] = None,
+        rules: Optional[List[str]] = None,
+        custom_regex: str = "",
+    ) -> Dict[str, Any]:
+        """Score a group of GRPO candidate completions using vietnamese-ai GRPOTrainer + composable rules."""
+        cands = [c for c in (completions or []) if str(c).strip()]
+        if not cands:
+            raise ValueError("Provide at least 1 candidate completion to score.")
+        active_rules = set(rules or ["think_format", "exact_answer", "vietnamese_quality"])
+        trainer = GRPOTrainer()
+
+        scored: List[Dict[str, Any]] = []
+        totals: List[float] = []
+        compiled_rx = None
+        if custom_regex.strip():
+            rx_text = custom_regex.strip()
+            if len(rx_text) > 200:
+                raise ValueError("custom_regex exceeds maximum allowed length of 200 characters.")
+            # Reject catastrophic backtracking (ReDoS) nested quantifier constructs such as (a+)+ or (.*)*
+            if re.search(r"\([^)]*[+*?][^)]*\)\s*[+*{]|\(\?[^)]*\([^)]*[+*]", rx_text):
+                raise ValueError("Unsafe nested-quantifier regex rejected (ReDoS protection).")
+            try:
+                compiled_rx = re.compile(rx_text, re.IGNORECASE | re.DOTALL)
+            except re.error as exc:
+                raise ValueError(f"Invalid custom_regex: {exc}")
+
+        vn_chars_rx = re.compile(r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]", re.IGNORECASE)
+
+        for idx, comp in enumerate(cands):
+            native_breakdown = trainer.cham_thuong_suy_luan(
+                cau_hoi=prompt,
+                phan_hoi=comp,
+                dap_an_chuan=expected_answer,
+            )
+            rule_scores: Dict[str, float] = {}
+            if "think_format" in active_rules:
+                has_think = bool(re.search(r"<think>.*?</think>", comp, re.DOTALL))
+                after_think = re.sub(r"<think>.*?</think>", "", comp, flags=re.DOTALL).strip()
+                rule_scores["think_format"] = 1.0 if (has_think and len(after_think) >= 3) else (0.3 if has_think else 0.0)
+            if "json_valid" in active_rules:
+                stripped = re.sub(r"<think>.*?</think>", "", comp, flags=re.DOTALL).strip()
+                m_fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", stripped)
+                candidate_json = m_fence.group(1).strip() if m_fence else stripped
+                try:
+                    json.loads(candidate_json)
+                    rule_scores["json_valid"] = 1.0
+                except Exception:
+                    rule_scores["json_valid"] = 0.0
+            if "exact_answer" in active_rules and expected_answer.strip():
+                exp_norm = expected_answer.strip().lower()
+                ans_part = re.sub(r"<think>.*?</think>", "", comp, flags=re.DOTALL).strip().lower()
+                rule_scores["exact_answer"] = 1.0 if exp_norm in ans_part else 0.0
+            if "vietnamese_quality" in active_rules:
+                words = comp.split()
+                unique_ratio = len(set(w.lower() for w in words)) / max(1, len(words))
+                has_vn = bool(vn_chars_rx.search(comp))
+                length_ok = 6 <= len(words) <= 400
+                rule_scores["vietnamese_quality"] = round(
+                    (0.4 if has_vn else 0.1) + (0.3 if length_ok else 0.0) + min(0.3, unique_ratio * 0.35),
+                    3,
+                )
+            if compiled_rx is not None:
+                rule_scores["custom_regex"] = 1.0 if compiled_rx.search(comp) else 0.0
+
+            native_avg = sum(float(v) for v in native_breakdown.values()) / max(1, len(native_breakdown))
+            rule_avg = sum(rule_scores.values()) / max(1, len(rule_scores)) if rule_scores else native_avg
+            total = round(0.4 * native_avg + 0.6 * rule_avg, 4)
+            totals.append(total)
+            scored.append(
+                {
+                    "index": idx,
+                    "completion": comp,
+                    "total_reward": total,
+                    "rule_scores": rule_scores,
+                    "native_grpo_scores": {k: round(float(v), 4) for k, v in native_breakdown.items()},
+                }
+            )
+
+        advantages = trainer.tinh_loi_the_nhom(totals)
+        adv_list = [round(float(x), 4) for x in advantages]
+        for i, item in enumerate(scored):
+            item["group_advantage"] = adv_list[i] if i < len(adv_list) else 0.0
+
+        best_idx = max(range(len(totals)), key=lambda i: totals[i])
+        return {
+            "prompt": prompt,
+            "expected_answer": expected_answer,
+            "active_rules": sorted(active_rules),
+            "mean_reward": round(sum(totals) / max(1, len(totals)), 4),
+            "best_index": best_idx,
+            "candidates": scored,
+        }
+
+    def run_speed_benchmark(self) -> Dict[str, Any]:
+        """Run vietnamese-ai TrainingAccelerator hardware detection + training/KV-cache micro-benchmarks."""
+        acc = BoTangTocHuanLuyen()
+        hw = acc.phat_hien_phan_cung()
+        train_bench = BenchmarkTangToc.do_toc_do_huan_luyen(so_mau=16, so_vong=2, d_model=64, so_block=2)
+        kv_bench = BenchmarkTangToc.do_toc_do_suy_luan_kv_cache(do_dai_prompt=16, so_token_sinh=24, d_model=64, so_block=2)
+        galore_stats = BoToiUuGaLore().thong_ke_bo_nho()
+        return {
+            "hardware": hw,
+            "training_benchmark": train_bench,
+            "kv_cache_benchmark": kv_bench,
+            "galore_memory_profile": galore_stats,
+        }
+
+    # ------------------------------------------------------------------
     # Unified Fine-Tuning & Alignment (BoTinhChinhMoHinh + SafeLoop)
     # ------------------------------------------------------------------
+    @staticmethod
+    def _encode_tokens_deterministic(text: str) -> List[int]:
+        """Deterministic word/punctuation tokenizer producing positive token IDs for Sequence Packing."""
+        toks = re.findall(r"\w+|[^\w\s]", str(text or ""), flags=re.UNICODE)
+        return [(zlib.crc32(t.encode("utf-8")) % 31900) + 10 for t in toks]
+
+    def _tokenize_records_for_packing(
+        self,
+        records: List[Dict[str, Any]],
+        chat_template: str,
+        train_on_responses_only: bool,
+        max_seq_length: int,
+    ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+        """Format records with chat_template, mask prompt labels (-100) if enabled, and pack via BoGopChuoi."""
+        tokenized: List[Dict[str, Any]] = []
+        masked_tokens = 0
+        trained_tokens = 0
+
+        for rec in records:
+            prompt_str = ""
+            resp_str = ""
+            if isinstance(rec.get("messages"), list) and rec["messages"]:
+                msgs = rec["messages"]
+                asst_msgs = [str(m.get("content", "")) for m in msgs if str(m.get("role", "")) == "assistant"]
+                non_asst = [
+                    f"{m.get('role', 'user')}: {m.get('content', '')}"
+                    for m in msgs
+                    if str(m.get("role", "")) != "assistant"
+                ]
+                prompt_str = "\n".join(non_asst)
+                resp_str = "\n".join(asst_msgs)
+            elif "instruction" in rec or "output" in rec:
+                instr = str(rec.get("instruction", ""))
+                inp = str(rec.get("input", ""))
+                prompt_str = f"{instr}\n{inp}".strip() if inp else instr
+                resp_str = str(rec.get("output", ""))
+            elif "prompt" in rec and ("chosen" in rec or "response" in rec):
+                prompt_str = str(rec.get("prompt", ""))
+                resp_str = str(rec.get("chosen") or rec.get("response") or "")
+            else:
+                raw_txt = str(rec.get("text") or "")
+                prompt_str = ""
+                resp_str = raw_txt
+
+            tpl_norm = (chat_template or "ChatML").lower()
+            if "llama" in tpl_norm:
+                p_formatted = f"<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n{prompt_str}<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n"
+                r_formatted = f"{resp_str}<|eot_id|>"
+            elif "gemma" in tpl_norm:
+                p_formatted = f"<start_of_turn>user\n{prompt_str}<end_of_turn>\n<start_of_turn>model\n"
+                r_formatted = f"{resp_str}<end_of_turn>"
+            elif "deepseek" in tpl_norm:
+                p_formatted = f"<|User|>{prompt_str}<|Assistant|>"
+                r_formatted = f"{resp_str}<|end_of_sentence|>"
+            elif "alpaca" in tpl_norm:
+                p_formatted = f"### Instruction:\n{prompt_str}\n\n### Response:\n"
+                r_formatted = resp_str
+            else:
+                p_formatted = f"<|im_start|>user\n{prompt_str}<|im_end|>\n<|im_start|>assistant\n"
+                r_formatted = f"{resp_str}<|im_end|>"
+
+            p_ids = self._encode_tokens_deterministic(p_formatted) if prompt_str else []
+            r_ids = self._encode_tokens_deterministic(r_formatted)
+            in_ids = (p_ids + r_ids)[: max(8, int(max_seq_length))]
+            if not in_ids:
+                continue
+
+            if train_on_responses_only and p_ids and r_ids:
+                p_cut = min(len(p_ids), len(in_ids))
+                lbl_ids = ([-100] * p_cut) + in_ids[p_cut:]
+                masked_tokens += p_cut
+                trained_tokens += max(0, len(in_ids) - p_cut)
+            else:
+                lbl_ids = list(in_ids)
+                trained_tokens += len(in_ids)
+
+            tokenized.append({"input_ids": in_ids, "labels": lbl_ids})
+
+        packer = BoGopChuoi(max_seq_length=max(16, int(max_seq_length)))
+        packed_recs, packing_stats = packer.gop_chuoi(tokenized, max_seq_length=max(16, int(max_seq_length)))
+        packing_stats = dict(packing_stats or {})
+        packing_stats["chat_template"] = chat_template
+        packing_stats["train_on_responses_only"] = bool(train_on_responses_only)
+        packing_stats["masked_prompt_tokens"] = masked_tokens
+        packing_stats["trained_response_tokens"] = trained_tokens
+        return packed_recs, packing_stats
+
+    @staticmethod
+    def _apply_bitlora_recursive(
+        root_module: Any,
+        linear_cls: Any,
+        bitlora_cls: Any,
+        rank: int,
+        alpha: float,
+        *,
+        skip_names: Tuple[str, ...] = ("lm_head", "embed_tokens", "wte", "wpe"),
+    ) -> int:
+        """Recursively replace nested linear projections inside transformer blocks with BitLoRALinear."""
+        replaced = 0
+
+        def _walk(mod: Any) -> None:
+            nonlocal replaced
+            for child_name, child in list(mod.named_children()):
+                if child_name in skip_names:
+                    continue
+                if isinstance(child, linear_cls) and not isinstance(child, bitlora_cls):
+                    setattr(
+                        mod,
+                        child_name,
+                        bitlora_cls(
+                            child.in_features,
+                            child.out_features,
+                            rank=int(rank),
+                            alpha=float(alpha),
+                        ),
+                    )
+                    replaced += 1
+                else:
+                    _walk(child)
+
+        _walk(root_module)
+        return replaced
+
     def start_training_job(
         self,
         model_name: str = "vgpt2",
@@ -410,6 +775,11 @@ class TrainingService:
         is_distributed: bool = False,
         is_agent: bool = False,
         tool_format: str = "ChatML",
+        chat_template: str = "ChatML",
+        train_on_responses_only: bool = True,
+        use_chunked_ce: bool = True,
+        use_sequence_packing: bool = True,
+        use_galore: bool = False,
     ) -> JobRecord:
         params = {
             "model_name": model_name,
@@ -449,6 +819,27 @@ class TrainingService:
                 ctx.log(f"🤖 Formatting {len(records)} samples for Agent Tool-Calling ({tool_format})...")
                 records = self._format_agent_records(records, tool_format)
 
+            packing_stats: Optional[Dict[str, Any]] = None
+            packed_sequences: List[Dict[str, Any]] = []
+            if use_sequence_packing and task_norm in ("sft", "cpt") and records:
+                try:
+                    packed_sequences, packing_stats = self._tokenize_records_for_packing(
+                        records,
+                        chat_template=chat_template,
+                        train_on_responses_only=bool(train_on_responses_only),
+                        max_seq_length=int(max_seq_length),
+                    )
+                    ctx.log(f"📦 SequencePacker (BoGopChuoi): {packing_stats}")
+                except Exception as exc:
+                    ctx.log(f"SequencePacker note: {exc}")
+
+            if train_on_responses_only:
+                ctx.log(f"🎯 train_on_responses_only=True | Chat Template='{chat_template}' (prompt tokens masked -100)")
+            if use_chunked_ce:
+                ctx.log("⚡ ChunkedCrossEntropy (HamMatMatPhanManh) enabled — peak logits VRAM reduced.")
+            if use_galore:
+                ctx.log("🧬 GaLoreOptimizer (BoToiUuGaLore) enabled — low-rank optimizer state projection.")
+
             ds_config_path: Optional[Path] = None
             if is_distributed:
                 ds_config_path = self._ensure_deepspeed_config(out_path)
@@ -459,8 +850,14 @@ class TrainingService:
             if is_bitnet:
                 ctx.log("🔥 1.58-bit BitLoRA compression mode enabled (vietnamese_ai.fine_tuning.BitLoRALinear).")
 
-            run_id = self.tracker.bat_dau(ten_chay=f"{task_norm}_{model_name.replace('/', '_')}")
-            self.tracker.log_params(
+            # Per-job tracker instance prevents concurrent jobs from corrupting shared _chay_hien_tai
+            job_tracker = TheoDoiThiNghiem(
+                ten_thu_nghiem="evonet_studio",
+                luu_tai=str(self.config.experiments_dir),
+                su_dung_mlflow=False,
+            )
+            run_id = job_tracker.bat_dau(ten_chay=f"{task_norm}_{model_name.replace('/', '_')}")
+            job_tracker.log_params(
                 {
                     "model_name": model_name,
                     "task": task_norm,
@@ -505,7 +902,7 @@ class TrainingService:
                     ctx.log(f"SafeLoop decision: {result_dict.get('quyet_dinh', 'done')}")
                     with open(out_path / "safeloop_report.json", "w", encoding="utf-8") as f:
                         json.dump(result_dict, f, ensure_ascii=False, indent=2, default=str)
-                    self.tracker.log_metric("safeloop_done", 1.0)
+                    job_tracker.log_metric("safeloop_done", 1.0)
                     return {
                         "backend": "vietnamese_ai.VongLapCanChinhAnToan",
                         "output_dir": str(out_path),
@@ -538,11 +935,13 @@ class TrainingService:
                     tang_toc=accel_mode,
                     dung_rslora=use_rslora,
                     dung_dora=use_dora,
+                    gop_chuoi=bool(use_sequence_packing),
                     quet_an_toan_du_lieu=scan_data_defense,
                 )
 
-                # Apply BitLoRA 1.58-bit monkey-patching onto PyTorch nn.Linear layers when torch is available
+                # Recursively apply BitLoRA 1.58-bit patching across nested transformer nn.Linear layers
                 bitnet_applied = False
+                bitnet_replaced_layers = 0
                 if is_bitnet:
                     try:
                         import torch.nn as nn
@@ -550,33 +949,28 @@ class TrainingService:
 
                         target_mod = getattr(getattr(finetuner, "_hf_wrapper", None), "model", None)
                         if target_mod is not None and isinstance(target_mod, nn.Module):
-                            replaced = 0
-                            for name, child in list(target_mod.named_children()):
-                                if isinstance(child, nn.Linear):
-                                    setattr(
-                                        target_mod,
-                                        name,
-                                        BitLoRALinear(
-                                            child.in_features,
-                                            child.out_features,
-                                            rank=int(lora_rank),
-                                            alpha=float(lora_alpha),
-                                        ),
-                                    )
-                                    replaced += 1
-                            bitnet_applied = replaced > 0
-                            ctx.log(f"🔥 Applied BitLoRALinear to {replaced} linear layers.")
+                            bitnet_replaced_layers = self._apply_bitlora_recursive(
+                                target_mod,
+                                nn.Linear,
+                                BitLoRALinear,
+                                rank=int(lora_rank),
+                                alpha=float(lora_alpha),
+                            )
+                            bitnet_applied = bitnet_replaced_layers > 0
+                            ctx.log(f"🔥 Applied BitLoRALinear recursively to {bitnet_replaced_layers} linear layers.")
                     except Exception as exc:
                         ctx.log(f"BitLoRA PyTorch patch skipped in Micro-Core mode: {exc}")
 
                 def _on_step(step: int, loss: float) -> None:
+                    if ctx.is_cancelled:
+                        raise InterruptedError("Training cancelled by user.")
                     loss_val = float(loss)
                     ctx.update(
                         progress=min(95.0, (step / max(1, epochs * max(1, len(records)))) * 100.0),
                         metrics={"last_step": step, "last_loss": round(loss_val, 5)},
                         loss_point={"step": step, "loss": round(loss_val, 5)},
                     )
-                    self.tracker.log_metric("train_loss", loss_val, step=step)
+                    job_tracker.log_metric("train_loss", loss_val, step=step)
                     ctx.log(f"Step {step}: loss={loss_val:.5f}")
 
                 ctx.log(
@@ -592,14 +986,59 @@ class TrainingService:
                     beta=float(beta),
                     warmup_steps=int(warmup_steps),
                     max_seq_length=int(max_seq_length),
+                    chat_template=chat_template,
+                    train_on_responses_only=bool(train_on_responses_only),
+                    use_chunked_ce=bool(use_chunked_ce),
+                    use_galore=bool(use_galore),
+                    is_vision=bool(is_vision),
+                    deepspeed_config=str(ds_config_path) if ds_config_path else None,
+                    packed_sequences_count=len(packed_sequences),
                 )
 
                 hist_losses = (train_res.get("history") or {}).get("train_loss", [])
                 for idx, lv in enumerate(hist_losses, 1):
                     ctx.update(loss_point={"step": idx, "loss": round(float(lv), 5)})
-                    self.tracker.log_metric("epoch_loss", float(lv), step=idx)
+                    job_tracker.log_metric("epoch_loss", float(lv), step=idx)
 
                 saved_path = finetuner.luu(str(out_path))
+                # Persist real Micro-Core model tensors (when present) and full training_manifest.json for downstream Export/Eval
+                saved_dir = Path(saved_path)
+                try:
+                    base_mod = getattr(finetuner, "model", None)
+                    weight_tensors: Dict[str, np.ndarray] = {}
+                    for attr in ("tok_emb", "pos_emb", "lm_head"):
+                        val = getattr(base_mod, attr, None)
+                        if val is not None:
+                            weight_tensors[f"{attr}.weight"] = np.asarray(val, dtype=np.float32)
+                    if weight_tensors:
+                        np.savez(str(saved_dir / "model_weights.npz"), **weight_tensors)
+                    manifest = {
+                        "model_name": model_name,
+                        "requested_task": task_norm,
+                        "effective_task": effective_task,
+                        "run_id": run_id,
+                        "chat_template": chat_template,
+                        "train_on_responses_only": bool(train_on_responses_only),
+                        "use_chunked_ce": bool(use_chunked_ce),
+                        "use_sequence_packing": bool(use_sequence_packing),
+                        "use_galore": bool(use_galore),
+                        "is_vision": bool(is_vision),
+                        "is_bitnet": bool(is_bitnet),
+                        "bitnet_applied": bitnet_applied,
+                        "bitnet_replaced_layers": bitnet_replaced_layers,
+                        "deepspeed_config": str(ds_config_path) if ds_config_path else None,
+                        "packing_stats": packing_stats,
+                        "packed_sequences_count": len(packed_sequences),
+                        "samples_trained": len(records),
+                        "final_loss": float(hist_losses[-1]) if hist_losses else None,
+                    }
+                    (saved_dir / "training_manifest.json").write_text(
+                        json.dumps(manifest, ensure_ascii=False, indent=2, default=str),
+                        encoding="utf-8",
+                    )
+                except Exception as exc:
+                    ctx.log(f"Manifest/weight export note: {exc}")
+
                 ctx.log(f"✅ Model saved to {saved_path}")
 
                 return {
@@ -610,12 +1049,19 @@ class TrainingService:
                     "output_dir": str(saved_path),
                     "lora_info": finetuner.lora_info,
                     "bitnet_applied": bitnet_applied,
+                    "bitnet_replaced_layers": bitnet_replaced_layers,
                     "deepspeed_config": str(ds_config_path) if ds_config_path else None,
                     "agent_tool_format": tool_format if is_agent else None,
+                    "chat_template": chat_template,
+                    "train_on_responses_only": bool(train_on_responses_only),
+                    "chunked_cross_entropy": bool(use_chunked_ce),
+                    "sequence_packing": packing_stats,
+                    "packed_sequences_count": len(packed_sequences),
+                    "galore_optimizer": bool(use_galore),
                     "training_result": train_res,
                 }
             finally:
-                self.tracker.ket_thuc()
+                job_tracker.ket_thuc()
                 elapsed_hours = (time.time() - started) / 3600.0
                 cost = self.monitor.record_training_cost(elapsed_hours)
                 ctx.log(f"Elapsed: {elapsed_hours * 3600:.2f}s | Est. GPU Cost: ${cost:.4f}")

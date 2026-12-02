@@ -3,10 +3,12 @@ import {
   apiPost,
   apiUpload,
   bindSubtabs,
+  downloadFile,
   drawLossChart,
   esc,
   streamJobSSE,
   toast,
+  withToastError,
 } from "./api.js";
 
 // =========================================================================
@@ -82,16 +84,37 @@ export async function renderOverview(root) {
     } else {
       tbody.innerHTML = jobs
         .map((j) => {
-          const cls = j.status === "completed" ? "chip-ok" : j.status === "failed" ? "chip-danger" : "chip-info";
+          const cls =
+            j.status === "completed"
+              ? "chip-ok"
+              : j.status === "failed" || j.status === "cancelled" || j.status === "interrupted"
+                ? "chip-danger"
+                : "chip-info";
+          const canCancel = j.status === "running" || j.status === "pending";
           return `<tr>
             <td><code>${esc(j.job_id)}</code></td>
             <td>${esc(j.job_type)}</td>
             <td><span class="chip ${cls}">${esc(j.status)}</span></td>
             <td>${j.progress}%</td>
-            <td><button class="btn btn-sm btn-outline btn-watch-job" data-id="${esc(j.job_id)}">Xem log</button></td>
+            <td style="white-space:nowrap;">
+              <button class="btn btn-sm btn-outline btn-watch-job" data-id="${esc(j.job_id)}">Xem log</button>
+              ${canCancel ? `<button class="btn btn-sm btn-danger btn-cancel-job" data-id="${esc(j.job_id)}">⏹️ Hủy</button>` : ""}
+            </td>
           </tr>`;
         })
         .join("");
+
+      tbody.querySelectorAll(".btn-cancel-job").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            await apiPost(`/api/jobs/${encodeURIComponent(btn.dataset.id)}/cancel`, {});
+            toast(`Đã gửi yêu cầu hủy job ${btn.dataset.id}`, "info");
+            await loadStats();
+          } catch (e) {
+            toast(e.message, "error");
+          }
+        });
+      });
 
       tbody.querySelectorAll(".btn-watch-job").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -115,19 +138,19 @@ export async function renderOverview(root) {
     root.querySelector("#ov-diag-box").textContent = JSON.stringify(diag, null, 2);
   };
 
-  root.querySelector("#btn-reload-jobs").onclick = loadStats;
-  root.querySelector("#btn-diag").onclick = async () => {
+  root.querySelector("#btn-reload-jobs").onclick = withToastError(loadStats);
+  root.querySelector("#btn-diag").onclick = withToastError(async () => {
     const d = await apiGet("/api/monitor/diagnostics");
     root.querySelector("#ov-diag-box").textContent = JSON.stringify(d, null, 2);
-  };
-  root.querySelector("#btn-status-map").onclick = async () => {
+  });
+  root.querySelector("#btn-status-map").onclick = withToastError(async () => {
     const m = await apiGet("/api/monitor/status-map");
     root.querySelector("#ov-diag-box").textContent = JSON.stringify(m, null, 2);
-  };
-  root.querySelector("#btn-prom").onclick = async () => {
+  });
+  root.querySelector("#btn-prom").onclick = withToastError(async () => {
     const txt = await apiGet("/api/metrics");
     root.querySelector("#ov-diag-box").textContent = txt;
-  };
+  });
 
   await loadStats();
 }
@@ -139,6 +162,7 @@ export async function renderData(root) {
   root.innerHTML = `
     <div class="subtabs">
       <button class="subtab-btn active" data-sub="datalake">🗄️ DataLake &amp; DVC Preview</button>
+      <button class="subtab-btn" data-sub="recipes">🍳 Data Recipes (Docs → Dataset)</button>
       <button class="subtab-btn" data-sub="defense">🛡️ Data Defense, Cleaner &amp; CDR Ảnh</button>
       <button class="subtab-btn" data-sub="synth">🧬 Data Synthesis (SinhDuLieuTuDong)</button>
     </div>
@@ -190,14 +214,61 @@ export async function renderData(root) {
       </div>
     </div>
 
+    <!-- Sub 1b: Unsloth-Style Data Recipes (Raw PDF/TXT/MD/CSV -> SFT/GRPO/DPO JSONL) -->
+    <div class="subpanel" id="sub-recipes">
+      <div class="grid-2">
+        <div class="card">
+          <h3>🍳 Data Recipes — Chuyển Tài liệu Thô (PDF/TXT/MD/CSV) → Dataset Huấn luyện</h3>
+          <div class="form-row">
+            <div>
+              <label>Công thức Dataset (Recipe)</label>
+              <select id="rcp-type">
+                <option value="sft_qa">SFT Hỏi-Đáp &amp; Tóm tắt (instruction/input/output)</option>
+                <option value="grpo_reasoning">GRPO Reasoning (&lt;think&gt;...&lt;/think&gt; + đáp án)</option>
+                <option value="dpo_pairs">DPO Preference Pairs (prompt/chosen/rejected)</option>
+              </select>
+            </div>
+            <div><label>Kích thước Chunk (ký tự)</label><input type="number" id="rcp-chunk" value="450" min="150" max="4000" /></div>
+            <div><label>Số mẫu tối đa</label><input type="number" id="rcp-max" value="30" min="1" max="500" /></div>
+          </div>
+          <div class="field">
+            <label>Cách 1 — Upload Tài liệu trực tiếp (.pdf / .txt / .md / .csv)</label>
+            <input type="file" id="rcp-file" accept=".pdf,.txt,.md,.csv" />
+          </div>
+          <div class="field">
+            <label>Cách 2 — Hoặc dán văn bản tài liệu nội bộ vào đây</label>
+            <textarea id="rcp-text" rows="5" placeholder="Dán quy chế, tài liệu kỹ thuật, hợp đồng mẫu...">Điều 105 Bộ luật Lao động 2019 quy định thời giờ làm việc bình thường không quá 08 giờ trong 01 ngày và không quá 48 giờ trong 01 tuần. Người sử dụng lao động có quyền quy định thời giờ làm việc theo ngày hoặc tuần nhưng phải thông báo cho người lao động biết.
+Điều 107 quy định làm thêm giờ phải được sự đồng ý của người lao động và đảm bảo số giờ làm thêm không quá 50% số giờ làm việc bình thường trong 01 ngày.</textarea>
+          </div>
+          <div class="form-row">
+            <div><label>Tệp JSONL xuất ra</label><input type="text" id="rcp-out" value="outputs/dataset_recipe.jsonl" /></div>
+            <div style="display:flex;align-items:flex-end;">
+              <label class="check-label"><input type="checkbox" id="rcp-pii" checked /> 🛡️ Tự động ẩn PII &amp; diệt Trojan Bidi</label>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-ok" id="btn-rcp-build">🍳 Chạy Data Recipe (Văn bản)</button>
+            <button class="btn btn-outline" id="btn-rcp-dl">⬇️ Tải Dataset vừa tạo</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>📋 Kết quả &amp; Mẫu Dataset Sinh ra (Tự động Commit DataLake DVC)</h3>
+          <div id="rcp-metrics" class="metric-grid"></div>
+          <div class="console" id="rcp-out-box" style="max-height:360px;">Tải lên file PDF/TXT/MD hoặc bấm Chạy Data Recipe để sinh tập huấn luyện ngay lập tức...</div>
+        </div>
+      </div>
+    </div>
+
     <!-- Sub 2: Data Defense & Cleaner -->
     <div class="subpanel" id="sub-defense">
       <div class="grid-2">
         <div class="card">
           <h3>🧹 Data Cleaner &amp; Data Defense cho File JSONL</h3>
           <div class="field">
-            <label>Đường dẫn File JSONL đầu vào</label>
-            <input type="text" id="cl-in-path" placeholder="outputs/my_data.jsonl" />
+            <label>Đường dẫn File JSONL đầu vào (chọn từ workspace hoặc nhập)</label>
+            <input type="text" id="cl-in-path" list="dl-files-list" placeholder="outputs/my_data.jsonl" />
+            <datalist id="dl-files-list"></datalist>
           </div>
           <div class="field">
             <label>Đường dẫn Xuất dữ liệu sạch</label>
@@ -212,6 +283,7 @@ export async function renderData(root) {
           <div class="btn-row">
             <button class="btn btn-outline" id="btn-analyze-ds">🔍 Phân tích Sức khỏe</button>
             <button class="btn btn-ok" id="btn-clean-ds">✨ Làm sạch &amp; Phòng thủ</button>
+            <button class="btn btn-outline" id="btn-dl-cleaned">⬇️ Tải file sạch</button>
           </div>
           <div class="console" id="cl-report" style="margin-top:0.85rem;">Nhập đường dẫn file và bấm Phân tích...</div>
         </div>
@@ -289,6 +361,7 @@ export async function renderData(root) {
           </div>
           <div class="btn-row">
             <button class="btn btn-ok" id="btn-start-synth">🚀 Bắt đầu Sinh Dữ Liệu</button>
+            <button class="btn btn-outline" id="btn-dl-synth">⬇️ Tải tập đã sinh</button>
           </div>
         </div>
 
@@ -331,10 +404,17 @@ export async function renderData(root) {
   };
 
   const refreshDataLake = async () => {
-    const info = await apiGet("/api/data/datasets");
+    const [info, cat] = await Promise.all([
+      apiGet("/api/data/datasets"),
+      apiGet("/api/files/catalog").catch(() => ({ datasets: [] })),
+    ]);
     const sel = root.querySelector("#dl-sample-select");
     if (info.sample_datasets && info.sample_datasets.length) {
       sel.innerHTML = info.sample_datasets.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join("");
+    }
+    const dlList = root.querySelector("#dl-files-list");
+    if (dlList && cat.datasets) {
+      dlList.innerHTML = cat.datasets.map((f) => `<option value="${esc(f.path)}">${esc(f.name)} (${f.size_kb} KB)</option>`).join("");
     }
     root.querySelector("#dl-dvc-history").textContent = JSON.stringify(
       { files: info.files, dvc_history: info.dvc_history },
@@ -397,12 +477,12 @@ export async function renderData(root) {
     }
   };
 
-  root.querySelector("#btn-analyze-ds").onclick = async () => {
+  root.querySelector("#btn-analyze-ds").onclick = withToastError(async () => {
     const res = await apiPost("/api/data/analyze", { file_path: root.querySelector("#cl-in-path").value.trim() });
     root.querySelector("#cl-report").textContent = res.report;
-  };
+  });
 
-  root.querySelector("#btn-clean-ds").onclick = async () => {
+  root.querySelector("#btn-clean-ds").onclick = withToastError(async () => {
     const res = await apiPost("/api/data/clean", {
       file_path: root.querySelector("#cl-in-path").value.trim(),
       output_path: root.querySelector("#cl-out-path").value.trim(),
@@ -413,15 +493,78 @@ export async function renderData(root) {
     });
     root.querySelector("#cl-report").textContent = res.report;
     toast("Hoàn tất làm sạch & phòng thủ dữ liệu!", "ok");
+  });
+
+  root.querySelector("#btn-dl-cleaned").onclick = () => {
+    downloadFile(root.querySelector("#cl-out-path").value.trim());
+  };
+  root.querySelector("#btn-dl-synth").onclick = () => {
+    downloadFile(root.querySelector("#syn-out").value.trim());
   };
 
-  root.querySelector("#btn-scan-paste").onclick = async () => {
+  // Data Recipes (Docs -> SFT/GRPO/DPO JSONL)
+  const renderRecipeResult = (res) => {
+    root.querySelector("#rcp-metrics").innerHTML = `
+      <div class="metric-card"><div class="metric-label">Chunks đã tách</div><div class="metric-val">${res.chunks_processed ?? 0}</div></div>
+      <div class="metric-card"><div class="metric-label">Mẫu đã sinh</div><div class="metric-val">${res.samples_generated ?? 0}</div></div>
+      <div class="metric-card"><div class="metric-label">PII đã che</div><div class="metric-val">${res.pii_masked ? "ON" : "OFF"}</div></div>
+    `;
+    root.querySelector("#rcp-out-box").textContent = JSON.stringify(res, null, 2);
+    if (res.out_path) {
+      root.querySelector("#cl-in-path").value = res.out_path;
+    }
+  };
+
+  root.querySelector("#btn-rcp-build").onclick = async () => {
+    try {
+      const res = await apiPost("/api/data/recipes/build", {
+        source_text: root.querySelector("#rcp-text").value,
+        recipe_type: root.querySelector("#rcp-type").value,
+        chunk_size: Number(root.querySelector("#rcp-chunk").value || 450),
+        max_samples: Number(root.querySelector("#rcp-max").value || 30),
+        mask_pii: root.querySelector("#rcp-pii").checked,
+        out_path: root.querySelector("#rcp-out").value.trim(),
+        commit_to_datalake: true,
+      });
+      renderRecipeResult(res);
+      toast(`Data Recipe hoàn tất: sinh ${res.samples_generated} mẫu (${res.recipe_type})!`, "ok");
+      await refreshDataLake();
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  };
+
+  root.querySelector("#rcp-file").onchange = async (ev) => {
+    const f = ev.target.files[0];
+    if (!f) return;
+    const fd = new FormData();
+    fd.append("file", f);
+    fd.append("recipe_type", root.querySelector("#rcp-type").value);
+    fd.append("chunk_size", String(root.querySelector("#rcp-chunk").value || 450));
+    fd.append("max_samples", String(root.querySelector("#rcp-max").value || 30));
+    fd.append("mask_pii", String(root.querySelector("#rcp-pii").checked));
+    fd.append("out_path", root.querySelector("#rcp-out").value.trim());
+    try {
+      const res = await apiUpload("/api/data/recipes/upload", fd);
+      renderRecipeResult(res);
+      toast(`Đã chuyển '${f.name}' thành ${res.samples_generated} mẫu huấn luyện!`, "ok");
+      await refreshDataLake();
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  };
+
+  root.querySelector("#btn-rcp-dl").onclick = () => {
+    downloadFile(root.querySelector("#rcp-out").value.trim());
+  };
+
+  root.querySelector("#btn-scan-paste").onclick = withToastError(async () => {
     const res = await apiPost("/api/data/scan-content", {
       content: root.querySelector("#def-paste").value,
       format: "jsonl",
     });
     root.querySelector("#def-result").textContent = JSON.stringify(res, null, 2);
-  };
+  });
 
   root.querySelector("#def-img-input").onchange = async (ev) => {
     const file = ev.target.files[0];
@@ -493,6 +636,7 @@ export async function renderTraining(root) {
   root.innerHTML = `
     <div class="subtabs">
       <button class="subtab-btn active" data-sub="finetune">🚀 Unified Fine-Tune &amp; Alignment</button>
+      <button class="subtab-btn" data-sub="tinhhoa">🎯 Template Debugger, GRPO Rewards &amp; Speed</button>
       <button class="subtab-btn" data-sub="remotegpu">☁️ Cloud GPU Burst (Modal / SSH / Local)</button>
       <button class="subtab-btn" data-sub="experiments">🧪 Experiment Tracker (TheoDoiThiNghiem)</button>
     </div>
@@ -554,8 +698,9 @@ export async function renderTraining(root) {
 
           <div class="form-row">
             <div>
-              <label>Dataset Path (để trống dùng bộ mẫu tích hợp)</label>
-              <input type="text" id="tr-ds" placeholder="outputs/dataset_cleaned.jsonl" />
+              <label>Dataset Path (chọn từ Workspace hoặc để trống dùng mẫu)</label>
+              <input type="text" id="tr-ds" list="tr-datasets-list" placeholder="outputs/dataset_cleaned.jsonl" />
+              <datalist id="tr-datasets-list"></datalist>
             </div>
             <div style="display:flex;align-items:flex-end;">
               <button class="btn btn-outline btn-sm" id="btn-suggest-hp">✨ Gợi ý Hyperparameters</button>
@@ -576,9 +721,28 @@ export async function renderTraining(root) {
             <div><label>Max Seq Length</label><input type="number" id="tr-maxlen" value="2048" min="128" max="32768" step="128" /></div>
           </div>
 
-          <div class="field">
-            <label>Output Directory</label>
-            <input type="text" id="tr-out" value="outputs/evonet_model" />
+          <div class="form-row">
+            <div>
+              <label>Chat Template (Chuẩn hóa Prompt)</label>
+              <select id="tr-tpl">
+                <option value="ChatML">ChatML (Qwen2.5 / Yi / Default)</option>
+                <option value="Llama-3-Instruct">Llama-3-Instruct</option>
+                <option value="Gemma">Gemma-2 / Gemma-3</option>
+                <option value="DeepSeek-R1">DeepSeek-R1 (&lt;think&gt;)</option>
+                <option value="Alpaca">Alpaca Classic</option>
+              </select>
+            </div>
+            <div>
+              <label>Output Directory</label>
+              <input type="text" id="tr-out" value="outputs/evonet_model" />
+            </div>
+          </div>
+
+          <div class="check-row">
+            <label class="check-label"><input type="checkbox" id="tr-resp-only" checked /> 🎯 Train on Responses Only (Mask Prompt -100)</label>
+            <label class="check-label"><input type="checkbox" id="tr-chunked-ce" checked /> ⚡ Chunked Cross-Entropy (-VRAM Logits)</label>
+            <label class="check-label"><input type="checkbox" id="tr-packing" checked /> 📦 Sequence Packing (BoGopChuoi)</label>
+            <label class="check-label"><input type="checkbox" id="tr-galore" /> 🧬 GaLore Optimizer (-VRAM Optimizer)</label>
           </div>
 
           <div class="check-row">
@@ -588,7 +752,7 @@ export async function renderTraining(root) {
             <label class="check-label"><input type="checkbox" id="tr-bitnet" /> 🔥 1.58-bit BitLoRA</label>
             <label class="check-label"><input type="checkbox" id="tr-dist" /> 🚀 DeepSpeed ZeRO-3</label>
             <label class="check-label"><input type="checkbox" id="tr-defense" checked /> Quét Data Defense</label>
-            <label class="check-label"><input type="checkbox" id="tr-offline" checked /> Chế độ Offline/Micro-Core</label>
+            <label class="check-label"><input type="checkbox" id="tr-offline" /> Chế độ Offline/Micro-Core</label>
           </div>
 
           <!-- Live VRAM Estimator -->
@@ -606,6 +770,7 @@ export async function renderTraining(root) {
 
           <div class="btn-row">
             <button class="btn btn-ok" id="btn-start-train">🚀 Bắt đầu Huấn luyện</button>
+            <button class="btn btn-danger" id="btn-cancel-train" style="display:none;">⏹️ Hủy Huấn luyện</button>
           </div>
         </div>
 
@@ -613,6 +778,67 @@ export async function renderTraining(root) {
           <h3>📈 Biểu đồ Loss &amp; Console Huấn luyện (SSE)</h3>
           <canvas id="tr-loss-canvas" class="chart-canvas" width="560" height="200" style="margin-bottom:0.8rem;"></canvas>
           <div class="console" id="tr-console" style="max-height:360px;">Sẵn sàng khởi chạy BoTinhChinhMoHinh...</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Sub 1b: Unsloth-Zoo Grade Template Masking Debugger, GRPO Reward Studio & Speed Benchmark -->
+    <div class="subpanel" id="sub-tinhhoa">
+      <div class="grid-2">
+        <div class="card">
+          <h3>🔍 Chat Template Visual Debugger &amp; train_on_responses_only</h3>
+          <div class="form-row">
+            <div>
+              <label>Chat Template</label>
+              <select id="dbg-tpl">
+                <option value="ChatML">ChatML (Qwen / Yi)</option>
+                <option value="Llama-3-Instruct">Llama-3-Instruct</option>
+                <option value="Gemma">Gemma-2/3</option>
+                <option value="DeepSeek-R1">DeepSeek-R1 (&lt;think&gt;)</option>
+                <option value="Alpaca">Alpaca</option>
+              </select>
+            </div>
+            <div><label>Max Seq Length</label><input type="number" id="dbg-maxlen" value="2048" min="64" /></div>
+            <div style="display:flex;align-items:flex-end;">
+              <label class="check-label"><input type="checkbox" id="dbg-resp-only" checked /> Mask Prompt (-100)</label>
+            </div>
+          </div>
+          <div class="field"><label>User Prompt mẫu (để trống sẽ tự lấy dòng 1 từ Dataset Path)</label><input type="text" id="dbg-user" placeholder="VD: Giải thích Chunked Cross-Entropy giảm VRAM như thế nào?" /></div>
+          <div class="field"><label>Assistant Response mẫu</label><textarea id="dbg-asst" rows="2" placeholder="Nhập phản hồi mẫu của Assistant..."></textarea></div>
+          <div class="btn-row">
+            <button class="btn btn-ok btn-sm" id="btn-dbg-preview">🔍 Phân tích Masking &amp; Tokens</button>
+          </div>
+          <div id="dbg-summary" class="metric-grid" style="margin-top:0.75rem;"></div>
+          <div id="dbg-segments" style="margin-top:0.5rem;"></div>
+        </div>
+
+        <div class="card">
+          <h3>🎯 GRPO Reward Function Studio &amp; Group Advantage Tester</h3>
+          <div class="form-row">
+            <div><label>Câu hỏi (Prompt)</label><input type="text" id="grpo-prompt" value="Tính 15 * 4 + 10 và giải thích từng bước." /></div>
+            <div><label>Đáp án chuẩn (Expected Answer)</label><input type="text" id="grpo-ans" value="70" /></div>
+          </div>
+          <div class="check-row" id="grpo-rules">
+            <label class="check-label"><input type="checkbox" value="think_format" checked /> Format &lt;think&gt;</label>
+            <label class="check-label"><input type="checkbox" value="exact_answer" checked /> Exact Answer</label>
+            <label class="check-label"><input type="checkbox" value="vietnamese_quality" checked /> Chất lượng Tiếng Việt</label>
+            <label class="check-label"><input type="checkbox" value="json_valid" /> JSON hợp lệ</label>
+          </div>
+          <div class="field"><label>Custom Regex Bonus (tùy chọn)</label><input type="text" id="grpo-regex" placeholder="VD: Kết quả là\s+\d+" /></div>
+          <div class="field">
+            <label>Các ứng viên phản hồi (phân tách mỗi ứng viên bằng dòng <code>---</code>)</label>
+            <textarea id="grpo-cands" rows="5">&lt;think&gt;Bước 1: 15 * 4 = 60. Bước 2: 60 + 10 = 70.&lt;/think&gt;
+Kết quả là 70.
+---
+Theo mình tính nhẩm thì khoảng 65 hoặc 75 gì đó.
+---
+&lt;think&gt;15 * 4 = 60, cộng thêm 10 bằng 70.&lt;/think&gt; Đáp án đúng là 70!</textarea>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-ok btn-sm" id="btn-grpo-test">🎯 Chấm Điểm Reward &amp; GRPO Advantage</button>
+            <button class="btn btn-outline btn-sm" id="btn-spd-bench">⚡ Chạy Speed &amp; GaLore Benchmark</button>
+          </div>
+          <div id="grpo-results" style="margin-top:0.75rem;"></div>
         </div>
       </div>
     </div>
@@ -649,6 +875,10 @@ export async function renderTraining(root) {
             <div><label>Model</label><input type="text" id="rg-model" value="vgpt2" /></div>
             <div><label>Task</label><input type="text" id="rg-task" value="sft" /></div>
             <div><label>Quantization GGUF</label><input type="text" id="rg-quant" value="q8_0" /></div>
+          </div>
+          <div class="field">
+            <label>Dataset Path (chọn từ Workspace hoặc để trống dùng mẫu)</label>
+            <input type="text" id="rg-ds" list="tr-datasets-list" placeholder="outputs/dataset_cleaned.jsonl" />
           </div>
           <div class="check-row">
             <label class="check-label"><input type="checkbox" id="rg-consent" /> Đồng ý gửi dữ liệu đã ẩn PII lên Cloud GPU</label>
@@ -716,6 +946,8 @@ export async function renderTraining(root) {
         is_bitnet: root.querySelector("#tr-bitnet").checked,
         is_vision: root.querySelector("#tr-vlm").checked,
         use_dora: root.querySelector("#tr-dora").checked,
+        use_chunked_ce: root.querySelector("#tr-chunked-ce").checked,
+        use_galore: root.querySelector("#tr-galore").checked,
       });
       const riskMap = { low: "chip-ok", moderate: "chip-info", high: "chip-warn", critical: "chip-danger" };
       const chip = root.querySelector("#vram-risk-chip");
@@ -732,14 +964,14 @@ export async function renderTraining(root) {
   };
 
   root.querySelector("#btn-est-vram").onclick = updateVram;
-  ["#tr-model", "#tr-task", "#tr-batch", "#tr-maxlen", "#tr-rank", "#tr-bitnet", "#tr-vlm", "#tr-dora"].forEach(
+  ["#tr-model", "#tr-task", "#tr-batch", "#tr-maxlen", "#tr-rank", "#tr-bitnet", "#tr-vlm", "#tr-dora", "#tr-chunked-ce", "#tr-galore"].forEach(
     (sel) => {
       const el = root.querySelector(sel);
       if (el) el.addEventListener("change", updateVram);
     }
   );
 
-  root.querySelector("#btn-preset-load").onclick = async () => {
+  root.querySelector("#btn-preset-load").onclick = withToastError(async () => {
     const key = root.querySelector("#tr-preset").value;
     const p = loadedPresets[key];
     if (!p) return;
@@ -753,13 +985,21 @@ export async function renderTraining(root) {
     if (p.warmup_steps != null) root.querySelector("#tr-warmup").value = p.warmup_steps;
     if (p.max_seq_length != null) root.querySelector("#tr-maxlen").value = p.max_seq_length;
     if (p.accel_mode) root.querySelector("#tr-accel").value = p.accel_mode;
+    if (p.chat_template) root.querySelector("#tr-tpl").value = p.chat_template;
+    if (p.train_on_responses_only != null) root.querySelector("#tr-resp-only").checked = Boolean(p.train_on_responses_only);
+    if (p.use_chunked_ce != null) root.querySelector("#tr-chunked-ce").checked = Boolean(p.use_chunked_ce);
+    if (p.use_sequence_packing != null) root.querySelector("#tr-packing").checked = Boolean(p.use_sequence_packing);
+    if (p.use_galore != null) root.querySelector("#tr-galore").checked = Boolean(p.use_galore);
+    if (p.is_distributed != null) root.querySelector("#tr-dist").checked = Boolean(p.is_distributed);
+    if (p.scan_data_defense != null) root.querySelector("#tr-defense").checked = Boolean(p.scan_data_defense);
+    if (p.offline_mode != null) root.querySelector("#tr-offline").checked = Boolean(p.offline_mode);
     root.querySelector("#tr-rslora").checked = Boolean(p.use_rslora);
     root.querySelector("#tr-dora").checked = Boolean(p.use_dora);
     root.querySelector("#tr-bitnet").checked = Boolean(p.is_bitnet);
     root.querySelector("#tr-vlm").checked = Boolean(p.is_vision);
     toast(`Đã nạp preset '${p.label || key}'!`, "ok");
     await updateVram();
-  };
+  });
 
   root.querySelector("#btn-preset-save").onclick = async () => {
     const name = root.querySelector("#tr-preset-name").value.trim();
@@ -779,6 +1019,14 @@ export async function renderTraining(root) {
           warmup_steps: Number(root.querySelector("#tr-warmup").value),
           max_seq_length: Number(root.querySelector("#tr-maxlen").value),
           accel_mode: root.querySelector("#tr-accel").value,
+          chat_template: root.querySelector("#tr-tpl").value,
+          train_on_responses_only: root.querySelector("#tr-resp-only").checked,
+          use_chunked_ce: root.querySelector("#tr-chunked-ce").checked,
+          use_sequence_packing: root.querySelector("#tr-packing").checked,
+          use_galore: root.querySelector("#tr-galore").checked,
+          is_distributed: root.querySelector("#tr-dist").checked,
+          scan_data_defense: root.querySelector("#tr-defense").checked,
+          offline_mode: root.querySelector("#tr-offline").checked,
           use_rslora: root.querySelector("#tr-rslora").checked,
           use_dora: root.querySelector("#tr-dora").checked,
           is_bitnet: root.querySelector("#tr-bitnet").checked,
@@ -800,28 +1048,67 @@ export async function renderTraining(root) {
       .join("");
   };
 
-  root.querySelector("#btn-fetch-hf").onclick = async () => {
+  root.querySelector("#btn-fetch-hf").onclick = withToastError(async () => {
     toast("Đang lấy danh sách model thịnh hành từ HF Hub...", "info");
     const res = await apiPost("/api/training/fetch-hub");
     const sel = root.querySelector("#tr-model");
     sel.innerHTML = (res.models || []).map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
     toast(`Đã cập nhật ${res.models.length} mô hình!`, "ok");
     await updateVram();
-  };
+  });
 
-  root.querySelector("#btn-suggest-hp").onclick = async () => {
+  root.querySelector("#btn-suggest-hp").onclick = withToastError(async () => {
     const res = await apiPost("/api/training/suggest-hp", { dataset_path: root.querySelector("#tr-ds").value.trim() });
     root.querySelector("#tr-epochs").value = res.epochs;
     root.querySelector("#tr-batch").value = res.batch_size;
     root.querySelector("#tr-lr").value = res.learning_rate;
     toast(`Gợi ý: ${res.epochs} epochs, batch ${res.batch_size}, lr ${res.learning_rate}`, "ok");
     await updateVram();
+  });
+
+  let activeTrainJobId = null;
+  let activeTrainES = null;
+  const cancelBtn = root.querySelector("#btn-cancel-train");
+
+  const attachTrainingStream = (jobId, initialPoints = []) => {
+    activeTrainJobId = jobId;
+    if (activeTrainES) activeTrainES.close();
+    cancelBtn.style.display = "inline-flex";
+    const con = root.querySelector("#tr-console");
+    const points = [...initialPoints];
+    drawLossChart(lossCanvas, points);
+    activeTrainES = streamJobSSE(jobId, {
+      onLog: (d) => {
+        con.textContent += (d.lines || []).join("\n") + "\n";
+        con.scrollTop = con.scrollHeight;
+      },
+      onLoss: (d) => {
+        (d.points || []).forEach((pt) => points.push(pt));
+        drawLossChart(lossCanvas, points);
+      },
+      onDone: (d) => {
+        activeTrainJobId = null;
+        cancelBtn.style.display = "none";
+        con.textContent += `\n=== ${String(d.status || "").toUpperCase()} ===\n${JSON.stringify(d.result || d.error, null, 2)}`;
+        toast(`Training ${d.status}!`, d.status === "completed" ? "ok" : "error");
+        loadExp();
+      },
+    });
+  };
+
+  cancelBtn.onclick = async () => {
+    if (!activeTrainJobId) return;
+    try {
+      await apiPost(`/api/jobs/${encodeURIComponent(activeTrainJobId)}/cancel`, {});
+      toast(`Đã gửi yêu cầu hủy job ${activeTrainJobId}`, "info");
+    } catch (e) {
+      toast(e.message, "error");
+    }
   };
 
   root.querySelector("#btn-start-train").onclick = async () => {
     const con = root.querySelector("#tr-console");
-    const points = [];
-    drawLossChart(lossCanvas, points);
+    drawLossChart(lossCanvas, []);
     con.textContent = "Đang gửi job huấn luyện tới JobManager...\n";
     try {
       const job = await apiPost("/api/training/start", {
@@ -845,22 +1132,102 @@ export async function renderTraining(root) {
         is_vision: root.querySelector("#tr-vlm").checked,
         is_bitnet: root.querySelector("#tr-bitnet").checked,
         is_distributed: root.querySelector("#tr-dist").checked,
+        chat_template: root.querySelector("#tr-tpl").value,
+        train_on_responses_only: root.querySelector("#tr-resp-only").checked,
+        use_chunked_ce: root.querySelector("#tr-chunked-ce").checked,
+        use_sequence_packing: root.querySelector("#tr-packing").checked,
+        use_galore: root.querySelector("#tr-galore").checked,
       });
-      streamJobSSE(job.job_id, {
-        onLog: (d) => {
-          con.textContent += (d.lines || []).join("\n") + "\n";
-          con.scrollTop = con.scrollHeight;
-        },
-        onLoss: (d) => {
-          (d.points || []).forEach((pt) => points.push(pt));
-          drawLossChart(lossCanvas, points);
-        },
-        onDone: (d) => {
-          con.textContent += `\n=== ${d.status.toUpperCase()} ===\n${JSON.stringify(d.result || d.error, null, 2)}`;
-          toast(`Training ${d.status}!`, d.status === "completed" ? "ok" : "error");
-          loadExp();
-        },
+      attachTrainingStream(job.job_id);
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  };
+
+  // Template Masking Debugger + GRPO Reward Studio + Speed Benchmark handlers
+  const runTemplateDebug = async () => {
+    try {
+      const r = await apiPost("/api/training/template-preview", {
+        template_name: root.querySelector("#dbg-tpl").value,
+        dataset_path: root.querySelector("#tr-ds").value.trim(),
+        user_text: root.querySelector("#dbg-user").value,
+        assistant_text: root.querySelector("#dbg-asst").value,
+        max_seq_length: Number(root.querySelector("#dbg-maxlen").value || 2048),
+        train_on_responses_only: root.querySelector("#dbg-resp-only").checked,
       });
+      root.querySelector("#dbg-summary").innerHTML = `
+        <div class="metric-card"><div class="metric-label">Tổng Tokens</div><div class="metric-val">${r.total_tokens} / ${r.max_seq_length}</div></div>
+        <div class="metric-card"><div class="metric-label">Tokens Tính Loss</div><div class="metric-val" style="color:#34d399;">${r.loss_tokens} (${r.loss_ratio_pct}%)</div></div>
+        <div class="metric-card"><div class="metric-label">Tokens Bị Mask (-100)</div><div class="metric-val" style="color:#94a3b8;">${r.masked_tokens}</div></div>
+        <div class="metric-card"><div class="metric-label">Cảnh báo Cắt cụt</div><div class="metric-val"><span class="chip ${r.truncated ? "chip-danger" : "chip-ok"}">${r.truncated ? "VƯỢT MAX_SEQ!" : "AN TOÀN"}</span></div></div>
+      `;
+      root.querySelector("#dbg-segments").innerHTML = (r.segments || [])
+        .map(
+          (s) => `<div class="tpl-seg ${s.compute_loss ? "tpl-seg-loss" : "tpl-seg-masked"}">
+            <div class="tpl-seg-head">
+              <span>${esc(s.label)} (~${s.est_tokens} tok)</span>
+              <span class="chip ${s.compute_loss ? "chip-ok" : "chip-warn"}">${esc(s.mask_label)}</span>
+            </div>
+            <div>${esc(s.text)}</div>
+          </div>`
+        )
+        .join("");
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  };
+  root.querySelector("#btn-dbg-preview").onclick = runTemplateDebug;
+
+  root.querySelector("#btn-grpo-test").onclick = async () => {
+    const rules = Array.from(root.querySelectorAll("#grpo-rules input:checked")).map((el) => el.value);
+    const completions = root
+      .querySelector("#grpo-cands")
+      .value.split(/\n---\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    try {
+      const r = await apiPost("/api/training/grpo/test-rewards", {
+        prompt: root.querySelector("#grpo-prompt").value,
+        expected_answer: root.querySelector("#grpo-ans").value,
+        completions,
+        rules,
+        custom_regex: root.querySelector("#grpo-regex").value.trim(),
+      });
+      root.querySelector("#grpo-results").innerHTML = `
+        <div style="margin-bottom:0.5rem;">
+          <span class="chip chip-info">Mean Reward: ${r.mean_reward}</span>
+          <span class="chip chip-ok">Best Candidate: #${Number(r.best_index) + 1}</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>#</th><th>Ứng viên</th><th>Reward</th><th>GRPO Advantage</th><th>Chi tiết Rules</th></tr></thead>
+            <tbody>
+              ${(r.candidates || [])
+                .map(
+                  (c) => `<tr>
+                    <td>#${c.index + 1}</td>
+                    <td><small>${esc(c.completion.slice(0, 95))}</small></td>
+                    <td><strong>${c.total_reward}</strong></td>
+                    <td><span class="chip ${c.group_advantage >= 0 ? "chip-ok" : "chip-danger"}">${c.group_advantage >= 0 ? "+" : ""}${c.group_advantage}</span></td>
+                    <td><code>${esc(JSON.stringify(c.rule_scores))}</code></td>
+                  </tr>`
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  };
+
+  root.querySelector("#btn-spd-bench").onclick = async () => {
+    try {
+      toast("Đang chạy vi-benchmark TrainingAccelerator & KV-Cache...", "info");
+      const r = await apiPost("/api/training/speed-benchmark", {});
+      root.querySelector("#grpo-results").innerHTML = `<div class="console" style="max-height:240px;">${esc(JSON.stringify(r, null, 2))}</div>`;
+      toast("Hoàn tất Speed Benchmark!", "ok");
     } catch (e) {
       toast(e.message, "error");
     }
@@ -873,6 +1240,7 @@ export async function renderTraining(root) {
         gpu_type: root.querySelector("#rg-gpu").value,
         model_name: root.querySelector("#rg-model").value.trim(),
         task: root.querySelector("#rg-task").value.trim(),
+        dataset_path: root.querySelector("#rg-ds").value.trim(),
         quantization: root.querySelector("#rg-quant").value.trim(),
         budget_usd: Number(root.querySelector("#rg-budget").value),
         allow_cloud_upload: root.querySelector("#rg-consent").checked,
@@ -903,7 +1271,10 @@ export async function renderTraining(root) {
       .reverse()
       .map((ex) => {
         const p = ex.params || {};
-        const losses = (ex.metrics || []).filter((m) => m.key === "loss").map((m) => Number(m.value));
+        const losses = (ex.metrics || [])
+          .filter((m) => ["loss", "train_loss", "epoch_loss"].includes(m.key))
+          .map((m) => Number(m.value))
+          .filter((n) => Number.isFinite(n));
         const minLoss = losses.length ? Math.min(...losses).toFixed(4) : "-";
         const dur = ex.thoi_gian_chay != null ? `${Number(ex.thoi_gian_chay).toFixed(2)}s` : "-";
         const status = ex.trang_thai || "done";
@@ -939,6 +1310,32 @@ export async function renderTraining(root) {
   };
   root.querySelector("#btn-reload-exp").onclick = loadExp;
 
-  await Promise.all([loadModels(), loadPresets(), loadExp()]);
+  const loadDatasetPickerAndActiveJob = async () => {
+    try {
+      const ov = await apiGet("/api/overview");
+      const hasGpu = Number((ov.hardware && ov.hardware.gpu_count) || 0) > 0;
+      const offlineEl = root.querySelector("#tr-offline");
+      if (offlineEl) {
+        offlineEl.checked = Boolean(ov.offline_mode) || !hasGpu;
+      }
+    } catch (_) {}
+    try {
+      const cat = await apiGet("/api/files/catalog");
+      const dl = root.querySelector("#tr-datasets-list");
+      if (dl && cat.datasets) {
+        dl.innerHTML = cat.datasets.map((f) => `<option value="${esc(f.path)}">${esc(f.name)}</option>`).join("");
+      }
+    } catch (_) {}
+    try {
+      const jobsRes = await apiGet("/api/jobs?job_type=training&limit=5");
+      const running = (jobsRes.jobs || []).find((j) => j.status === "running" || j.status === "pending");
+      if (running) {
+        root.querySelector("#tr-console").textContent = `🔄 Tự động nối lại luồng SSE cho job đang chạy: ${running.job_id}\n`;
+        attachTrainingStream(running.job_id, running.loss_history || []);
+      }
+    } catch (_) {}
+  };
+
+  await Promise.all([loadModels(), loadPresets(), loadExp(), loadDatasetPickerAndActiveJob()]);
   await updateVram();
 }

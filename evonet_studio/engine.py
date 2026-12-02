@@ -26,7 +26,7 @@ class StudioEngine:
 
     def __init__(self, config: Optional[StudioConfig] = None, offline_mode: bool = False) -> None:
         self.config = config or get_default_config(offline_mode=offline_mode)
-        self.jobs = JobManager()
+        self.jobs = JobManager(storage_path=self.config.jobs_file)
         self.logs: List[str] = []
 
         self.monitor = MonitorService(self.config)
@@ -34,7 +34,7 @@ class StudioEngine:
         self.training = TrainingService(self.config, self.jobs, self.monitor)
         self.rag = RagService(self.config)
         self.agents = AgentService(self.config, self.data, self.rag)
-        self.eval = EvalService(self.config, self.jobs, self.data, self.rag)
+        self.eval = EvalService(self.config, self.jobs, self.data, self.rag, agent_service=self.agents)
         self.deploy = DeployService(self.config, self.jobs)
 
     # ------------------------------------------------------------------
@@ -77,6 +77,8 @@ class StudioEngine:
             "server_status": self.deploy.get_server_status(),
             "loaded_chat_model": self.agents.loaded_model_info,
             "dependencies": diag["dependencies"],
+            "portal_url": self.config.portal_url,
+            "machine_mac": self.config.get_machine_mac(),
         }
 
     def get_system_stats(self) -> Dict[str, Any]:

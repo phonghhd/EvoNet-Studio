@@ -1,3 +1,6 @@
+# EvoNet-Studio Pro v2 (Open-Source — CPU/Edge Ready on Linux/macOS/Windows)
+# For NVIDIA CUDA GPU acceleration, run:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
 services:
   evonet-studio:
     build:
@@ -12,13 +15,6 @@ services:
       - ./outputs:/app/outputs
       - ./data:/app/data
       - ./dataset:/app/dataset
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
     restart: unless-stopped
     environment:
       - EVONET_HOST=0.0.0.0

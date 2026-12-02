@@ -1,0 +1,37 @@
+# Git & Local Environment
+.git/
+.gitignore
+.env
+.env.*
+!.env.example
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*.so
+*.pyd
+.pytest_cache/
+tmp_pip/
+build/
+dist/
+logs/
+
+# Runtime Data & Artifacts
+data/
+outputs/
+*.gguf
+*.onnx
+*.onnx.json
+*.vaidb
+
+# Private / Commercial Assets (never bundled into Open-Source Docker image)
+portal/
+qa_tests/
+license.key
+app_enterprise.py
+Dockerfile.enterprise
+compile_enterprise.py
+requirements-enterprise.txt
+evonet_studio/enterprise/
+node_modules/
+.wrangler/

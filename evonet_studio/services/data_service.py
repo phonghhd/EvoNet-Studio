@@ -283,13 +283,29 @@ class DataService:
             "defense_report": defense_report,
         }
 
+    @staticmethod
+    def _load_dataset_lines_as_jsonl(file_path: str) -> List[str]:
+        """Load JSONL, JSON (array/object), or CSV files into normalized JSONL strings."""
+        ext = Path(file_path).suffix.lower()
+        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+            if ext == ".csv":
+                reader = csv.DictReader(f)
+                return [json.dumps(dict(r), ensure_ascii=False) for r in reader]
+            if ext == ".json":
+                parsed = json.load(f)
+                if isinstance(parsed, list):
+                    return [json.dumps(item, ensure_ascii=False) for item in parsed]
+                if isinstance(parsed, dict):
+                    return [json.dumps(parsed, ensure_ascii=False)]
+                return []
+            return f.readlines()
+
     def analyze_dataset(self, file_path: str) -> str:
-        """Analyze a JSONL dataset and return a Markdown Health & Security Report."""
+        """Analyze a JSONL/JSON/CSV dataset and return a Markdown Health & Security Report."""
         if not os.path.exists(file_path):
             return f"❌ Error: File {file_path} does not exist."
         try:
-            with open(file_path, "r", encoding="utf-8") as f:
-                lines = f.readlines()
+            lines = self._load_dataset_lines_as_jsonl(file_path)
             stats = self._parse_jsonl_lines(lines)
             report = "### 📊 Dataset Health & Data Defense Report\n\n"
             report += f"- **Total Rows:** {stats['total_rows']}\n"
@@ -368,29 +384,29 @@ class DataService:
             dropped_short = 0
             dropped_invalid = 0
 
-            with open(file_path, "r", encoding="utf-8") as fin:
-                for line in fin:
-                    if not line.strip():
-                        continue
-                    try:
-                        data = json.loads(line)
-                        if not isinstance(data, dict):
-                            dropped_invalid += 1
-                            continue
-                        content_str = json.dumps(data, sort_keys=True, ensure_ascii=False)
-                        if remove_dups:
-                            h = hash(content_str)
-                            if h in hashes:
-                                dropped_dups += 1
-                                continue
-                            hashes.add(h)
-                        if remove_short and len(content_str.split()) < 5:
-                            dropped_short += 1
-                            continue
-                        data = self._sanitize_value(data, mask_pii=mask_pii, strip_trojan=strip_trojan)
-                        candidates.append(data)
-                    except json.JSONDecodeError:
+            raw_lines = self._load_dataset_lines_as_jsonl(file_path)
+            for line in raw_lines:
+                if not line.strip():
+                    continue
+                try:
+                    data = json.loads(line)
+                    if not isinstance(data, dict):
                         dropped_invalid += 1
+                        continue
+                    content_str = json.dumps(data, sort_keys=True, ensure_ascii=False)
+                    if remove_dups:
+                        h = hash(content_str)
+                        if h in hashes:
+                            dropped_dups += 1
+                            continue
+                        hashes.add(h)
+                    if remove_short and len(content_str.split()) < 5:
+                        dropped_short += 1
+                        continue
+                    data = self._sanitize_value(data, mask_pii=mask_pii, strip_trojan=strip_trojan)
+                    candidates.append(data)
+                except json.JSONDecodeError:
+                    dropped_invalid += 1
 
             dropped_poison = 0
             final_rows = candidates
@@ -435,10 +451,10 @@ class DataService:
             if not api_key:
                 return ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-pro"]
             try:
-                import requests
+                import httpx
 
-                url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
-                resp = requests.get(url, timeout=10)
+                url = "https://generativelanguage.googleapis.com/v1beta/models"
+                resp = httpx.get(url, headers={"x-goog-api-key": api_key}, timeout=10.0)
                 if resp.status_code == 200:
                     models = []
                     for m in resp.json().get("models", []):
@@ -580,7 +596,17 @@ class DataService:
             else:
                 wrapper = self.build_llm_wrapper(provider, api_key=api_key, model_name=model_name)
                 generated_count = 0
-                while generated_count < count and not ctx.is_cancelled:
+                attempts = 0
+                consecutive_failures = 0
+                max_attempts = max(6, int(count) * 2)
+                max_consecutive_failures = 4
+                while (
+                    generated_count < count
+                    and not ctx.is_cancelled
+                    and attempts < max_attempts
+                    and consecutive_failures < max_consecutive_failures
+                ):
+                    attempts += 1
                     batch = min(5, count - generated_count)
                     schema_hint = (
                         'a pure JSON array of objects with "messages": [{"role":"user","content":"..."},{"role":"assistant","content":"..."}]'
@@ -591,17 +617,50 @@ class DataService:
                         f"Generate {batch} diverse, high-quality training examples in Vietnamese/English "
                         f"for topic: '{topic}'. Return ONLY {schema_hint}. No markdown fences."
                     )
-                    raw_text = wrapper.sinh_van_ban(prompt)
-                    cleaned = raw_text.replace("```json", "").replace("```", "").strip()
-                    batch_items = json.loads(cleaned)
-                    if not isinstance(batch_items, list):
-                        batch_items = [batch_items]
-                    for item in batch_items:
-                        if isinstance(item, dict):
-                            records.append(item)
-                            generated_count += 1
-                    ctx.log(f"Synthesized {generated_count}/{count} samples...")
-                    ctx.update(progress=(generated_count / max(1, count)) * 90.0)
+                    try:
+                        raw_text = wrapper.sinh_van_ban(prompt)
+                        cleaned = str(raw_text or "").replace("```json", "").replace("```", "").strip()
+                        try:
+                            batch_items = json.loads(cleaned)
+                        except json.JSONDecodeError:
+                            # Attempt to recover a JSON array wrapped in extra prose
+                            start_idx = cleaned.find("[")
+                            end_idx = cleaned.rfind("]")
+                            if start_idx != -1 and end_idx > start_idx:
+                                batch_items = json.loads(cleaned[start_idx : end_idx + 1])
+                            else:
+                                raise
+                        if not isinstance(batch_items, list):
+                            batch_items = [batch_items]
+                        added = 0
+                        for item in batch_items:
+                            if isinstance(item, dict):
+                                records.append(item)
+                                generated_count += 1
+                                added += 1
+                                if generated_count >= count:
+                                    break
+                        if added == 0:
+                            consecutive_failures += 1
+                            ctx.log(
+                                f"⚠️ Batch attempt {attempts} returned 0 valid objects "
+                                f"({consecutive_failures}/{max_consecutive_failures})."
+                            )
+                        else:
+                            consecutive_failures = 0
+                            ctx.log(f"Synthesized {generated_count}/{count} samples...")
+                            ctx.update(progress=(generated_count / max(1, count)) * 90.0)
+                    except Exception as exc:
+                        consecutive_failures += 1
+                        ctx.log(
+                            f"⚠️ Batch attempt {attempts} parse/provider error "
+                            f"({consecutive_failures}/{max_consecutive_failures}): {exc}"
+                        )
+                if generated_count < count and not ctx.is_cancelled:
+                    ctx.log(
+                        f"⚠️ Stopped early after {attempts} attempts with {generated_count}/{count} valid samples "
+                        "(preserved all valid records)."
+                    )
 
             with open(out_file, "w", encoding="utf-8") as f:
                 for rec in records:
@@ -627,3 +686,167 @@ class DataService:
             }
 
         return self.jobs.submit("synthesis", f"Synthesize {count} samples ({provider})", _run, params=params)
+
+    # ------------------------------------------------------------------
+    # Data Recipes: Raw Documents (PDF/TXT/MD/CSV) -> Fine-Tuning JSONL
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _extract_document_text(source_path: str) -> str:
+        path = Path(source_path)
+        if not path.exists():
+            raise FileNotFoundError(f"Document not found: {source_path}")
+        suffix = path.suffix.lower()
+        if suffix == ".pdf":
+            try:
+                from pypdf import PdfReader
+
+                reader = PdfReader(str(path))
+                return "\n\n".join((p.extract_text() or "").strip() for p in reader.pages if (p.extract_text() or "").strip())
+            except Exception:
+                try:
+                    from vietnamese_ai.rag.document_loaders import DocTaiLieu
+
+                    docs = DocTaiLieu().doc_file(str(path))
+                    return "\n\n".join(str(d.get("noi_dung", d)) if isinstance(d, dict) else str(d) for d in docs)
+                except Exception:
+                    return path.read_bytes().decode("utf-8", errors="ignore")
+        if suffix == ".csv":
+            lines: List[str] = []
+            with open(path, "r", encoding="utf-8", newline="") as f:
+                for row in csv.DictReader(f):
+                    lines.append(" | ".join(f"{k}: {v}" for k, v in row.items() if v))
+            return "\n".join(lines)
+        return path.read_text(encoding="utf-8", errors="ignore")
+
+    @staticmethod
+    def _chunk_text_semantic(text: str, chunk_size: int = 450, overlap: int = 60) -> List[str]:
+        cleaned = "\n".join(ln.strip() for ln in text.splitlines() if ln.strip())
+        if not cleaned:
+            return []
+        paragraphs = [p.strip() for p in cleaned.split("\n") if len(p.strip()) >= 20]
+        if not paragraphs:
+            paragraphs = [cleaned]
+
+        chunks: List[str] = []
+        buf = ""
+        target = max(150, int(chunk_size))
+        for para in paragraphs:
+            if len(buf) + len(para) + 1 <= target:
+                buf = f"{buf}\n{para}".strip()
+            else:
+                if buf:
+                    chunks.append(buf)
+                if len(para) > target:
+                    step = max(100, target - overlap)
+                    for i in range(0, len(para), step):
+                        seg = para[i : i + target].strip()
+                        if len(seg) >= 20:
+                            chunks.append(seg)
+                    buf = ""
+                else:
+                    buf = para
+        if buf:
+            chunks.append(buf)
+        return chunks
+
+    def build_data_recipe(
+        self,
+        source_text: str = "",
+        source_path: str = "",
+        recipe_type: str = "sft_qa",
+        chunk_size: int = 450,
+        max_samples: int = 30,
+        mask_pii: bool = True,
+        out_path: str = "outputs/dataset_recipe.jsonl",
+        commit_to_datalake: bool = True,
+    ) -> Dict[str, Any]:
+        """Unsloth-style Data Recipe: convert raw PDF/TXT/MD/CSV documents into clean SFT/GRPO/DPO JSONL."""
+        raw_text = source_text.strip()
+        if not raw_text and source_path:
+            raw_text = self._extract_document_text(source_path).strip()
+        if not raw_text:
+            raise ValueError("Provide either source_text or a valid source_path document.")
+
+        # Strip Trojan Bidi & optionally mask PII via vietnamese-ai DataSanitizer
+        raw_text, had_trojan = CongChatLuongDauVao.loai_bo_unicode_trojan(raw_text)
+        pii_leaks = DataSanitizer.quet_ro_ri(raw_text)
+        if mask_pii:
+            raw_text = DataSanitizer.lam_sach(raw_text)
+
+        chunks = self._chunk_text_semantic(raw_text, chunk_size=chunk_size)
+        recipe = recipe_type.lower().strip()
+        records: List[Dict[str, Any]] = []
+        limit = max(1, min(500, int(max_samples)))
+
+        for idx, chunk in enumerate(chunks, 1):
+            if len(records) >= limit:
+                break
+            first_line = chunk.splitlines()[0][:100].rstrip(".:;,- ")
+            if recipe == "grpo_reasoning":
+                records.append(
+                    {
+                        "prompt": f"Dựa trên đoạn tài liệu sau, hãy phân tích từng bước và rút ra kết luận chính:\n{chunk}",
+                        "answer": first_line,
+                        "response": (
+                            f"<think>Bước 1: Đọc kỹ nội dung tài liệu (#{idx}). "
+                            f"Bước 2: Xác định ý trọng tâm liên quan đến '{first_line}'. "
+                            f"Bước 3: Tổng hợp câu trả lời bám sát nguồn, không suy diễn ngoài văn bản.</think>\n"
+                            f"Kết luận chính: {chunk[:240]}"
+                        ),
+                    }
+                )
+            elif recipe == "dpo_pairs":
+                records.append(
+                    {
+                        "prompt": f"Tóm tắt chính xác thông tin trọng tâm về: {first_line}",
+                        "chosen": f"Theo tài liệu nguồn: {chunk[:280]}",
+                        "rejected": f"Thông tin về {first_line} có thể thay đổi tùy ý và không cần tuân theo tài liệu cụ thể nào.",
+                    }
+                )
+            else:  # sft_qa default
+                records.append(
+                    {
+                        "instruction": f"Tóm tắt và giải thích nội dung trọng tâm về: {first_line}",
+                        "input": chunk,
+                        "output": f"Nội dung chính từ tài liệu (#{idx}): {chunk[:320]}",
+                    }
+                )
+                if len(records) < limit:
+                    records.append(
+                        {
+                            "instruction": f"Những điểm cần lưu ý khi áp dụng quy định / kiến thức liên quan đến '{first_line}' là gì?",
+                            "input": "",
+                            "output": f"Căn cứ tài liệu nội bộ: {chunk[:320]}",
+                        }
+                    )
+
+        out_file = Path(out_path)
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        with open(out_file, "w", encoding="utf-8") as f:
+            for rec in records:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+        dvc_info = None
+        if commit_to_datalake and records:
+            try:
+                dvc_info = self.datalake.nhap_danh_sach(
+                    records,
+                    ten_dataset=out_file.name,
+                    tin_nhan_commit=f"Data Recipe ({recipe}) -> {len(records)} samples",
+                    quet_an_toan=True,
+                )
+            except Exception:
+                pass
+
+        return {
+            "status": "ok",
+            "recipe_type": recipe,
+            "chunks_processed": len(chunks),
+            "samples_generated": len(records),
+            "pii_masked": bool(mask_pii),
+            "pii_detected_before_mask": len(pii_leaks) if isinstance(pii_leaks, (list, dict)) else int(bool(pii_leaks)),
+            "trojan_bidi_stripped": bool(had_trojan),
+            "out_path": str(out_file),
+            "preview": records[:5],
+            "dvc": dvc_info,
+        }

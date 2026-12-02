@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -21,6 +22,7 @@ class RagService:
 
     def __init__(self, config: StudioConfig) -> None:
         self.config = config
+        self._ingest_lock = threading.RLock()
         self.rag_pipeline = RAGPipeline(
             kich_thuoc_chunk=300,
             chong_chong_chunk=60,
@@ -40,32 +42,33 @@ class RagService:
         )
 
     def ingest_text(self, doc_id: str, text: str, metadata: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        chunks = self.rag_pipeline.them_tai_lieu(doc_id, text, metadata=metadata)
-        triples = self.graph_extractor.trich_xuat(text)
-        if triples:
-            self.graph_store.them_nhieu(triples)
-        else:
-            # Always connect document node to summary keyword nodes so GraphRAG has structure
-            words = [w.strip(".,:;!?()[]{}") for w in text.split() if len(w.strip(".,:;!?()[]{}")) > 4]
-            top_terms = list(dict.fromkeys(words))[:6]
-            for term in top_terms:
-                self.graph_store.them_bo_ba(doc_id, "đề cập", term)
-        try:
-            self.graph_store.luu_do_thi()
-        except Exception:
-            pass
+        with self._ingest_lock:
+            chunks = self.rag_pipeline.them_tai_lieu(doc_id, text, metadata=metadata)
+            triples = self.graph_extractor.trich_xuat(text)
+            if triples:
+                self.graph_store.them_nhieu(triples)
+            else:
+                # Always connect document node to summary keyword nodes so GraphRAG has structure
+                words = [w.strip(".,:;!?()[]{}") for w in text.split() if len(w.strip(".,:;!?()[]{}")) > 4]
+                top_terms = list(dict.fromkeys(words))[:6]
+                for term in top_terms:
+                    self.graph_store.them_bo_ba(doc_id, "đề cập", term)
+            try:
+                self.graph_store.luu_do_thi()
+            except Exception:
+                pass
+            stats = self.get_stats()
         return {
             "status": "ok",
             "doc_id": doc_id,
             "chunks": chunks,
             "triples_extracted": len(triples),
-            "stats": self.get_stats(),
+            "stats": stats,
         }
 
     def ingest_file(self, file_path: str, chunk_size: int = 300) -> Dict[str, Any]:
         if not os.path.exists(file_path):
             raise FileNotFoundError(f"Document not found: {file_path}")
-        self.rag_pipeline.cat_van_ban.kich_thuoc = max(50, int(chunk_size))
         path = Path(file_path)
         doc_id = path.name
 
@@ -83,7 +86,14 @@ class RagService:
 
         if not text.strip():
             raise ValueError(f"No readable text extracted from '{file_path}'.")
-        return self.ingest_text(doc_id=doc_id, text=text, metadata={"source": str(path)})
+
+        with self._ingest_lock:
+            prev_chunk_size = self.rag_pipeline.cat_van_ban.kich_thuoc
+            self.rag_pipeline.cat_van_ban.kich_thuoc = max(50, int(chunk_size))
+            try:
+                return self.ingest_text(doc_id=doc_id, text=text, metadata={"source": str(path)})
+            finally:
+                self.rag_pipeline.cat_van_ban.kich_thuoc = prev_chunk_size
 
     def build_hnsw_index(self, m: int = 12, ef_construction: int = 64, ef_search: int = 48) -> Dict[str, Any]:
         store = self.rag_pipeline.csdl_vector

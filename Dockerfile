@@ -1,4 +1,8 @@
-FROM pytorch/pytorch:2.4.1-cuda12.1-cudnn9-runtime
+# EvoNet-Studio Pro v2 (Open-Source — Lightweight CPU/Edge default, optional CUDA GPU)
+# Build CPU/Edge: docker build -t evonet-studio:latest .
+# Build CUDA GPU: docker build --build-arg BASE_IMAGE=pytorch/pytorch:2.4.1-cuda12.1-cudnn9-runtime --build-arg INSTALL_GPU=true -t evonet-studio:gpu .
+ARG BASE_IMAGE=python:3.11-slim
+FROM ${BASE_IMAGE}
 
 WORKDIR /app
 
@@ -28,5 +32,8 @@ COPY . .
 # 8000: EvoNetGateway Inference API Server
 EXPOSE 7860
 EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7860/health', timeout=4)" || exit 1
 
 CMD ["python", "app.py", "--host", "0.0.0.0", "--port", "7860"]
