@@ -11,17 +11,29 @@ import secrets
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import anyio
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from vietnamese_ai.api.fastapi_server import BoThuThapTelemetryAPI
 
 from evonet_studio.core.config import StudioConfig
+from evonet_studio.core.edition import (
+    DEFAULT_ENTERPRISE_DOCKER_IMAGE,
+    detect_enterprise_runtime,
+    find_existing_license_file,
+    get_effective_public_key_hex,
+    get_machine_mac,
+    get_platform_wheel_tags,
+    get_writable_license_path,
+    install_enterprise_wheel_from_portal,
+    resolve_studio_access_urls,
+    verify_license_envelope_oss,
+)
 from evonet_studio.engine import StudioEngine
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
@@ -259,6 +271,43 @@ class LoadChatModelReq(BaseModel):
     api_key: str = ""
     base_url: str = ""
     session_id: Optional[str] = None
+    save_config: bool = True
+    system_prompt: Optional[str] = None
+    temperature: Optional[float] = Field(default=None, ge=0.0, le=2.0)
+    max_tokens: Optional[int] = Field(default=None, ge=32, le=8192)
+
+
+class ChatConfigSaveReq(BaseModel):
+    backend: Optional[str] = None
+    model_path: Optional[str] = None
+    base_url: Optional[str] = None
+    api_key: Optional[str] = None
+    clear_api_key: bool = False
+    system_prompt: Optional[str] = None
+    temperature: Optional[float] = Field(default=None, ge=0.0, le=2.0)
+    max_tokens: Optional[int] = Field(default=None, ge=32, le=8192)
+
+
+class ChatSessionCreateReq(BaseModel):
+    title: str = "Cuộc trò chuyện mới"
+    system_prompt: str = ""
+    tenant_id: str = ""
+
+
+class PromptCreateReq(BaseModel):
+    title: str
+    department: str = "Chung"
+    tags: Any = []
+    system_prompt: str
+    starter_message: str = ""
+
+
+class PromptUpdateReq(BaseModel):
+    title: Optional[str] = None
+    department: Optional[str] = None
+    tags: Optional[Any] = None
+    system_prompt: Optional[str] = None
+    starter_message: Optional[str] = None
 
 
 class ChatStreamReq(BaseModel):
@@ -268,6 +317,11 @@ class ChatStreamReq(BaseModel):
     enable_rag: bool = False
     show_speed: bool = True
     session_id: Optional[str] = None
+    chat_id: Optional[str] = None
+    system_prompt: str = ""
+    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    max_tokens: int = Field(default=512, ge=32, le=8192)
+    tenant_id: Optional[str] = None
 
 
 class OptimizePromptReq(BaseModel):
@@ -412,6 +466,50 @@ class DeployStartReq(BaseModel):
     api_key: str = ""
 
 
+class AccountPortalLoginReq(BaseModel):
+    email: str
+    password: str
+
+
+class AccountPortalRegisterReq(BaseModel):
+    email: str
+    password: str
+    company_name: str = ""
+    order_code: Optional[str] = None
+
+
+class AccountTrialReq(BaseModel):
+    email: str = ""
+    password: str = ""
+    portal_token: str = ""
+    device_name: str = ""
+    company_name: str = ""
+    admin_password: str = ""
+
+
+class AccountActivateReq(BaseModel):
+    email: str = ""
+    password: str = ""
+    portal_token: str = ""
+    device_name: str = ""
+    license_id: Optional[str] = None
+    admin_password: str = ""
+
+
+class AccountUploadLicenseReq(BaseModel):
+    license_content: str
+    admin_email: str = ""
+    admin_password: str = ""
+
+
+class AccountInstallRuntimeReq(BaseModel):
+    email: str = ""
+    password: str = ""
+    portal_token: str = ""
+    admin_email: str = ""
+    admin_password: str = ""
+
+
 _SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _SAFE_HF_MODEL_RE = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)?$")
 _SAFE_OLLAMA_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -473,6 +571,8 @@ def add_outer_security_middlewares(app: FastAPI, cors_origins: List[str]) -> Non
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
             "img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'",
         )
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache, must-revalidate"
         return response
 
     app.add_middleware(
@@ -492,6 +592,10 @@ def create_studio_app(
     title: str = "EvoNet-Studio Pro (vietnamese-ai v31.3.0)",
     edition: str = "Open-Source",
     defer_outer_middleware: bool = False,
+    runtime_controller: Optional[Any] = None,
+    public_key_hex: Optional[str] = None,
+    portal_http_request: Optional[Callable[..., Any]] = None,
+    portal_callback_handler: Optional[Callable[[str, str], RedirectResponse]] = None,
 ) -> FastAPI:
     """Build the Pure Native FastAPI Studio application (Zero-Gradio)."""
     studio_engine = engine or StudioEngine(config=config, offline_mode=offline_mode)
@@ -647,9 +751,17 @@ def create_studio_app(
     # 1. Overview & Monitor
     # ------------------------------------------------------------------
     @app.get("/api/overview")
-    def api_overview() -> Dict[str, Any]:
+    def api_overview(request: Request) -> Dict[str, Any]:
         data = studio_engine.get_overview()
         data["edition"] = edition
+        pub_url = ""
+        ops = getattr(app.state, "ops_manager", None)
+        if ops is not None and hasattr(ops, "get_network_config"):
+            try:
+                pub_url = str(ops.get_network_config().get("public_url") or "")
+            except Exception:
+                pub_url = ""
+        data["network"] = resolve_studio_access_urls(str(request.base_url), public_url=pub_url)
         return data
 
     @app.get("/api/monitor/stats")
@@ -1044,6 +1156,24 @@ def create_studio_app(
     def api_rag_graph(limit: int = 60) -> Dict[str, Any]:
         return studio_engine.rag.get_knowledge_graph(limit=limit)
 
+    @app.get("/api/rag/documents")
+    def api_rag_list_documents() -> Dict[str, Any]:
+        return {"documents": studio_engine.rag.list_documents()}
+
+    @app.get("/api/rag/documents/{doc_id}/chunks")
+    def api_rag_doc_chunks(doc_id: str, limit: int = 50) -> Dict[str, Any]:
+        try:
+            return studio_engine.rag.get_document_chunks(doc_id, limit=limit)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.delete("/api/rag/documents/{doc_id}")
+    def api_rag_delete_document(doc_id: str) -> Dict[str, Any]:
+        try:
+            return studio_engine.rag.delete_document(doc_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
     @app.get("/api/workspaces")
     def api_list_workspaces() -> Dict[str, Any]:
         return {"workspaces": studio_engine.rag.list_workspaces()}
@@ -1087,6 +1217,12 @@ def create_studio_app(
     # ------------------------------------------------------------------
     # 5. Chat/Edge Inference, Agents, Swarm & Workflow DAG
     # ------------------------------------------------------------------
+    def _resolve_chat_owner_key(request: Request) -> str:
+        ent_user = getattr(request.state, "user", None)
+        if isinstance(ent_user, dict) and ent_user.get("username"):
+            return f"user:{ent_user['username']}"
+        return "default"
+
     def _resolve_chat_session_key(request: Request, explicit_session_id: Optional[str] = None) -> str:
         ent_user = getattr(request.state, "user", None)
         if isinstance(ent_user, dict) and ent_user.get("username"):
@@ -1097,6 +1233,56 @@ def create_studio_app(
         if explicit_session_id and explicit_session_id.strip():
             return f"sess:{explicit_session_id.strip()[:64]}"
         return "default"
+
+    @app.get("/api/chat/config")
+    def api_chat_get_config(request: Request) -> Dict[str, Any]:
+        owner_key = _resolve_chat_owner_key(request)
+        loaded = studio_engine.agents.hydrate_saved_config(owner_key)
+        return {
+            "config": studio_engine.agents.get_chat_config(owner_key, include_secret=False),
+            "loaded": loaded,
+        }
+
+    @app.post("/api/chat/config")
+    def api_chat_save_config(req: ChatConfigSaveReq, request: Request) -> Dict[str, Any]:
+        owner_key = _resolve_chat_owner_key(request)
+        updates = req.model_dump(exclude_none=True)
+        if updates.get("base_url"):
+            updates["base_url"] = _validate_external_base_url(updates["base_url"])
+        saved = studio_engine.agents.save_chat_config(owner_key, updates)
+        return {"status": "saved", "config": saved}
+
+    @app.get("/api/chat/sessions")
+    def api_chat_list_sessions(request: Request) -> Dict[str, Any]:
+        owner_key = _resolve_chat_owner_key(request)
+        return {"sessions": studio_engine.agents.list_chat_sessions(owner_key)}
+
+    @app.post("/api/chat/sessions")
+    def api_chat_create_session(req: ChatSessionCreateReq, request: Request) -> Dict[str, Any]:
+        owner_key = _resolve_chat_owner_key(request)
+        rec = studio_engine.agents.create_chat_session(
+            owner_key,
+            title=req.title,
+            system_prompt=req.system_prompt,
+            tenant_id=req.tenant_id,
+        )
+        return {"session": rec}
+
+    @app.get("/api/chat/sessions/{chat_id}")
+    def api_chat_get_session(chat_id: str, request: Request) -> Dict[str, Any]:
+        owner_key = _resolve_chat_owner_key(request)
+        rec = studio_engine.agents.get_chat_session(owner_key, chat_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Chat session not found.")
+        return {"session": rec}
+
+    @app.delete("/api/chat/sessions/{chat_id}")
+    def api_chat_delete_session(chat_id: str, request: Request) -> Dict[str, Any]:
+        owner_key = _resolve_chat_owner_key(request)
+        deleted = studio_engine.agents.delete_chat_session(owner_key, chat_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Chat session not found.")
+        return {"status": "deleted", "chat_id": chat_id}
 
     @app.post("/api/chat/load")
     def api_chat_load(req: LoadChatModelReq, request: Request) -> Dict[str, Any]:
@@ -1114,26 +1300,99 @@ def create_studio_app(
             api_key=req.api_key,
             base_url=safe_base_url,
             session_key=sess_key,
+            save_config=req.save_config and not req.session_id,
+            system_prompt=req.system_prompt,
+            temperature=req.temperature,
+            max_tokens=req.max_tokens,
         )
-        return {"status": msg, "loaded": studio_engine.agents.get_loaded_model_info(sess_key)}
+        return {
+            "status": msg,
+            "loaded": studio_engine.agents.get_loaded_model_info(sess_key),
+            "config": studio_engine.agents.get_chat_config(_resolve_chat_owner_key(request), include_secret=False),
+        }
 
     @app.post("/api/chat/stream")
     def api_chat_stream(req: ChatStreamReq, request: Request):
+        owner_key = _resolve_chat_owner_key(request)
         sess_key = _resolve_chat_session_key(request, req.session_id)
+        if not req.session_id:
+            studio_engine.agents.hydrate_saved_config(owner_key)
+
+        saved_cfg = studio_engine.agents.get_chat_config(owner_key, include_secret=False)
+        eff_system_prompt = req.system_prompt if req.system_prompt else str(saved_cfg.get("system_prompt") or "")
+        eff_temp = req.temperature
+        eff_max_tokens = req.max_tokens
+
+        user_msg = req.message
+        rag_context_override: Optional[str] = None
+        citations: List[Dict[str, Any]] = []
+        dlp_action = "allow"
+        clean_tid = (req.tenant_id or "").strip()
+
+        # Enterprise Tenant RAG + DLP hook (installed by app_enterprise.py when Enterprise mode is active)
+        ent_hook = getattr(app.state, "enterprise_chat_rag_hook", None)
+        if clean_tid and callable(ent_hook):
+            hook_res = ent_hook(request, clean_tid, user_msg)
+            user_msg = str(hook_res.get("message", user_msg))
+            rag_context_override = hook_res.get("context_prefix") or None
+            citations = list(hook_res.get("citations") or [])
+            dlp_action = str(hook_res.get("dlp_action") or "allow")
+        elif req.enable_rag:
+            try:
+                hits = studio_engine.rag.search(user_msg, top_k=3)
+                citations = studio_engine.rag.build_citations(hits)
+            except Exception:
+                citations = []
+
+        chat_id = (req.chat_id or "").strip()
+        if chat_id:
+            studio_engine.agents.append_chat_message(
+                owner_key,
+                chat_id,
+                "user",
+                req.message,
+                tenant_id=clean_tid,
+                system_prompt=eff_system_prompt,
+            )
 
         def _gen():
             last_text = ""
             for partial in studio_engine.agents.chat_inference_stream(
-                message=req.message,
+                message=user_msg,
                 history=req.history,
                 enable_memgpt=req.enable_memgpt,
-                enable_rag=req.enable_rag,
+                enable_rag=req.enable_rag and not bool(clean_tid),
                 show_speed=req.show_speed,
                 session_key=sess_key,
+                system_prompt=eff_system_prompt,
+                temperature=eff_temp,
+                max_tokens=eff_max_tokens,
+                rag_context_override=rag_context_override,
             ):
                 last_text = partial
                 yield _sse_frame("token", {"text": partial})
-            yield _sse_frame("done", {"text": last_text, "model": studio_engine.agents.get_loaded_model_info(sess_key)})
+            model_info = studio_engine.agents.get_loaded_model_info(sess_key)
+            if chat_id:
+                studio_engine.agents.append_chat_message(
+                    owner_key,
+                    chat_id,
+                    "assistant",
+                    last_text,
+                    citations=citations,
+                    model=str(model_info.get("model") or model_info.get("backend") or "edge"),
+                    tenant_id=clean_tid,
+                )
+            yield _sse_frame(
+                "done",
+                {
+                    "text": last_text,
+                    "model": model_info,
+                    "citations": citations,
+                    "chat_id": chat_id or None,
+                    "tenant_id": clean_tid or None,
+                    "dlp_action": dlp_action,
+                },
+            )
 
         return StreamingResponse(_gen(), media_type="text/event-stream")
 
@@ -1146,6 +1405,48 @@ def create_studio_app(
             model_name=req.model_name,
         )
         return {"optimized_prompt": prompt}
+
+    @app.get("/api/prompts")
+    def api_list_prompts(department: Optional[str] = None, q: Optional[str] = None) -> Dict[str, Any]:
+        prompts = studio_engine.agents.list_prompts(department=department, query=q)
+        departments = sorted({str(p.get("department") or "Chung") for p in studio_engine.agents.list_prompts()})
+        return {"prompts": prompts, "departments": departments}
+
+    @app.post("/api/prompts")
+    def api_create_prompt(req: PromptCreateReq, request: Request) -> Dict[str, Any]:
+        ent_user = getattr(request.state, "user", None)
+        owner = str(ent_user["username"]) if isinstance(ent_user, dict) and ent_user.get("username") else "local"
+        try:
+            rec = studio_engine.agents.create_prompt(req.model_dump(), owner=owner)
+            return {"status": "created", "prompt": rec}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.put("/api/prompts/{prompt_id}")
+    def api_update_prompt(prompt_id: str, req: PromptUpdateReq, request: Request) -> Dict[str, Any]:
+        ent_user = getattr(request.state, "user", None)
+        owner = str(ent_user["username"]) if isinstance(ent_user, dict) and ent_user.get("username") else "local"
+        is_admin = (not isinstance(ent_user, dict)) or ent_user.get("role") == "admin"
+        try:
+            rec = studio_engine.agents.update_prompt(prompt_id, req.model_dump(exclude_none=True), actor=owner, is_admin=is_admin)
+            return {"status": "updated", "prompt": rec}
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+    @app.delete("/api/prompts/{prompt_id}")
+    def api_delete_prompt(prompt_id: str, request: Request) -> Dict[str, Any]:
+        ent_user = getattr(request.state, "user", None)
+        owner = str(ent_user["username"]) if isinstance(ent_user, dict) and ent_user.get("username") else "local"
+        is_admin = (not isinstance(ent_user, dict)) or ent_user.get("role") == "admin"
+        try:
+            ok = studio_engine.agents.delete_prompt(prompt_id, actor=owner, is_admin=is_admin)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        if not ok:
+            raise HTTPException(status_code=404, detail="Prompt not found.")
+        return {"status": "deleted", "id": prompt_id}
 
     @app.post("/api/agents/swarm")
     def api_run_swarm(req: SwarmReq) -> Dict[str, Any]:
@@ -1436,5 +1737,357 @@ def create_studio_app(
     @app.post("/api/deploy/stop")
     def api_deploy_stop() -> Dict[str, Any]:
         return studio_engine.deploy.stop_server()
+
+    # ------------------------------------------------------------------
+    # 8. In-Studio Account, 14-Day Trial, License Activation & Cython Runtime Installer
+    # ------------------------------------------------------------------
+    def _effective_pub_key() -> str:
+        return get_effective_public_key_hex(public_key_hex)
+
+    def _portal_request(
+        method: str,
+        endpoint_path: str,
+        *,
+        json_body: Optional[Dict[str, Any]] = None,
+        bearer_token: Optional[str] = None,
+        timeout: float = 20.0,
+    ) -> Any:
+        target_url = f"{studio_engine.config.portal_url}{endpoint_path}"
+        hdrs: Dict[str, str] = {}
+        if json_body is not None:
+            hdrs["Content-Type"] = "application/json"
+        if bearer_token:
+            hdrs["Authorization"] = f"Bearer {bearer_token}"
+        if portal_http_request is not None:
+            return portal_http_request(method, target_url, json=json_body, headers=hdrs, timeout=timeout)
+        import httpx
+
+        return httpx.request(method, target_url, json=json_body, headers=hdrs, timeout=timeout)
+
+    def _save_and_maybe_upgrade(
+        license_text: str,
+        *,
+        admin_email: str = "",
+        admin_password: str = "",
+    ) -> Dict[str, Any]:
+        mac = get_machine_mac()
+        pub_key = _effective_pub_key()
+        ok, lic_info = verify_license_envelope_oss(license_text, public_key_hex=pub_key, expected_mac=mac)
+        if not ok:
+            raise HTTPException(status_code=400, detail=f"Từ chối chứng thư bản quyền: {lic_info}")
+
+        target_path = get_writable_license_path(studio_engine.config.base_dir, studio_engine.config.data_dir)
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = target_path.with_suffix(".key.tmp")
+        tmp_path.write_text(license_text.strip(), encoding="utf-8")
+        tmp_path.replace(target_path)
+
+        rt = detect_enterprise_runtime()
+        if rt["installed"] and runtime_controller is not None:
+            upgrade_res = runtime_controller.activate_enterprise(
+                license_file=str(target_path),
+                public_key_hex=pub_key,
+                admin_email=admin_email.strip().lower() or None,
+                admin_password=admin_password or None,
+            )
+            return {
+                "status": "upgraded",
+                "edition": "Enterprise",
+                "license_file": str(target_path),
+                "license": lic_info,
+                "runtime": rt,
+                "sso": upgrade_res.get("sso"),
+            }
+
+        return {
+            "status": "license_saved_runtime_required" if not rt["installed"] else "license_saved",
+            "edition": edition,
+            "license_file": str(target_path),
+            "license": lic_info,
+            "runtime": rt,
+            "docker_image": DEFAULT_ENTERPRISE_DOCKER_IMAGE,
+            "platform": get_platform_wheel_tags(),
+        }
+
+    @app.get("/api/account/status")
+    def api_account_status() -> Dict[str, Any]:
+        mac = get_machine_mac()
+        pub_key = _effective_pub_key()
+        rt = detect_enterprise_runtime()
+        lic_path = find_existing_license_file(studio_engine.config.base_dir, studio_engine.config.data_dir)
+        lic_ok = False
+        lic_info: Any = None
+        if lic_path is not None:
+            try:
+                lic_ok, lic_info = verify_license_envelope_oss(
+                    lic_path.read_text(encoding="utf-8"),
+                    public_key_hex=pub_key,
+                    expected_mac=mac,
+                )
+            except Exception as exc:
+                lic_ok, lic_info = False, str(exc)
+        return {
+            "edition": edition,
+            "machine_mac": mac,
+            "portal_url": studio_engine.config.portal_url,
+            "account_url": f"{studio_engine.config.portal_url}/account?mac={mac}",
+            "upgrade_url": f"{studio_engine.config.portal_url}/?mac={mac}#checkout",
+            "docker_image": DEFAULT_ENTERPRISE_DOCKER_IMAGE,
+            "platform": get_platform_wheel_tags(),
+            "runtime": rt,
+            "license_file": str(lic_path) if lic_path else None,
+            "license_valid": bool(lic_ok),
+            "license": lic_info if lic_ok else None,
+            "license_error": None if lic_ok else (str(lic_info) if lic_info else None),
+            "can_hot_upgrade": bool(runtime_controller is not None),
+        }
+
+    @app.post("/api/account/portal-login")
+    def api_account_portal_login(req: AccountPortalLoginReq) -> Dict[str, Any]:
+        try:
+            resp = _portal_request(
+                "POST",
+                "/api/customer/login",
+                json_body={"email": req.email.strip().lower(), "password": req.password},
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Không thể kết nối EvoNet Portal: {exc}")
+        data = resp.json() if hasattr(resp, "json") else {}
+        if getattr(resp, "status_code", 500) != 200:
+            raise HTTPException(
+                status_code=getattr(resp, "status_code", 401),
+                detail=data.get("error") or "Đăng nhập tài khoản Portal thất bại.",
+            )
+        token = str(data.get("token") or "")
+        mac = get_machine_mac()
+        try:
+            me_resp = _portal_request("GET", f"/api/customer/me?mac={mac}", bearer_token=token)
+            me_data = me_resp.json() if getattr(me_resp, "status_code", 500) == 200 else {}
+        except Exception:
+            me_data = {}
+        return {
+            "token": token,
+            "customer": me_data.get("customer") or data.get("customer"),
+            "active_tier": me_data.get("active_tier", "Free (Open-Source)"),
+            "has_active_license": bool(me_data.get("has_active_license")),
+            "trial_eligibility": me_data.get("trial_eligibility"),
+            "licenses": me_data.get("licenses", []),
+            "orders": me_data.get("orders", []),
+            "docker_image": me_data.get("docker_image", DEFAULT_ENTERPRISE_DOCKER_IMAGE),
+        }
+
+    @app.post("/api/account/portal-register")
+    def api_account_portal_register(req: AccountPortalRegisterReq) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "email": req.email.strip().lower(),
+            "password": req.password,
+            "company_name": req.company_name.strip() or req.email.strip().split("@")[0],
+        }
+        if req.order_code and req.order_code.strip():
+            payload["order_code"] = req.order_code.strip().upper()
+        try:
+            resp = _portal_request("POST", "/api/customer/register", json_body=payload)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Không thể kết nối EvoNet Portal: {exc}")
+        data = resp.json() if hasattr(resp, "json") else {}
+        if getattr(resp, "status_code", 500) not in (200, 201):
+            raise HTTPException(
+                status_code=getattr(resp, "status_code", 400),
+                detail=data.get("error") or "Đăng ký tài khoản Portal thất bại.",
+            )
+        token = str(data.get("token") or "")
+        mac = get_machine_mac()
+        try:
+            me_resp = _portal_request("GET", f"/api/customer/me?mac={mac}", bearer_token=token)
+            me_data = me_resp.json() if getattr(me_resp, "status_code", 500) == 200 else {}
+        except Exception:
+            me_data = {}
+        return {
+            "token": token,
+            "customer": me_data.get("customer") or data.get("customer"),
+            "active_tier": me_data.get("active_tier", "Free (Open-Source)"),
+            "has_active_license": bool(me_data.get("has_active_license")),
+            "trial_eligibility": me_data.get("trial_eligibility"),
+            "licenses": me_data.get("licenses", []),
+            "orders": me_data.get("orders", []),
+            "docker_image": me_data.get("docker_image", DEFAULT_ENTERPRISE_DOCKER_IMAGE),
+        }
+
+    @app.post("/api/account/trial")
+    def api_account_claim_trial(req: AccountTrialReq) -> Dict[str, Any]:
+        import socket
+
+        mac = get_machine_mac()
+        body: Dict[str, Any] = {
+            "mac_address": mac,
+            "device_name": (req.device_name or "").strip() or socket.gethostname(),
+            "company_name": (req.company_name or "").strip(),
+        }
+        if not req.portal_token:
+            body["email"] = req.email.strip().lower()
+            body["password"] = req.password
+        try:
+            resp = _portal_request(
+                "POST",
+                "/api/customer/trial",
+                json_body=body,
+                bearer_token=req.portal_token.strip() or None,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Không thể kết nối EvoNet Portal: {exc}")
+        data = resp.json() if hasattr(resp, "json") else {}
+        if getattr(resp, "status_code", 500) not in (200, 201):
+            raise HTTPException(
+                status_code=getattr(resp, "status_code", 400),
+                detail=data.get("error") or "Portal từ chối cấp gói Dùng thử 14 ngày.",
+            )
+        lic_json = str(data.get("license_json") or "")
+        admin_email = req.email.strip().lower()
+        admin_pwd = (req.admin_password or req.password or "").strip()
+        result = _save_and_maybe_upgrade(lic_json, admin_email=admin_email, admin_password=admin_pwd)
+        result["trial"] = {
+            "claim_id": data.get("claim_id"),
+            "license_id": data.get("license_id"),
+            "expires_at": data.get("expires_at"),
+            "days_valid": data.get("days_valid", 14),
+            "download_url": data.get("download_url"),
+        }
+        return result
+
+    @app.post("/api/account/activate")
+    def api_account_activate(req: AccountActivateReq) -> Dict[str, Any]:
+        import socket
+
+        mac = get_machine_mac()
+        body: Dict[str, Any] = {
+            "mac_address": mac,
+            "device_name": (req.device_name or "").strip() or socket.gethostname(),
+            "license_id": req.license_id or None,
+        }
+        if not req.portal_token:
+            body["email"] = req.email.strip().lower()
+            body["password"] = req.password
+        try:
+            resp = _portal_request(
+                "POST",
+                "/api/customer/activate",
+                json_body=body,
+                bearer_token=req.portal_token.strip() or None,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Không thể kết nối EvoNet Portal: {exc}")
+        data = resp.json() if hasattr(resp, "json") else {}
+        if getattr(resp, "status_code", 500) != 200:
+            raise HTTPException(
+                status_code=getattr(resp, "status_code", 400),
+                detail=data.get("error") or "Portal từ chối kích hoạt thiết bị.",
+            )
+        lic_json = str(data.get("license_json") or "")
+        admin_email = req.email.strip().lower()
+        admin_pwd = (req.admin_password or req.password or "").strip()
+        result = _save_and_maybe_upgrade(lic_json, admin_email=admin_email, admin_password=admin_pwd)
+        result["device"] = {
+            "device_id": data.get("device_id"),
+            "device_license_id": data.get("device_license_id"),
+            "active_devices": data.get("active_devices"),
+            "max_devices": data.get("max_devices"),
+        }
+        return result
+
+    @app.post("/api/account/upload-license")
+    def api_account_upload_license(req: AccountUploadLicenseReq) -> Dict[str, Any]:
+        return _save_and_maybe_upgrade(
+            req.license_content,
+            admin_email=req.admin_email,
+            admin_password=req.admin_password,
+        )
+
+    @app.post("/api/account/portal-callback", include_in_schema=False)
+    def api_account_portal_callback(
+        license_json: str = Form(...),
+        customer_email: str = Form(""),
+    ):
+        if portal_callback_handler is not None:
+            return portal_callback_handler(license_json, customer_email)
+        try:
+            res = _save_and_maybe_upgrade(license_json, admin_email=customer_email)
+            if res.get("status") == "upgraded":
+                sso = res.get("sso")
+                if isinstance(sso, dict) and sso.get("access_token") and runtime_controller is not None and hasattr(runtime_controller, "create_handoff_code"):
+                    code = runtime_controller.create_handoff_code(sso)
+                    return RedirectResponse(url=f"/?activated=enterprise&handoff={code}", status_code=303)
+                email_q = f"&email={quote(customer_email.strip().lower(), safe='')}" if customer_email.strip() else ""
+                return RedirectResponse(url=f"/?activated=enterprise{email_q}", status_code=303)
+            return RedirectResponse(url="/?activated=license_saved", status_code=303)
+        except HTTPException:
+            return RedirectResponse(url="/?activate_error=invalid_license", status_code=303)
+
+    @app.post("/api/account/install-runtime")
+    def api_account_install_runtime(req: AccountInstallRuntimeReq) -> Dict[str, Any]:
+        """Download, SHA-256 verify, and install the Cython Enterprise Runtime wheel (.whl) from Portal."""
+        mac = get_machine_mac()
+        pub_key = _effective_pub_key()
+        lic_path = find_existing_license_file(studio_engine.config.base_dir, studio_engine.config.data_dir)
+        lic_text = ""
+        if lic_path is not None:
+            lic_text = lic_path.read_text(encoding="utf-8")
+            ok, err = verify_license_envelope_oss(lic_text, public_key_hex=pub_key, expected_mac=mac)
+            if not ok:
+                lic_text = ""
+
+        auth_payload: Dict[str, Any] = {}
+        bearer = req.portal_token.strip() or None
+        if lic_text:
+            auth_payload["license_json"] = lic_text
+        if not bearer and req.email.strip() and req.password:
+            auth_payload["email"] = req.email.strip().lower()
+            auth_payload["password"] = req.password
+
+        if not lic_text and not bearer and not auth_payload.get("email"):
+            raise HTTPException(
+                status_code=400,
+                detail="Vui lòng kích hoạt Dùng thử 14 ngày, đăng nhập Portal, hoặc nạp license.key hợp lệ trước khi cài Enterprise Runtime.",
+            )
+
+        def _http_post_adapter(url: str, json: Dict[str, Any], headers: Dict[str, str], timeout: float = 60.0):
+            if portal_http_request is not None:
+                return portal_http_request("POST", url, json=json, headers=headers, timeout=timeout)
+            import httpx
+
+            return httpx.post(url, json=json, headers=headers, timeout=timeout, follow_redirects=True)
+
+        def _install_job(ctx):
+            ctx.update(progress=10)
+            res = install_enterprise_wheel_from_portal(
+                portal_url=studio_engine.config.portal_url,
+                auth_payload=auth_payload,
+                portal_bearer_token=bearer,
+                http_post=_http_post_adapter,
+                log_cb=ctx.log,
+            )
+            ctx.update(progress=85)
+            upgraded = False
+            sso_info = None
+            if res.get("runtime", {}).get("installed") and lic_path is not None and lic_text and runtime_controller is not None:
+                ctx.log("Đang chuyển nóng Studio sang chế độ Enterprise (không cần restart)...")
+                up = runtime_controller.activate_enterprise(
+                    license_file=str(lic_path),
+                    public_key_hex=pub_key,
+                    admin_email=(req.admin_email or req.email).strip().lower() or None,
+                    admin_password=(req.admin_password or req.password or "").strip() or None,
+                )
+                upgraded = True
+                sso_info = up.get("sso")
+                ctx.log("Chuyển đổi sang EvoNet-Studio Enterprise thành công!")
+            ctx.update(progress=100)
+            return {**res, "upgraded": upgraded, "sso": sso_info}
+
+        job = studio_engine.jobs.submit(
+            "install_runtime",
+            "Cài đặt Enterprise Runtime (Cython .whl)",
+            _install_job,
+            params={"platform": get_platform_wheel_tags()},
+        )
+        return job.to_dict(include_logs=True)
 
     return app

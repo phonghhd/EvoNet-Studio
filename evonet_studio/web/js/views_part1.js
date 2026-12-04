@@ -9,13 +9,46 @@ import {
   streamJobSSE,
   toast,
   withToastError,
-} from "./api.js";
+} from "./api.js?v=2.7";
 
 // =========================================================================
-// VIEW 1: OVERVIEW & SYSTEM MONITOR
+// VIEW 1: OVERVIEW & SYSTEM MONITOR (+ Quick-Start 3-Step Onboarding Wizard)
 // =========================================================================
 export async function renderOverview(root) {
+  const hideOnboarding = localStorage.getItem("evonet_hide_onboarding") === "1";
   root.innerHTML = `
+    <div id="ov-onboard-wrap" style="margin-bottom:1rem;${hideOnboarding ? "display:none;" : ""}">
+      <div class="card ent-hero" style="margin-bottom:0;padding:1rem 1.2rem;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;margin-bottom:0.75rem;">
+          <div>
+            <h3 style="margin:0;font-size:1rem;color:#fff;">🚀 Trợ lý Khởi đầu Nhanh (3 Bước làm chủ EvoNet-Studio)</h3>
+            <p class="subtitle" style="margin:0.15rem 0 0;">Thiết lập nhanh mô hình AI, kho tài liệu nội bộ &amp; trải nghiệm Chat/Gateway ngay trong vài phút.</p>
+          </div>
+          <button type="button" class="btn btn-sm btn-outline" id="btn-onb-hide">✕ Ẩn hướng dẫn</button>
+        </div>
+        <div class="grid-3" id="ov-onb-steps">
+          <div class="onb-step-card">
+            <div class="onb-step-head"><span class="chip chip-info" id="onb-s1-badge">Bước 1</span><strong>Kết nối Nguồn LLM</strong></div>
+            <p class="subtitle">Chạy 100% nội bộ với <strong>Edge Zero-GPU / Ollama / vLLM</strong> hoặc kết nối Gemini / OpenAI.</p>
+            <button type="button" class="btn btn-sm btn-outline" id="btn-onb-go-llm">🔌 Mở Chat &amp; Cấu hình LLM</button>
+          </div>
+          <div class="onb-step-card">
+            <div class="onb-step-head"><span class="chip chip-info" id="onb-s2-badge">Bước 2</span><strong>Nạp Tài liệu Đầu tiên</strong></div>
+            <p class="subtitle">Tải lên <code>.pdf</code>, <code>.docx</code>, <code>.xlsx</code>, <code>.pptx</code> hoặc ảnh scan OCR vào kho <code>.vaidb</code>.</p>
+            <button type="button" class="btn btn-sm btn-outline" id="btn-onb-go-rag">📚 Mở RAG Studio</button>
+          </div>
+          <div class="onb-step-card">
+            <div class="onb-step-head"><span class="chip chip-info" id="onb-s3-badge">Bước 3</span><strong>Chat AI &amp; Mở Gateway / Bots</strong></div>
+            <p class="subtitle">Trò chuyện có trích dẫn nguồn, dùng Thư viện Prompt Phòng ban hoặc nhúng Chatbot Web/Zalo.</p>
+            <button type="button" class="btn btn-sm btn-ok" id="btn-onb-go-launch">✨ Bắt đầu ngay</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="ov-onboard-restore" style="margin-bottom:0.7rem;${hideOnboarding ? "" : "display:none;"}">
+      <button type="button" class="btn btn-sm btn-outline" id="btn-onb-show">✨ Hiện lại Hướng dẫn Khởi đầu 3 bước</button>
+    </div>
+
     <div class="grid-4" id="ov-kpis">
       <div class="card"><h3>⚡ CPU Usage</h3><div class="kpi-val" id="kpi-cpu">--%</div><div class="bar-track"><div class="bar-fill" id="bar-cpu" style="width:0%"></div></div><div class="kpi-sub">TheoDoiHeThong (/proc)</div></div>
       <div class="card"><h3>🧠 RAM Usage</h3><div class="kpi-val" id="kpi-ram">-- GB</div><div class="bar-track"><div class="bar-fill" id="bar-ram" style="width:0%"></div></div><div class="kpi-sub" id="kpi-ram-sub">--%</div></div>
@@ -151,6 +184,44 @@ export async function renderOverview(root) {
     const txt = await apiGet("/api/metrics");
     root.querySelector("#ov-diag-box").textContent = txt;
   });
+
+  root.querySelector("#btn-onb-hide").onclick = () => {
+    localStorage.setItem("evonet_hide_onboarding", "1");
+    root.querySelector("#ov-onboard-wrap").style.display = "none";
+    root.querySelector("#ov-onboard-restore").style.display = "block";
+  };
+  root.querySelector("#btn-onb-show").onclick = () => {
+    localStorage.removeItem("evonet_hide_onboarding");
+    root.querySelector("#ov-onboard-wrap").style.display = "block";
+    root.querySelector("#ov-onboard-restore").style.display = "none";
+  };
+  root.querySelector("#btn-onb-go-llm").onclick = () => window.evoApp && window.evoApp.navigate && window.evoApp.navigate("agents");
+  root.querySelector("#btn-onb-go-rag").onclick = () => window.evoApp && window.evoApp.navigate && window.evoApp.navigate("rag");
+  root.querySelector("#btn-onb-go-launch").onclick = () => {
+    if (window.evoApp && window.evoApp.navigate) {
+      window.evoApp.navigate(window.evoEdition === "Enterprise" ? "enterprise" : "agents");
+    }
+  };
+
+  Promise.allSettled([apiGet("/api/chat/config"), apiGet("/api/rag/documents"), apiGet("/api/chat/sessions")]).then(
+    ([cfgR, docsR, sessR]) => {
+      const s1 = root.querySelector("#onb-s1-badge");
+      const s2 = root.querySelector("#onb-s2-badge");
+      const s3 = root.querySelector("#onb-s3-badge");
+      if (s1 && cfgR.status === "fulfilled" && cfgR.value && cfgR.value.loaded && cfgR.value.loaded.backend && cfgR.value.loaded.backend !== "none") {
+        s1.className = "chip chip-ok";
+        s1.textContent = "✅ Bước 1";
+      }
+      if (s2 && docsR.status === "fulfilled" && docsR.value && (docsR.value.documents || []).length > 0) {
+        s2.className = "chip chip-ok";
+        s2.textContent = `✅ Bước 2 (${docsR.value.documents.length} tệp)`;
+      }
+      if (s3 && sessR.status === "fulfilled" && sessR.value && (sessR.value.sessions || []).length > 0) {
+        s3.className = "chip chip-ok";
+        s3.textContent = "✅ Bước 3";
+      }
+    }
+  );
 
   await loadStats();
 }

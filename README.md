@@ -77,9 +77,9 @@
 | Multi-Tenant Cô lập kho `.vaidb` & GraphRAG riêng theo phòng ban + Audit Logs | ❌ | ✅ Cô lập tuyệt đối |
 | Đóng gói nhị phân Cython & Hỗ trợ triển khai Air-Gapped / SLA Doanh nghiệp | ❌ | ✅ Có sẵn |
 
-> 🌐 **Cổng Đăng Ký & Cấp Chứng Thư Enterprise Tự Động 24/7 (VietQR / SePay):**
+> 🌐 **Cổng Dùng Thử 14 Ngày & Cấp Chứng Thư Pro / Enterprise Tự Động 24/7 (VietQR / SePay):**
 > [**https://evonet-studio-portal.founder-27e.workers.dev**](https://evonet-studio-portal.founder-27e.workers.dev)
-> *(Bấm nút **🏢 Nâng cấp Enterprise** ngay ở góc dưới Sidebar trong Studio để tự động điền địa chỉ MAC máy chủ.)*
+> *(Bấm **🏢 Nâng cấp Pro / Enterprise** hoặc **👤 Tài khoản & Quản lý máy** ở góc dưới Sidebar để sang thẳng Portal D1 tự điền sẵn MAC — đăng nhập / nhận Dùng thử 14 ngày rồi bấm **⚡ Kích hoạt Studio** là tự chuyển nóng sang Enterprise.)*
 
 ---
 

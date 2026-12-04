@@ -3,17 +3,20 @@ import {
   apiGet,
   apiPost,
   apiUpload,
+  bindMarkdownCopyButtons,
   bindSubtabs,
   copyText,
   downloadFile,
   drawKnowledgeGraph,
   esc,
+  renderCitationsHtml,
+  renderMarkdown,
   renderMetricCard,
   streamJobSSE,
   streamPostSSE,
   toast,
   withToastError,
-} from "./api.js";
+} from "./api.js?v=2.7";
 
 // =========================================================================
 // VIEW 4: RAG STUDIO (.vaidb HNSW + GRAPHRAG + RAGAS + WORKSPACES)
@@ -38,8 +41,8 @@ export async function renderRag(root) {
             <textarea id="rag-text" rows="3">EvoNet-Studio là nền tảng LLMOps được phát triển trên framework vietnamese-ai v31.3.0. Hệ thống sử dụng KhoTriThucVAIDB hỗ trợ tìm kiếm lai HNSW và đánh giá RAGAS.</textarea>
           </div>
           <div class="field">
-            <label>Hoặc Upload file (.pdf / .txt / .md)</label>
-            <input type="file" id="rag-file" accept=".pdf,.txt,.md,.json,.jsonl" />
+            <label>Hoặc Upload tài liệu văn phòng &amp; Ảnh OCR (<code>.pdf</code>, <code>.docx</code>, <code>.xlsx</code>, <code>.pptx</code>, <code>.csv</code>, <code>.txt</code>, <code>.md</code>, <code>.png/.jpg</code>)</label>
+            <input type="file" id="rag-file" accept=".pdf,.docx,.xlsx,.pptx,.csv,.tsv,.txt,.md,.json,.jsonl,.png,.jpg,.jpeg,.webp" />
           </div>
           <div class="btn-row">
             <button class="btn btn-ok" id="btn-rag-ingest">➕ Nạp vào .vaidb</button>
@@ -59,7 +62,27 @@ export async function renderRag(root) {
       </div>
 
       <div class="card">
-        <h3>💬 Truy vấn RAG &amp; Chấm điểm RAGAS (DanhGiaRAG)</h3>
+        <h3>
+          <span>📂 Quản lý Tài liệu đã nạp trong Kho .vaidb</span>
+          <button type="button" class="btn btn-sm btn-outline" id="btn-rag-docs-refresh">🔄 Tải danh sách</button>
+        </h3>
+        <div class="table-wrap" style="max-height:240px;overflow:auto;">
+          <table>
+            <thead><tr><th>Mã tài liệu / Tệp</th><th>Định dạng</th><th>Chunks</th><th>Kích thước</th><th style="text-align:right;">Thao tác</th></tr></thead>
+            <tbody id="rag-docs-tbody"><tr><td colspan="5">Đang tải danh sách tài liệu...</td></tr></tbody>
+          </table>
+        </div>
+        <div id="rag-chunks-viewer" style="display:none;margin-top:0.75rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.4rem;">
+            <strong id="rag-chunks-title" style="font-size:0.84rem;color:#c4b5fd;">Xem trước Chunks</strong>
+            <button type="button" class="btn btn-sm btn-outline" id="btn-rag-chunks-close">✕ Đóng</button>
+          </div>
+          <div class="console" id="rag-chunks-body" style="max-height:230px;"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>💬 Truy vấn RAG, Trích dẫn Nguồn &amp; Chấm điểm RAGAS (DanhGiaRAG)</h3>
         <div class="form-row">
           <div style="grid-column: span 3;">
             <label>Câu hỏi về kho tài liệu</label>
@@ -131,11 +154,72 @@ export async function renderRag(root) {
   bindSubtabs(root);
   const graphCanvas = root.querySelector("#rag-graph-canvas");
 
+  const loadRagDocuments = async () => {
+    const tbody = root.querySelector("#rag-docs-tbody");
+    if (!tbody) return;
+    try {
+      const r = await apiGet("/api/rag/documents");
+      const docs = r.documents || [];
+      if (!docs.length) {
+        tbody.innerHTML = `<tr><td colspan="5" style="color:var(--text-muted);text-align:center;padding:1rem;">Chưa có tài liệu nào trong kho .vaidb. Hãy nạp văn bản hoặc tải lên tệp PDF/Word/Excel/Ảnh ở trên.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = docs
+        .map((d) => {
+          const kb = d.size_bytes ? `${Math.max(1, Math.round(d.size_bytes / 1024))} KB` : "-";
+          const ocrChip = d.ocr_used ? ` <span class="chip chip-warn">OCR</span>` : "";
+          return `<tr>
+            <td><code>${esc(d.doc_id)}</code></td>
+            <td><span class="chip chip-info">${esc(String(d.format || "text").toUpperCase())}</span>${ocrChip}</td>
+            <td><strong>${esc(d.chunks)}</strong></td>
+            <td><small style="color:var(--text-muted);">${esc(kb)}</small></td>
+            <td style="text-align:right;white-space:nowrap;">
+              <button type="button" class="btn btn-sm btn-outline btn-rag-view-chunks" data-doc="${esc(d.doc_id)}">👁️ Chunks</button>
+              <button type="button" class="btn btn-sm btn-danger btn-rag-del-doc" data-doc="${esc(d.doc_id)}">🗑️</button>
+            </td>
+          </tr>`;
+        })
+        .join("");
+
+      tbody.querySelectorAll(".btn-rag-view-chunks").forEach((btn) => {
+        btn.onclick = withToastError(async () => {
+          const docId = btn.dataset.doc;
+          const cr = await apiGet(`/api/rag/documents/${encodeURIComponent(docId)}/chunks?limit=40`);
+          const viewer = root.querySelector("#rag-chunks-viewer");
+          root.querySelector("#rag-chunks-title").textContent = `👁️ Các đoạn Chunk của '${docId}' (${cr.count || 0} đoạn)`;
+          root.querySelector("#rag-chunks-body").textContent = (cr.chunks || [])
+            .map((c) => `--- [Chunk #${c.index}${c.page ? ` • Trang ${c.page}` : ""} • ${c.char_count} ký tự] ---\n${c.text}`)
+            .join("\n\n") || "(Không có chunk)";
+          viewer.style.display = "block";
+        });
+      });
+
+      tbody.querySelectorAll(".btn-rag-del-doc").forEach((btn) => {
+        btn.onclick = withToastError(async () => {
+          const docId = btn.dataset.doc;
+          if (!confirm(`Xác nhận xóa tài liệu '${docId}' cùng toàn bộ vector chunks khỏi .vaidb?`)) return;
+          const dr = await apiDelete(`/api/rag/documents/${encodeURIComponent(docId)}`);
+          toast(`Đã xóa '${docId}' (${dr.deleted_chunks || 0} chunks)!`, "ok");
+          const viewer = root.querySelector("#rag-chunks-viewer");
+          if (viewer) viewer.style.display = "none";
+          await refreshGraphAndStats();
+        });
+      });
+    } catch (e) {
+      tbody.innerHTML = `<tr><td colspan="5">${esc(e.message)}</td></tr>`;
+    }
+  };
+
   const refreshGraphAndStats = async () => {
-    const [stats, graph] = await Promise.all([apiGet("/api/rag/stats"), apiGet("/api/rag/graph")]);
+    const [stats, graph] = await Promise.all([apiGet("/api/rag/stats"), apiGet("/api/rag/graph"), loadRagDocuments()]);
     root.querySelector("#rag-status").textContent = JSON.stringify(stats, null, 2);
     drawKnowledgeGraph(graphCanvas, graph);
   };
+
+  const btnCloseChunks = root.querySelector("#btn-rag-chunks-close");
+  if (btnCloseChunks) btnCloseChunks.onclick = () => { root.querySelector("#rag-chunks-viewer").style.display = "none"; };
+  const btnDocsRef = root.querySelector("#btn-rag-docs-refresh");
+  if (btnDocsRef) btnDocsRef.onclick = loadRagDocuments;
 
   root.querySelector("#btn-rag-ingest").onclick = async () => {
     try {
@@ -160,7 +244,8 @@ export async function renderRag(root) {
     try {
       const res = await apiUpload("/api/rag/upload", fd);
       root.querySelector("#rag-status").textContent = JSON.stringify(res, null, 2);
-      toast(`Đã nạp tệp ${file.name} vào .vaidb!`, "ok");
+      toast(`Đã nạp tệp ${file.name} (${res.format || "file"}${res.ocr_used ? " • OCR" : ""}, ${res.chunks} chunks)!`, "ok");
+      ev.target.value = "";
       await refreshGraphAndStats();
     } catch (e) {
       toast(e.message, "error");
@@ -186,10 +271,19 @@ export async function renderRag(root) {
       root.querySelector("#rag-answer").textContent = JSON.stringify(res, null, 2);
 
       const ragas = res.ragas || {};
-      const sources = res.sources || [];
+      const citations = Array.isArray(res.citations) && res.citations.length
+        ? res.citations
+        : (res.sources || []).map((s, idx) => ({
+            index: idx + 1,
+            doc_id: (s.metadata && (s.metadata.ma_tai_lieu || s.metadata.filename)) || s.ma || `chunk_${idx + 1}`,
+            score: s.diem,
+            text: (s.metadata && s.metadata.noi_dung) || s.noi_dung || s.text || JSON.stringify(s),
+          }));
       const vis = root.querySelector("#rag-visual");
       vis.innerHTML = `
-        <div class="console" style="color:#f1f5f9;margin-bottom:0.7rem;">${esc(res.answer || "Không có phản hồi.")}</div>
+        <div class="card" style="background:rgba(15,23,42,.65);margin-bottom:0.75rem;padding:0.9rem;">
+          ${renderMarkdown(res.answer || "Không có phản hồi.")}
+        </div>
         <div class="metric-grid">
           ${renderMetricCard("Tổng điểm RAGAS", ragas.diem_ragas ?? ragas.ragas_score)}
           ${renderMetricCard("Faithfulness (Trung thực)", ragas.do_trung_thuc ?? ragas.faithfulness)}
@@ -197,22 +291,9 @@ export async function renderRag(root) {
           ${renderMetricCard("Context Precision", ragas.do_chinh_xac_ngu_canh ?? ragas.context_precision)}
           ${renderMetricCard("Context Recall", ragas.do_phu_ngu_canh ?? ragas.context_recall)}
         </div>
-        ${
-          sources.length
-            ? `<div class="source-list">${sources
-                .map((s, idx) => {
-                  const txt = (s.metadata && s.metadata.noi_dung) || s.noi_dung || s.text || JSON.stringify(s);
-                  const sc = s.diem != null ? Number(s.diem).toFixed(3) : "-";
-                  return `<div class="source-item">
-                    <strong>[${idx + 1}] ${esc(s.ma || "chunk")}</strong>
-                    <span class="chip chip-info" style="margin-left:0.4rem;">score: ${esc(sc)} • ${esc(s.loai || "hybrid")}</span>
-                    <div style="margin-top:0.25rem;color:#cbd5e1;">${esc(String(txt).slice(0, 260))}</div>
-                  </div>`;
-                })
-                .join("")}</div>`
-            : ""
-        }
+        ${renderCitationsHtml(citations)}
       `;
+      bindMarkdownCopyButtons(vis);
     } catch (e) {
       toast(e.message, "error");
     }
@@ -389,41 +470,82 @@ export async function renderAgents(root) {
   root.innerHTML = `
     <div class="subtabs">
       <button class="subtab-btn active" data-sub="chat">💬 Chat &amp; Edge Inference</button>
+      <button class="subtab-btn" data-sub="prompts">📚 Thư viện Prompt</button>
       <button class="subtab-btn" data-sub="swarm">🐝 Auto-Prompt &amp; Swarm</button>
       <button class="subtab-btn" data-sub="dag">🏗️ Workflow DAG Builder</button>
       <button class="subtab-btn" data-sub="arena">⚔️ LLM Arena &amp; Data Flywheel</button>
     </div>
 
     <div class="subpanel active" id="sub-chat">
-      <div class="card">
-        <h3>🔌 Nạp Mô hình Chat (Edge Zero-GPU / Ollama / API / Transformers)</h3>
-        <div class="form-row">
-          <div>
-            <label>Backend</label>
-            <select id="ch-backend">
-              <option value="edge">vietnamese-ai Edge Zero-GPU (DongCoSuyLuanEdge)</option>
-              <option value="ollama">Local Ollama</option>
-              <option value="gemini">Google Gemini</option>
-              <option value="openai">OpenAI</option>
-              <option value="transformers">HuggingFace Transformers</option>
-            </select>
+      <div class="chat-layout">
+        <aside class="card chat-sidebar">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;margin-bottom:0.65rem;">
+            <strong style="font-size:0.86rem;">💬 Lịch sử Chat</strong>
+            <button type="button" class="btn btn-sm btn-ok" id="btn-ch-new-sess">➕ Mới</button>
           </div>
-          <div><label>Model Path / ID</label><input type="text" id="ch-model" value="micro-core-edge" /></div>
-          <div><label>API Key (tùy chọn)</label><input type="password" id="ch-key" /></div>
-          <div style="display:flex;align-items:flex-end;"><button class="btn" id="btn-ch-load">🔌 Kết nối / Nạp</button></div>
-        </div>
-        <div class="check-row">
-          <label class="check-label"><input type="checkbox" id="ch-memgpt" /> 🧠 Bật MemGPT (HethongNhoMemGPT + .vaidb)</label>
-          <label class="check-label"><input type="checkbox" id="ch-rag" /> 📚 Bật RAG Grounding</label>
-          <label class="check-label"><input type="checkbox" id="ch-speed" checked /> ⚡ Hiển thị Tokens/sec</label>
-          <span class="chip chip-info" id="ch-loaded-badge">Đang dùng: Edge Default</span>
-        </div>
-        <div class="chat-box" id="ch-box">
-          <div class="msg msg-bot">Xin chào! Hãy nhập câu hỏi để trò chuyện trực tiếp với SSE Streaming.</div>
-        </div>
-        <div class="form-row" style="grid-template-columns: 5fr 1fr;">
-          <input type="text" id="ch-input" placeholder="Nhập tin nhắn và nhấn Gửi..." />
-          <button class="btn btn-ok" id="btn-ch-send">Gửi</button>
+          <div id="ch-sessions-list" class="chat-sess-list">
+            <div class="subtitle" style="font-size:0.78rem;">Đang tải lịch sử...</div>
+          </div>
+        </aside>
+
+        <div class="card chat-main" style="margin-bottom:0;">
+          <h3 style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+            <span>🔌 Trò chuyện AI &amp; Suy luận (Streaming • Markdown • RAG)</span>
+            <span class="chip chip-info" id="ch-loaded-badge">Đang dùng: Edge Default</span>
+          </h3>
+          <div class="form-row" style="grid-template-columns: 1.2fr 1.2fr 1.1fr 1fr auto;">
+            <div>
+              <label>Backend</label>
+              <select id="ch-backend">
+                <option value="edge">vietnamese-ai Edge Zero-GPU</option>
+                <option value="ollama">Local Ollama (Stream)</option>
+                <option value="vllm">Local vLLM (OpenAI Stream)</option>
+                <option value="gemini">Google Gemini (Stream)</option>
+                <option value="openai">OpenAI (Stream)</option>
+                <option value="transformers">HuggingFace Transformers</option>
+              </select>
+            </div>
+            <div><label>Model Path / ID</label><input type="text" id="ch-model" value="micro-core-edge" /></div>
+            <div><label>Base URL (tùy chọn)</label><input type="text" id="ch-baseurl" placeholder="VD: http://localhost:11434" /></div>
+            <div><label>API Key (lưu an toàn)</label><input type="password" id="ch-key" placeholder="Để trống nếu đã lưu..." /></div>
+            <div style="display:flex;align-items:flex-end;"><button type="button" class="btn" id="btn-ch-load">🔌 Lưu &amp; Kết nối</button></div>
+          </div>
+
+          <div class="check-row" style="margin-top:0.2rem;margin-bottom:0.55rem;align-items:center;">
+            <label class="check-label"><input type="checkbox" id="ch-memgpt" /> 🧠 MemGPT</label>
+            <label class="check-label"><input type="checkbox" id="ch-rag" /> 📚 RAG Chung</label>
+            <div id="ch-tenant-wrap" style="display:none;align-items:center;gap:0.35rem;">
+              <span style="font-size:0.79rem;color:#c4b5fd;font-weight:600;">🏢 Tenant RAG:</span>
+              <select id="ch-tenant-select" style="width:auto;margin:0;padding:0.28rem 0.55rem;font-size:0.79rem;">
+                <option value="">-- Không dùng Tenant RAG --</option>
+              </select>
+            </div>
+            <label class="check-label"><input type="checkbox" id="ch-speed" checked /> ⚡ Tokens/sec</label>
+          </div>
+
+          <details class="ent-disclosure" style="margin-top:0;margin-bottom:0.65rem;">
+            <summary>⚙️ System Prompt, Temperature &amp; Max Tokens</summary>
+            <div class="ent-disclosure-body">
+              <div class="field">
+                <label>System Prompt (Áp dụng cho mọi câu trả lời trong phiên)</label>
+                <textarea id="ch-sysprompt" rows="2" placeholder="VD: Bạn là chuyên gia phân tích dữ liệu tiếng Việt, trả lời ngắn gọn bằng Markdown..."></textarea>
+              </div>
+              <div class="form-row" style="grid-template-columns: 1fr 1fr auto;">
+                <div><label>Temperature (0.0 - 2.0)</label><input type="number" id="ch-temp" value="0.7" min="0" max="2" step="0.1" /></div>
+                <div><label>Max Tokens</label><input type="number" id="ch-maxtok" value="512" min="32" max="8192" step="64" /></div>
+                <div style="display:flex;align-items:flex-end;"><button type="button" class="btn btn-sm btn-outline" id="btn-ch-save-params">💾 Lưu tham số</button></div>
+              </div>
+            </div>
+          </details>
+
+          <div class="chat-box" id="ch-box" style="height:370px;">
+            <div class="msg msg-bot">Xin chào! Hãy nhập câu hỏi để trò chuyện trực tiếp với SSE Streaming, hỗ trợ Markdown, Copy Code &amp; Trích dẫn nguồn RAG.</div>
+          </div>
+
+          <div class="form-row" style="grid-template-columns: 1fr auto;margin-top:0.55rem;align-items:end;">
+            <textarea id="ch-input" rows="2" placeholder="Nhập tin nhắn (Enter để gửi, Shift+Enter xuống dòng)..." style="margin:0;resize:vertical;"></textarea>
+            <button type="button" class="btn btn-ok" id="btn-ch-send" style="height:100%;min-height:42px;">🚀 Gửi</button>
+          </div>
         </div>
       </div>
     </div>
@@ -617,20 +739,333 @@ export async function renderAgents(root) {
         </div>
       </div>
     </div>
+
+    <div class="subpanel" id="sub-prompts">
+      <div class="grid-asym" style="grid-template-columns: 1fr 1.5fr;">
+        <div class="card">
+          <h3>➕ Thêm Mẫu Prompt Phòng ban mới</h3>
+          <div class="form-row">
+            <div><label>Tiêu đề Prompt</label><input type="text" id="prm-title" placeholder="VD: Phân tích Báo cáo Tài chính Quý" /></div>
+            <div><label>Phòng ban</label><input type="text" id="prm-dept" value="Pháp chế" placeholder="Pháp chế / Nhân sự / Kỹ thuật / CSKH..." /></div>
+          </div>
+          <div class="field">
+            <label>Tags (phân cách dấu phẩy)</label>
+            <input type="text" id="prm-tags" placeholder="VD: tài chính, báo cáo, phân tích" />
+          </div>
+          <div class="field">
+            <label>System Prompt chuẩn hóa</label>
+            <textarea id="prm-sys" rows="4" placeholder="Mô tả vai trò, quy tắc và định dạng đầu ra cho AI..."></textarea>
+          </div>
+          <div class="field">
+            <label>Câu hỏi mở đầu mẫu (tùy chọn)</label>
+            <input type="text" id="prm-starter" placeholder="VD: Hãy tóm tắt 3 rủi ro chính từ tài liệu sau:" />
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-ok" id="btn-prm-create">💾 Lưu vào Thư viện</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>
+            <span>📚 Thư viện Prompt Dùng chung theo Phòng ban</span>
+            <button type="button" class="btn btn-sm btn-outline" id="btn-prm-refresh">🔄 Tải lại</button>
+          </h3>
+          <div class="form-row" style="grid-template-columns: 1fr 1.6fr;">
+            <div>
+              <label>Lọc Phòng ban</label>
+              <select id="prm-filter-dept"><option value="">-- Tất cả phòng ban --</option></select>
+            </div>
+            <div>
+              <label>Tìm kiếm</label>
+              <input type="search" id="prm-search" placeholder="Tìm theo tiêu đề, tag hoặc nội dung..." />
+            </div>
+          </div>
+          <div id="prm-list" style="display:flex;flex-direction:column;gap:0.55rem;max-height:460px;overflow:auto;"></div>
+        </div>
+      </div>
+    </div>
   `;
 
   bindSubtabs(root);
 
-  // Chat
-  const history = [];
+  // Department Prompt Library
+  const loadPromptLibrary = async () => {
+    const listEl = root.querySelector("#prm-list");
+    const deptSel = root.querySelector("#prm-filter-dept");
+    if (!listEl) return;
+    const dept = deptSel ? deptSel.value : "";
+    const q = (root.querySelector("#prm-search")?.value || "").trim();
+    const qs = new URLSearchParams();
+    if (dept) qs.set("department", dept);
+    if (q) qs.set("q", q);
+    try {
+      const r = await apiGet(`/api/prompts${qs.toString() ? `?${qs.toString()}` : ""}`);
+      const prompts = r.prompts || [];
+      if (deptSel && Array.isArray(r.departments)) {
+        const prev = deptSel.value;
+        deptSel.innerHTML =
+          `<option value="">-- Tất cả phòng ban --</option>` +
+          r.departments.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join("");
+        deptSel.value = prev;
+      }
+      if (!prompts.length) {
+        listEl.innerHTML = `<div class="subtitle" style="padding:0.8rem 0;">Chưa có mẫu prompt nào khớp bộ lọc.</div>`;
+        return;
+      }
+      listEl.innerHTML = prompts
+        .map((p) => {
+          const tagsHtml = (p.tags || []).map((t) => `<span class="chip chip-info">${esc(t)}</span>`).join(" ");
+          return `<div class="prompt-card">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;flex-wrap:wrap;">
+              <div>
+                <strong style="color:#fff;font-size:0.88rem;">${esc(p.title)}</strong>
+                <span class="chip chip-ok" style="margin-left:0.4rem;">🏢 ${esc(p.department || "Chung")}</span>
+              </div>
+              <div style="display:flex;gap:0.35rem;">
+                <button type="button" class="btn btn-sm btn-ok btn-prm-use" data-id="${esc(p.id)}">📥 Dùng trong Chat</button>
+                <button type="button" class="btn btn-sm btn-danger btn-prm-del" data-id="${esc(p.id)}" title="Xóa prompt">🗑️</button>
+              </div>
+            </div>
+            <div class="subtitle" style="margin:0.35rem 0;white-space:pre-wrap;color:#cbd5e1;">${esc(String(p.system_prompt || "").slice(0, 260))}${String(p.system_prompt || "").length > 260 ? "..." : ""}</div>
+            ${tagsHtml ? `<div style="display:flex;gap:0.3rem;flex-wrap:wrap;margin-top:0.25rem;">${tagsHtml}</div>` : ""}
+          </div>`;
+        })
+        .join("");
+
+      const byId = Object.fromEntries(prompts.map((p) => [p.id, p]));
+      listEl.querySelectorAll(".btn-prm-use").forEach((btn) => {
+        btn.onclick = () => {
+          const p = byId[btn.dataset.id];
+          if (!p) return;
+          root.querySelector("#ch-sysprompt").value = p.system_prompt || "";
+          if (p.starter_message) root.querySelector("#ch-input").value = p.starter_message;
+          const chatTabBtn = root.querySelector('.subtab-btn[data-sub="chat"]');
+          if (chatTabBtn) chatTabBtn.click();
+          toast(`Đã nạp Prompt '${p.title}' vào Chat Studio!`, "ok");
+        };
+      });
+      listEl.querySelectorAll(".btn-prm-del").forEach((btn) => {
+        btn.onclick = withToastError(async () => {
+          if (!confirm("Xác nhận xóa mẫu Prompt này?")) return;
+          await apiDelete(`/api/prompts/${encodeURIComponent(btn.dataset.id)}`);
+          toast("Đã xóa Prompt!", "info");
+          await loadPromptLibrary();
+        });
+      });
+    } catch (e) {
+      listEl.innerHTML = `<div class="subtitle" style="color:#f87171;">${esc(e.message)}</div>`;
+    }
+  };
+  root.querySelector("#btn-prm-refresh").onclick = loadPromptLibrary;
+  root.querySelector("#prm-filter-dept").onchange = loadPromptLibrary;
+  root.querySelector("#prm-search").oninput = loadPromptLibrary;
+  root.querySelector("#btn-prm-create").onclick = withToastError(async () => {
+    const title = root.querySelector("#prm-title").value.trim();
+    const system_prompt = root.querySelector("#prm-sys").value.trim();
+    if (!title || !system_prompt) return toast("Nhập tiêu đề và System Prompt!", "warn");
+    await apiPost("/api/prompts", {
+      title,
+      department: root.querySelector("#prm-dept").value.trim() || "Chung",
+      tags: root.querySelector("#prm-tags").value,
+      system_prompt,
+      starter_message: root.querySelector("#prm-starter").value.trim(),
+    });
+    root.querySelector("#prm-title").value = "";
+    root.querySelector("#prm-sys").value = "";
+    root.querySelector("#prm-starter").value = "";
+    toast("Đã lưu mẫu Prompt mới vào Thư viện!", "ok");
+    await loadPromptLibrary();
+  });
+  loadPromptLibrary();
+
+  // Chat (Persistent Sessions + Saved Provider Config + Markdown + Tenant RAG + Citations)
+  let history = [];
+  let activeChatId = "";
+
+  const appendRenderedBotBubble = (box, text, citations = [], metaLabel = "") => {
+    const botDiv = document.createElement("div");
+    botDiv.className = "msg msg-bot";
+    const copyB64 = btoa(unescape(encodeURIComponent(String(text || ""))));
+    botDiv.innerHTML = `
+      ${renderMarkdown(text || "")}
+      ${renderCitationsHtml(citations)}
+      <div class="msg-actions" style="margin-top:0.45rem;">
+        <button type="button" class="btn btn-sm btn-outline btn-copy-bot-msg" data-b64="${copyB64}">📋 Copy</button>
+        ${metaLabel ? `<span class="subtitle" style="font-size:0.72rem;">${esc(metaLabel)}</span>` : ""}
+      </div>
+    `;
+    bindMarkdownCopyButtons(botDiv);
+    const cpBtn = botDiv.querySelector(".btn-copy-bot-msg");
+    if (cpBtn) {
+      cpBtn.onclick = () => copyText(decodeURIComponent(escape(atob(cpBtn.dataset.b64 || ""))), "Phản hồi AI");
+    }
+    box.appendChild(botDiv);
+    return botDiv;
+  };
+
+  const renderChatMessagesBox = (msgs) => {
+    const box = root.querySelector("#ch-box");
+    if (!msgs || !msgs.length) {
+      box.innerHTML = `<div class="msg msg-bot">Phiên trò chuyện mới sẵn sàng! Hỗ trợ Markdown, highlight code, Copy nhanh &amp; trích dẫn nguồn RAG.</div>`;
+      return;
+    }
+    box.innerHTML = "";
+    msgs.forEach((m) => {
+      if (m.role === "user") {
+        const uDiv = document.createElement("div");
+        uDiv.className = "msg msg-user";
+        uDiv.textContent = m.content || "";
+        box.appendChild(uDiv);
+      } else {
+        appendRenderedBotBubble(box, m.content || "", m.citations || [], m.model || "");
+      }
+    });
+    box.scrollTop = box.scrollHeight;
+  };
+
+  const loadChatSessionsList = async () => {
+    const listEl = root.querySelector("#ch-sessions-list");
+    if (!listEl) return;
+    try {
+      const r = await apiGet("/api/chat/sessions");
+      const sessions = r.sessions || [];
+      if (!sessions.length) {
+        listEl.innerHTML = `<div class="subtitle" style="font-size:0.78rem;padding:0.4rem 0;">Chưa có cuộc trò chuyện lưu trữ. Gửi tin nhắn hoặc bấm <strong>➕ Mới</strong>.</div>`;
+        return;
+      }
+      listEl.innerHTML = sessions
+        .map(
+          (s) => `<div class="chat-sess-item ${s.chat_id === activeChatId ? "active" : ""}" data-cid="${esc(s.chat_id)}">
+            <div class="chat-sess-title" title="${esc(s.title)}">${esc(s.title)}</div>
+            <div style="display:flex;align-items:center;gap:0.35rem;">
+              <span class="subtitle" style="font-size:0.7rem;">${esc(s.message_count || 0)} tin</span>
+              <button type="button" class="btn-del-chat-sess" data-cid="${esc(s.chat_id)}" title="Xóa cuộc trò chuyện">✕</button>
+            </div>
+          </div>`
+        )
+        .join("");
+
+      listEl.querySelectorAll(".chat-sess-item").forEach((el) => {
+        el.onclick = async (ev) => {
+          if (ev.target && ev.target.classList.contains("btn-del-chat-sess")) return;
+          const cid = el.dataset.cid;
+          try {
+            const sr = await apiGet(`/api/chat/sessions/${encodeURIComponent(cid)}`);
+            const sess = sr.session || {};
+            activeChatId = cid;
+            history = (sess.messages || []).map((m) => ({ role: m.role, content: m.content }));
+            if (sess.system_prompt) root.querySelector("#ch-sysprompt").value = sess.system_prompt;
+            const tenSel = root.querySelector("#ch-tenant-select");
+            if (tenSel && sess.tenant_id !== undefined) tenSel.value = sess.tenant_id || "";
+            renderChatMessagesBox(sess.messages || []);
+            await loadChatSessionsList();
+          } catch (e) {
+            toast(e.message, "error");
+          }
+        };
+      });
+
+      listEl.querySelectorAll(".btn-del-chat-sess").forEach((btn) => {
+        btn.onclick = async (ev) => {
+          ev.stopPropagation();
+          const cid = btn.dataset.cid;
+          try {
+            await apiDelete(`/api/chat/sessions/${encodeURIComponent(cid)}`);
+            if (activeChatId === cid) {
+              activeChatId = "";
+              history = [];
+              renderChatMessagesBox([]);
+            }
+            await loadChatSessionsList();
+          } catch (e) {
+            toast(e.message, "error");
+          }
+        };
+      });
+    } catch (_) {}
+  };
+
+  const createFreshChatSession = async () => {
+    const res = await apiPost("/api/chat/sessions", {
+      title: "Cuộc trò chuyện mới",
+      system_prompt: root.querySelector("#ch-sysprompt").value.trim(),
+      tenant_id: root.querySelector("#ch-tenant-select")?.value || "",
+    });
+    activeChatId = (res.session && res.session.chat_id) || "";
+    history = [];
+    renderChatMessagesBox([]);
+    await loadChatSessionsList();
+    return activeChatId;
+  };
+
+  root.querySelector("#btn-ch-new-sess").onclick = withToastError(async () => {
+    await createFreshChatSession();
+    toast("Đã tạo cuộc trò chuyện mới!", "ok");
+  });
+
+  // Load saved Chat Provider Config & Enterprise Tenants (when in Enterprise Edition)
+  apiGet("/api/chat/config")
+    .then((r) => {
+      const cfg = r.config || {};
+      if (cfg.backend) root.querySelector("#ch-backend").value = cfg.backend;
+      if (cfg.model_path) root.querySelector("#ch-model").value = cfg.model_path;
+      if (cfg.base_url) root.querySelector("#ch-baseurl").value = cfg.base_url;
+      if (cfg.system_prompt) root.querySelector("#ch-sysprompt").value = cfg.system_prompt;
+      if (cfg.temperature != null) root.querySelector("#ch-temp").value = cfg.temperature;
+      if (cfg.max_tokens != null) root.querySelector("#ch-maxtok").value = cfg.max_tokens;
+      if (cfg.has_api_key) {
+        root.querySelector("#ch-key").placeholder = `Đã lưu (${cfg.api_key_masked || "****"}) — để trống để giữ nguyên`;
+      }
+      if (r.loaded && r.loaded.backend && r.loaded.backend !== "none") {
+        root.querySelector("#ch-loaded-badge").textContent = `Đang dùng: ${r.loaded.backend} (${r.loaded.model || "edge"})`;
+      }
+    })
+    .catch(() => {});
+
+  if (window.evoEdition === "Enterprise") {
+    apiGet("/api/enterprise/my-tenants")
+      .then((r) => {
+        const list = r.tenants || [];
+        const wrap = root.querySelector("#ch-tenant-wrap");
+        const sel = root.querySelector("#ch-tenant-select");
+        if (wrap && sel) {
+          wrap.style.display = "inline-flex";
+          sel.innerHTML =
+            `<option value="">-- Không dùng Tenant RAG --</option>` +
+            list.map((t) => `<option value="${esc(t.tenant_id)}">🏢 ${esc(t.name)} (${esc(t.tenant_id)})</option>`).join("");
+        }
+      })
+      .catch(() => {});
+  }
+
+  loadChatSessionsList();
+
   root.querySelector("#btn-ch-load").onclick = withToastError(async () => {
     const res = await apiPost("/api/chat/load", {
       backend: root.querySelector("#ch-backend").value,
       model_path: root.querySelector("#ch-model").value.trim(),
+      base_url: root.querySelector("#ch-baseurl").value.trim(),
       api_key: root.querySelector("#ch-key").value,
+      save_config: true,
+      system_prompt: root.querySelector("#ch-sysprompt").value,
+      temperature: Number(root.querySelector("#ch-temp").value || 0.7),
+      max_tokens: Number(root.querySelector("#ch-maxtok").value || 512),
     });
     root.querySelector("#ch-loaded-badge").textContent = `Đang dùng: ${res.loaded.backend} (${res.loaded.model})`;
+    if (res.config && res.config.has_api_key) {
+      root.querySelector("#ch-key").value = "";
+      root.querySelector("#ch-key").placeholder = `Đã lưu (${res.config.api_key_masked || "****"}) — để trống để giữ nguyên`;
+    }
     toast(res.status, "ok");
+  });
+
+  root.querySelector("#btn-ch-save-params").onclick = withToastError(async () => {
+    await apiPost("/api/chat/config", {
+      system_prompt: root.querySelector("#ch-sysprompt").value,
+      temperature: Number(root.querySelector("#ch-temp").value || 0.7),
+      max_tokens: Number(root.querySelector("#ch-maxtok").value || 512),
+    });
+    toast("Đã lưu System Prompt & tham số suy luận!", "ok");
   });
 
   const sendChat = async () => {
@@ -638,8 +1073,22 @@ export async function renderAgents(root) {
     const text = input.value.trim();
     if (!text) return;
     input.value = "";
+
+    if (!activeChatId) {
+      try {
+        await createFreshChatSession();
+      } catch (_) {}
+    }
+
     const box = root.querySelector("#ch-box");
-    box.innerHTML += `<div class="msg msg-user">${esc(text)}</div>`;
+    if (history.length === 0 && box.children.length === 1 && box.children[0].classList.contains("msg-bot")) {
+      box.innerHTML = "";
+    }
+    const uDiv = document.createElement("div");
+    uDiv.className = "msg msg-user";
+    uDiv.textContent = text;
+    box.appendChild(uDiv);
+
     const botDiv = document.createElement("div");
     botDiv.className = "msg msg-bot";
     botDiv.textContent = "Đang suy luận...";
@@ -647,6 +1096,9 @@ export async function renderAgents(root) {
     box.scrollTop = box.scrollHeight;
 
     let finalReply = "";
+    let finalCitations = [];
+    let finalModelLabel = "";
+    const selectedTenant = root.querySelector("#ch-tenant-select")?.value || "";
     try {
       await streamPostSSE(
         "/api/chat/stream",
@@ -656,23 +1108,44 @@ export async function renderAgents(root) {
           enable_memgpt: root.querySelector("#ch-memgpt").checked,
           enable_rag: root.querySelector("#ch-rag").checked,
           show_speed: root.querySelector("#ch-speed").checked,
+          chat_id: activeChatId || null,
+          system_prompt: root.querySelector("#ch-sysprompt").value,
+          temperature: Number(root.querySelector("#ch-temp").value || 0.7),
+          max_tokens: Number(root.querySelector("#ch-maxtok").value || 512),
+          tenant_id: selectedTenant || null,
         },
         (ev, data) => {
-          if (ev === "token" || ev === "done") {
+          if (ev === "token") {
             finalReply = data.text || "";
-            botDiv.textContent = finalReply;
+            botDiv.innerHTML = renderMarkdown(finalReply);
             box.scrollTop = box.scrollHeight;
+          } else if (ev === "done") {
+            finalReply = data.text || finalReply;
+            finalCitations = Array.isArray(data.citations) ? data.citations : [];
+            finalModelLabel =
+              (data.model && (data.model.model || data.model.backend)) ||
+              (selectedTenant ? `Tenant: ${selectedTenant}` : "");
+            if (data.dlp_action && data.dlp_action !== "allow") {
+              finalModelLabel = `${finalModelLabel} • DLP: ${String(data.dlp_action).toUpperCase()}`.trim();
+            }
           }
         }
       );
+      botDiv.remove();
+      appendRenderedBotBubble(box, finalReply, finalCitations, finalModelLabel);
+      box.scrollTop = box.scrollHeight;
       history.push({ role: "user", content: text }, { role: "assistant", content: finalReply });
+      await loadChatSessionsList();
     } catch (e) {
       botDiv.textContent = `Lỗi: ${e.message}`;
     }
   };
   root.querySelector("#btn-ch-send").onclick = sendChat;
   root.querySelector("#ch-input").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") sendChat();
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendChat();
+    }
   });
 
   // Optimizer, Swarm & Agent Tool-Calling Tuning

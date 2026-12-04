@@ -10,10 +10,17 @@ Tài liệu này dành cho khách hàng Doanh nghiệp vận hành **EvoNet-Stud
 - RAM: Tối thiểu 16GB (32GB+ khi fine-tune GPU)
 - Chứng thư bản quyền: tệp `license.key` được ký số **Schnorr RFC5114** (`vietnamese_ai.crypto.schnorr`) gắn địa chỉ MAC máy chủ (hoặc `ANY` với gói Enterprise Unlimited).
 
-## 2. Khởi Chạy Enterprise Server
+## 2. Khởi Chạy & Kích Hoạt Enterprise (Cách A Docker GHCR & Cách B Python Cython `.whl`)
 
-### Chạy bằng Docker Compose (Khuyên dùng — dùng file trong gói `.zip` tải từ Portal)
-Giải nén gói `.zip` từ Portal (đã bao gồm sẵn `license/license.key` và `docker-compose.enterprise.yml`), đổi `EVONET_ADMIN_PASSWORD` rồi chạy:
+### Cách 1: Kích hoạt trực tiếp qua EvoNet Portal `/account` hoặc nạp `license.key` trong `python3 app.py`
+1. Mở Studio: `python3 app.py` (`http://localhost:7860`).
+2. Ở góc dưới Sidebar:
+   - Bấm **🏢 Nâng cấp Pro / Enterprise** để xem bảng giá (gồm **Dùng thử 14 ngày 0 ₫**, **Pro Personal**, **Pro Team**, **Enterprise**) trên Portal (tự động điền sẵn địa chỉ MAC máy chủ).
+   - Bấm **👤 Tài khoản & Quản lý máy** để đăng ký/đăng nhập trực tiếp trên Portal D1 (`/account`), nhận **Dùng thử 14 ngày** (chặn lặp MAC + Email cho đến khi Admin reset) hoặc bấm **⚡ Kích hoạt cho Studio đang mở** để tự gửi chứng thư về Studio và **chuyển nóng sang Enterprise**!
+   - Hoặc bấm **🔑 Nạp `license.key` / Cài Runtime** trong Studio để tải lên file `license.key` (từ `.zip` / Air-Gapped) và cài tự động gói Cython `.whl` (Cách B) không cần Docker.
+
+### Cách 2: Chạy bằng Docker Compose (Khuyên dùng cho Server / SME — GHCR Image)
+Giải nén gói `.zip` từ Portal (đã bao gồm sẵn `license/license.key` và `docker-compose.enterprise.yml` trỏ tới `ghcr.io/phonghhd/evonet-enterprise:v2`), đổi `EVONET_ADMIN_PASSWORD` rồi chạy:
 
 ```bash
 docker compose -f docker-compose.enterprise.yml up -d
@@ -37,7 +44,7 @@ docker run -d \
   -v $(pwd)/data:/app/data \
   -v $(pwd)/outputs:/app/outputs \
   --name evonet-enterprise \
-  evonet-enterprise:v2
+  ghcr.io/phonghhd/evonet-enterprise:v2
 ```
 
 > 🔐 **Bảo mật mật khẩu mặc định:** Ở chế độ production (`EVONET_DEMO_ACCOUNTS=false`, mặc định), hệ thống **không tạo** tài khoản demo hay API Key mẫu. Nếu bạn không truyền `EVONET_ADMIN_PASSWORD`, máy chủ sẽ tự sinh một mật khẩu ngẫu nhiên mạnh cho `admin@enterprise.com` và in duy nhất 1 lần ra log khởi động.

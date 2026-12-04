@@ -42,11 +42,15 @@ nohup.out
 # Enterprise Edition (Bảo mật - KHÔNG PUSH LÊN PUBLIC GITHUB)
 license.key
 build/
+dist/
+*.egg-info/
 *.so
 *.pyd
 evonet_studio/enterprise/
+evonet_enterprise_runtime/
 app_enterprise.py
 compile_enterprise.py
+setup_enterprise_wheel.py
 Dockerfile.enterprise
 portal/
 qa_tests/

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>EvoNet-Studio Pro — Powered by vietnamese-ai v31.3.0</title>
-  <link rel="stylesheet" href="/static/css/studio.css" />
+  <link rel="stylesheet" href="/static/css/studio.css?v=2.7" />
 </head>
 <body>
   <div class="app-shell">
@@ -50,12 +50,15 @@
       </nav>
 
       <div class="sidebar-footer">
-        <a id="upgrade-ent-link" class="btn btn-sm btn-outline" href="https://evonet-studio-portal.founder-27e.workers.dev/#checkout" target="_blank" rel="noopener noreferrer" style="width:100%;margin-bottom:0.4rem;text-decoration:none;display:none;">
+        <a id="upgrade-ent-link" class="btn btn-sm btn-outline" href="https://evonet-studio-portal.founder-27e.workers.dev/#plans" target="_blank" rel="noopener noreferrer" style="width:100%;margin-bottom:0.4rem;text-decoration:none;display:none;">
           🏢 Nâng cấp Pro / Enterprise
         </a>
-        <a id="portal-account-link" class="btn btn-sm btn-outline" href="https://evonet-studio-portal.founder-27e.workers.dev/account" target="_blank" rel="noopener noreferrer" style="width:100%;margin-bottom:0.65rem;text-decoration:none;display:none;">
+        <a id="portal-account-link" class="btn btn-sm btn-outline" href="https://evonet-studio-portal.founder-27e.workers.dev/account" target="_blank" rel="noopener noreferrer" style="width:100%;margin-bottom:0.4rem;text-decoration:none;display:none;">
           👤 Tài khoản &amp; Quản lý máy
         </a>
+        <button id="open-license-modal-btn" class="btn btn-sm btn-outline" type="button" style="width:100%;margin-bottom:0.65rem;display:none;opacity:0.86;font-size:0.78rem;">
+          🔑 Nạp license.key / Cài Runtime
+        </button>
         <div class="pill-row">
           <span class="status-dot online"></span>
           <span id="edition-pill">Pure Native • Zero-Gradio</span>
@@ -92,18 +95,89 @@
   <div id="ent-login-modal" class="modal-backdrop" style="display:none;">
     <div class="modal-card">
       <h2>🔐 Đăng nhập EvoNet-Studio Enterprise</h2>
-      <p class="subtitle" style="margin-bottom:1rem;">Global RBAC đang bật — đăng nhập tài khoản SSO để truy cập Studio.</p>
+      <p class="subtitle" style="margin-bottom:0.85rem;">Global RBAC đang bật — đăng nhập bằng <strong>tài khoản EvoNet Portal</strong> (chủ sở hữu bản quyền) hoặc <strong>tài khoản RBAC cục bộ</strong>.</p>
+      <div id="modal-ent-notice" class="chip chip-ok" style="display:none;margin-bottom:0.8rem;white-space:normal;line-height:1.45;padding:0.45rem 0.65rem;border-radius:8px;"></div>
       <div class="field">
-        <label>Tài khoản</label>
-        <input type="text" id="modal-ent-user" value="admin@enterprise.com" />
+        <label>Email Portal / Tài khoản RBAC</label>
+        <input type="text" id="modal-ent-user" autocomplete="username" placeholder="email@company.vn hoặc admin@enterprise.com" />
       </div>
       <div class="field">
         <label>Mật khẩu</label>
-        <input type="password" id="modal-ent-pass" placeholder="Nhập mật khẩu SSO..." />
+        <input type="password" id="modal-ent-pass" autocomplete="current-password" placeholder="Mật khẩu Portal hoặc mật khẩu SSO cục bộ..." />
       </div>
       <div id="modal-ent-err" class="subtitle" style="color:#f87171;margin-bottom:0.6rem;"></div>
       <div class="btn-row">
         <button class="btn btn-ok" id="btn-modal-ent-login" style="width:100%;">🔓 Đăng nhập Enterprise SSO</button>
+      </div>
+      <div id="modal-oidc-wrap" style="display:none;margin-top:0.6rem;">
+        <a id="btn-modal-oidc-login" class="btn btn-outline" href="/api/sso/oidc/login" style="width:100%;text-decoration:none;justify-content:center;">🔐 Đăng nhập bằng SSO Doanh nghiệp (OIDC)</a>
+      </div>
+      <div style="margin-top:0.75rem;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;font-size:0.78rem;">
+        <span class="subtitle" style="margin:0;">Hỗ trợ đồng bộ tự động tài khoản chủ sở hữu từ EvoNet Portal.</span>
+        <a id="modal-ent-portal-forgot" href="https://evonet-studio-portal.founder-27e.workers.dev/account" target="_blank" rel="noopener noreferrer" style="color:#c4b5fd;text-decoration:none;font-weight:600;">🔑 Quên mật khẩu Portal?</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Compact License Upload & Enterprise Runtime Installer Modal (Portal handles Account/Trial/Billing) -->
+  <div id="account-modal" class="modal-backdrop" style="display:none;">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-head">
+        <div>
+          <h2>🔑 Kích Hoạt Bản Quyền &amp; Enterprise Runtime</h2>
+          <p class="subtitle">Đăng ký tài khoản, Dùng thử 14 ngày &amp; mua gói Pro/Enterprise được quản lý tập trung tại EvoNet Portal. Dùng hộp thoại này để nạp <code>license.key</code> (Offline/.zip) hoặc cài Cython Runtime.</p>
+        </div>
+        <button class="modal-close-btn" id="btn-close-acc-modal" type="button" title="Đóng">✕</button>
+      </div>
+
+      <div id="acc-status-bar" style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-bottom:0.85rem;"></div>
+
+      <div class="subtabs" id="acc-modal-tabs" style="margin-bottom:0.85rem;">
+        <button class="subtab-btn active" type="button" data-sub="acc-upload">📤 Nạp license.key (.zip / Offline)</button>
+        <button class="subtab-btn" type="button" data-sub="acc-runtime">📦 Cài Enterprise Runtime (A + B)</button>
+      </div>
+
+      <!-- Tab 1: Upload / Paste license.key from extracted EvoNet_Enterprise.zip -->
+      <div class="subpanel active" id="sub-acc-upload">
+        <div class="field">
+          <label>Chọn tệp <code>license.key</code> vừa giải nén từ <code>EvoNet_Enterprise.zip</code></label>
+          <input type="file" id="acc-lic-file" accept=".key,.json,.txt" />
+        </div>
+        <div class="field">
+          <label>Hoặc dán nội dung JSON của <code>license.key</code></label>
+          <textarea id="acc-lic-text" rows="5" placeholder='{"version":2,"scheme":"schnorr-rfc5114",...}'></textarea>
+        </div>
+        <div class="form-row">
+          <div><label>Email Admin SSO cục bộ (tùy chọn)</label><input type="email" id="acc-up-email" placeholder="admin@company.vn" /></div>
+          <div><label>Mật khẩu Admin SSO (≥ 8 ký tự, tùy chọn)</label><input type="password" id="acc-up-pass" placeholder="Để trống nếu đã từng tạo Admin..." /></div>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-ok" type="button" id="btn-acc-upload-go">⚡ Xác thực Schnorr &amp; Kích hoạt Enterprise</button>
+          <a id="acc-modal-portal-account" class="btn btn-outline" href="https://evonet-studio-portal.founder-27e.workers.dev/account" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">👤 Mở Tài khoản / Dùng thử 14 ngày trên Portal</a>
+        </div>
+        <div class="console" id="acc-upload-out" style="margin-top:0.65rem;max-height:140px;">Hỗ trợ hoạt động 100% Offline / Air-Gapped với Verify-Only Public Key.</div>
+      </div>
+
+      <!-- Tab 2: Enterprise Runtime Installation (Cách B Cython Wheel + Cách A Docker GHCR) -->
+      <div class="subpanel" id="sub-acc-runtime">
+        <div id="acc-runtime-summary" style="margin-bottom:0.75rem;"></div>
+        <div style="border:1px solid var(--border);border-radius:10px;padding:0.85rem;margin-bottom:0.75rem;background:rgba(15,23,42,.45);">
+          <div style="font-weight:700;font-size:0.86rem;margin-bottom:0.35rem;">🐍 Cách B — Cài Enterprise Runtime (Cython <code>.whl</code>) trực tiếp vào Python hiện tại</div>
+          <p class="subtitle" style="margin-bottom:0.55rem;">Phù hợp cho Pro Personal / Dùng thử 14 ngày chạy bằng <code>python3 app.py</code> không cần Docker. Hệ thống dùng <code>license.key</code> đã xác thực để tải gói Cython khớp OS/Python từ Portal, kiểm tra SHA-256 và chuyển nóng sang Enterprise.</p>
+          <div class="btn-row">
+            <button class="btn btn-sm btn-ok" type="button" id="btn-acc-install-whl">⬇️ Tự động tải &amp; cài Cython .whl</button>
+          </div>
+          <div class="console" id="acc-runtime-console" style="margin-top:0.55rem;max-height:150px;">Sẵn sàng cài đặt Enterprise Runtime...</div>
+        </div>
+        <div style="border:1px solid var(--border);border-radius:10px;padding:0.85rem;background:rgba(15,23,42,.45);">
+          <div style="font-weight:700;font-size:0.86rem;margin-bottom:0.35rem;">🐳 Cách A — Chạy Docker Enterprise (GHCR Image đã biên dịch Cython)</div>
+          <div class="console" id="acc-docker-cmd" style="max-height:110px;">docker compose -f docker-compose.enterprise.yml up -d</div>
+          <div class="btn-row" style="margin-top:0.55rem;">
+            <button class="btn btn-sm btn-outline" type="button" id="btn-acc-copy-docker">📋 Copy lệnh Docker</button>
+            <a id="acc-open-portal-account" class="btn btn-sm btn-outline" href="https://evonet-studio-portal.founder-27e.workers.dev/account" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">👤 Mở trang /account (tự điền MAC)</a>
+            <a id="acc-open-portal-buy" class="btn btn-sm" href="https://evonet-studio-portal.founder-27e.workers.dev/#plans" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">🛒 Xem gói Pro / Enterprise</a>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -111,6 +185,6 @@
   <!-- Toast Container -->
   <div id="toast-container" class="toast-container"></div>
 
-  <script type="module" src="/static/js/app.js"></script>
+  <script type="module" src="/static/js/app.js?v=2.7"></script>
 </body>
 </html>

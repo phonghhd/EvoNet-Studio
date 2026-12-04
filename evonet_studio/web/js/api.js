@@ -44,12 +44,59 @@ function handleUnauthorized(status) {
   }
 }
 
+function humanizeApiError(rawMsg, status) {
+  const s = String(rawMsg || "").trim();
+  const low = s.toLowerCase();
+  if (low.includes("admin role required")) {
+    return "Chức năng này chỉ dành cho Quản trị viên (Admin).";
+  }
+  if (low.includes("is read-only and cannot invoke")) {
+    return "Tài khoản vai trò Viewer chỉ có quyền xem, không thể thực hiện thao tác thay đổi dữ liệu.";
+  }
+  if (low.includes("enterprise sso bearer token required")) {
+    return "Vui lòng đăng nhập Enterprise SSO để tiếp tục.";
+  }
+  if (low.includes("license user limit reached")) {
+    return s.replace("License user limit reached", "Đã đạt giới hạn tài khoản của gói bản quyền");
+  }
+  if (low.includes("license tenant limit reached")) {
+    return s.replace("License tenant limit reached", "Đã đạt giới hạn Tenant của gói bản quyền");
+  }
+  return s || `Lỗi máy chủ (HTTP ${status})`;
+}
+
+async function extractApiError(res) {
+  let raw = "";
+  try {
+    const ct = (res.headers.get("content-type") || "").toLowerCase();
+    const txt = await res.text();
+    if (txt) {
+      if (ct.includes("application/json") || txt.trim().startsWith("{")) {
+        try {
+          const parsed = JSON.parse(txt);
+          if (typeof parsed.detail === "string") raw = parsed.detail;
+          else if (Array.isArray(parsed.detail) && parsed.detail[0]?.msg) raw = parsed.detail.map((d) => d.msg).join("; ");
+          else if (typeof parsed.error === "string") raw = parsed.error;
+          else if (typeof parsed.message === "string") raw = parsed.message;
+          else raw = txt;
+        } catch (_) {
+          raw = txt;
+        }
+      } else {
+        raw = txt;
+      }
+    }
+  } catch (_) {}
+  const err = new Error(humanizeApiError(raw, res.status));
+  err.status = res.status;
+  return err;
+}
+
 export async function apiGet(url, headers = {}) {
   const res = await fetch(url, { headers: mergeAuthHeaders(headers) });
   if (!res.ok) {
     handleUnauthorized(res.status);
-    const txt = await res.text();
-    throw new Error(txt || `HTTP ${res.status}`);
+    throw await extractApiError(res);
   }
   const ct = res.headers.get("content-type") || "";
   return ct.includes("application/json") ? await res.json() : await res.text();
@@ -63,16 +110,43 @@ export async function apiPost(url, body = {}, headers = {}) {
   });
   if (!res.ok) {
     handleUnauthorized(res.status);
-    let detail = `HTTP ${res.status}`;
-    try {
-      const errJson = await res.json();
-      detail = errJson.detail || errJson.error || JSON.stringify(errJson);
-    } catch (_) {
-      detail = await res.text();
-    }
-    throw new Error(detail);
+    throw await extractApiError(res);
   }
   return await res.json();
+}
+
+export async function apiPut(url, body = {}, headers = {}) {
+  const res = await fetch(url, {
+    method: "PUT",
+    headers: mergeAuthHeaders({ "Content-Type": "application/json", ...headers }),
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    handleUnauthorized(res.status);
+    throw await extractApiError(res);
+  }
+  return await res.json();
+}
+
+export async function downloadAuthUrl(url, fallbackFilename = "export.csv") {
+  const res = await fetch(url, { headers: mergeAuthHeaders() });
+  if (!res.ok) {
+    handleUnauthorized(res.status);
+    throw await extractApiError(res);
+  }
+  const cd = res.headers.get("content-disposition") || "";
+  const match = cd.match(/filename="?([^"]+)"?/i);
+  const filename = (match && match[1]) || fallbackFilename;
+  const blob = await res.blob();
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(objUrl);
+  toast(`Đã tải xuống ${filename}!`, "ok");
 }
 
 export async function apiDelete(url, headers = {}) {
@@ -82,14 +156,7 @@ export async function apiDelete(url, headers = {}) {
   });
   if (!res.ok) {
     handleUnauthorized(res.status);
-    let detail = `HTTP ${res.status}`;
-    try {
-      const errJson = await res.json();
-      detail = errJson.detail || errJson.error || JSON.stringify(errJson);
-    } catch (_) {
-      detail = await res.text();
-    }
-    throw new Error(detail);
+    throw await extractApiError(res);
   }
   return await res.json();
 }
@@ -102,7 +169,7 @@ export async function downloadFile(relPath) {
     });
     if (!res.ok) {
       handleUnauthorized(res.status);
-      throw new Error(await res.text());
+      throw await extractApiError(res);
     }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
@@ -153,8 +220,7 @@ export async function apiUpload(url, formData) {
   const res = await fetch(url, { method: "POST", headers: mergeAuthHeaders(), body: formData });
   if (!res.ok) {
     handleUnauthorized(res.status);
-    const txt = await res.text();
-    throw new Error(txt || `HTTP ${res.status}`);
+    throw await extractApiError(res);
   }
   return await res.json();
 }
@@ -208,7 +274,7 @@ export async function streamPostSSE(url, body, onEvent) {
   });
   if (!res.ok || !res.body) {
     handleUnauthorized(res.status);
-    throw new Error(`Stream error HTTP ${res.status}`);
+    throw await extractApiError(res);
   }
   const reader = res.body.getReader();
   const decoder = new TextDecoder("utf-8");
@@ -375,4 +441,168 @@ export function bindSubtabs(rootEl) {
       panels.forEach((p) => p.classList.toggle("active", p.id === `sub-${target}`));
     });
   });
+}
+
+// =========================================================================
+// XSS-Safe Zero-Dependency Markdown Renderer & Citation Helpers
+// =========================================================================
+function formatInlineMd(escapedLine) {
+  let out = escapedLine;
+  // Inline code first so markers inside backticks stay untouched
+  const codeSlots = [];
+  out = out.replace(/`([^`]+)`/g, (_m, code) => {
+    const idx = codeSlots.length;
+    codeSlots.push(`<code class="md-inline-code">${code}</code>`);
+    return `\u0000CODE${idx}\u0000`;
+  });
+  out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  out = out.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  // Highlight inline numeric citations like [1], [2]
+  out = out.replace(/\[(\d{1,2})\]/g, `<span class="cite-inline">[$1]</span>`);
+  out = out.replace(/\u0000CODE(\d+)\u0000/g, (_m, i) => codeSlots[Number(i)] || "");
+  return out;
+}
+
+export function renderMarkdown(rawText) {
+  const src = String(rawText ?? "");
+  if (!src.trim()) return "";
+
+  // Extract fenced code blocks before escaping rest (code contents are escaped too!)
+  const blocks = [];
+  const withPlaceholders = src.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, (_m, lang, code) => {
+    const idx = blocks.length;
+    const cleanCode = String(code || "").replace(/\n$/, "");
+    const langLabel = lang ? esc(lang) : "code";
+    blocks.push(
+      `<div class="md-code-wrap"><div class="md-code-head"><span>${langLabel}</span><button type="button" class="btn-md-copy" data-copy-b64="${btoa(unescape(encodeURIComponent(cleanCode)))}">📋 Copy</button></div><pre><code>${esc(cleanCode)}</code></pre></div>`
+    );
+    return `\n\u0000BLOCK${idx}\u0000\n`;
+  });
+
+  const lines = withPlaceholders.split(/\r?\n/);
+  const html = [];
+  let inUl = false;
+  let inOl = false;
+  let inTable = false;
+
+  const closeLists = () => {
+    if (inUl) { html.push("</ul>"); inUl = false; }
+    if (inOl) { html.push("</ol>"); inOl = false; }
+    if (inTable) { html.push("</tbody></table></div>"); inTable = false; }
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+
+    const blockMatch = trimmed.match(/^\u0000BLOCK(\d+)\u0000$/);
+    if (blockMatch) {
+      closeLists();
+      html.push(blocks[Number(blockMatch[1])] || "");
+      continue;
+    }
+
+    if (!trimmed) {
+      closeLists();
+      continue;
+    }
+
+    // Markdown table detection (| col1 | col2 | followed by |---|---|)
+    if (
+      trimmed.startsWith("|") &&
+      trimmed.endsWith("|") &&
+      !inTable &&
+      i + 1 < lines.length &&
+      /^\|[\s:|-]+\|$/.test(lines[i + 1].trim())
+    ) {
+      closeLists();
+      const headers = trimmed.slice(1, -1).split("|").map((c) => formatInlineMd(esc(c.trim())));
+      html.push(`<div class="md-table-wrap"><table><thead><tr>${headers.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>`);
+      inTable = true;
+      i += 1; // skip separator row
+      continue;
+    }
+    if (inTable) {
+      if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
+        const cells = trimmed.slice(1, -1).split("|").map((c) => formatInlineMd(esc(c.trim())));
+        html.push(`<tr>${cells.map((c) => `<td>${c}</td>`).join("")}</tr>`);
+        continue;
+      } else {
+        closeLists();
+      }
+    }
+
+    const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (hMatch) {
+      closeLists();
+      const lvl = Math.min(4, hMatch[1].length);
+      html.push(`<h${lvl + 1} class="md-h">${formatInlineMd(esc(hMatch[2]))}</h${lvl + 1}>`);
+      continue;
+    }
+
+    if (trimmed.startsWith("> ")) {
+      closeLists();
+      html.push(`<blockquote class="md-quote">${formatInlineMd(esc(trimmed.slice(2)))}</blockquote>`);
+      continue;
+    }
+
+    const ulMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+    if (ulMatch) {
+      if (inOl) { html.push("</ol>"); inOl = false; }
+      if (!inUl) { html.push("<ul class=\"md-list\">"); inUl = true; }
+      html.push(`<li>${formatInlineMd(esc(ulMatch[1]))}</li>`);
+      continue;
+    }
+
+    const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+    if (olMatch) {
+      if (inUl) { html.push("</ul>"); inUl = false; }
+      if (!inOl) { html.push("<ol class=\"md-list\">"); inOl = true; }
+      html.push(`<li>${formatInlineMd(esc(olMatch[1]))}</li>`);
+      continue;
+    }
+
+    closeLists();
+    html.push(`<p class="md-p">${formatInlineMd(esc(rawLine))}</p>`);
+  }
+  closeLists();
+  return `<div class="md-body">${html.join("")}</div>`;
+}
+
+export function bindMarkdownCopyButtons(container) {
+  if (!container) return;
+  container.querySelectorAll(".btn-md-copy").forEach((btn) => {
+    if (btn.dataset.boundCopy) return;
+    btn.dataset.boundCopy = "1";
+    btn.addEventListener("click", () => {
+      try {
+        const decoded = decodeURIComponent(escape(atob(btn.dataset.copyB64 || "")));
+        copyText(decoded, "Code");
+      } catch (_) {
+        toast("Không thể copy đoạn mã.", "error");
+      }
+    });
+  });
+}
+
+export function renderCitationsHtml(citations) {
+  if (!Array.isArray(citations) || !citations.length) return "";
+  const cards = citations
+    .map((c, idx) => {
+      const n = c.index ?? idx + 1;
+      const doc = c.doc_id || "tài liệu";
+      const pageTag = c.page ? ` • Trang ${c.page}` : "";
+      const scTag = c.score != null ? ` • score ${Number(c.score).toFixed(3)}` : "";
+      const snippet = c.snippet || c.text || "";
+      return `<details class="citation-card">
+        <summary>
+          <span class="cite-badge">[${esc(n)}]</span>
+          <strong>${esc(doc)}</strong>
+          <span class="subtitle" style="margin-left:auto;font-size:0.74rem;">${esc(pageTag)}${esc(scTag)}</span>
+        </summary>
+        <div class="citation-body">${esc(c.text || snippet)}</div>
+      </details>`;
+    })
+    .join("");
+  return `<div class="citations-wrap"><div class="citations-title">📚 Nguồn trích dẫn (${citations.length}) — bấm để xem đoạn gốc</div>${cards}</div>`;
 }
