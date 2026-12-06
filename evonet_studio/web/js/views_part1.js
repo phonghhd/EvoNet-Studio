@@ -76,13 +76,17 @@ export async function renderOverview(root) {
 
       <div class="card">
         <h3>
-          <span>🗺️ Chẩn đoán &amp; Bản đồ Minh bạch v31.3.0</span>
-          <div class="btn-row" style="margin-top:0;">
+          <span>🗺️ Chẩn đoán, Quét LLM cục bộ &amp; Bản đồ v31.3.0</span>
+          <div class="btn-row" style="margin-top:0;flex-wrap:wrap;">
+            <button class="btn btn-sm btn-ok" id="btn-ov-discover-llm">🔍 Quét Ollama / LLM</button>
+            <button class="btn btn-sm btn-outline" id="btn-ov-run-doctor">🩺 Chạy Doctor</button>
+            <button class="btn btn-sm btn-outline" id="btn-ov-free-mem">🧹 Giải phóng RAM</button>
             <button class="btn btn-sm btn-outline" id="btn-diag">Chẩn đoán</button>
             <button class="btn btn-sm btn-outline" id="btn-status-map">Status Map</button>
             <button class="btn btn-sm btn-outline" id="btn-prom">Prometheus</button>
           </div>
         </h3>
+        <div id="ov-quick-llm-bar" style="display:none;margin-bottom:0.65rem;padding:0.65rem 0.8rem;border:1px solid rgba(52,211,153,0.35);border-radius:10px;background:rgba(16,185,129,0.08);"></div>
         <div class="console" id="ov-diag-box" style="max-height:420px;">Đang tải chẩn đoán hệ thống...</div>
       </div>
     </div>
@@ -172,6 +176,61 @@ export async function renderOverview(root) {
   };
 
   root.querySelector("#btn-reload-jobs").onclick = withToastError(loadStats);
+  root.querySelector("#btn-ov-discover-llm").onclick = withToastError(async () => {
+    const box = root.querySelector("#ov-diag-box");
+    const bar = root.querySelector("#ov-quick-llm-bar");
+    box.textContent = "Đang quét Ollama (11434), LM Studio (1234) và vLLM (8000) cục bộ...";
+    const r = await apiGet("/api/system/discover-runtimes");
+    box.textContent = JSON.stringify(r, null, 2);
+    const qc = r.recommended_quick_connect;
+    const hw = r.hardware_profile || {};
+    if (qc) {
+      bar.style.display = "block";
+      bar.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.6rem;flex-wrap:wrap;">
+          <div style="font-size:0.84rem;">
+            <strong>✅ Phát hiện ${esc(qc.runtime_name)}</strong> tại <code>${esc(qc.base_url)}</code> • Model: <code>${esc(qc.model)}</code>
+            <div class="subtitle" style="margin:0.15rem 0 0;">${esc(hw.label || "")} — ${esc(hw.advice || "")}</div>
+          </div>
+          <button type="button" class="btn btn-sm btn-ok" id="btn-ov-apply-quick-llm">⚡ Kết nối 1-Click vào Chat</button>
+        </div>`;
+      bar.querySelector("#btn-ov-apply-quick-llm").onclick = withToastError(async () => {
+        await apiPost("/api/chat/config", {
+          backend: qc.chat_backend,
+          model_path: qc.model,
+          base_url: qc.base_url,
+        });
+        toast(`✅ Đã kết nối Chat với ${qc.runtime_name} (${qc.model})!`, "ok");
+      });
+      toast(`Phát hiện ${r.detected_count} LLM runtime cục bộ!`, "ok");
+    } else {
+      bar.style.display = "block";
+      const rec = (hw.recommended_ollama_models || ["qwen2.5:3b"])[0];
+      bar.innerHTML = `<div style="font-size:0.83rem;">ℹ️ Chưa thấy Ollama/LM Studio/vLLM đang chạy. <strong>${esc(hw.label || "")}</strong>: gợi ý cài Ollama và chạy <code>ollama pull ${esc(rec)}</code> hoặc dùng Privacy Proxy.</div>`;
+      toast("Chưa phát hiện LLM cục bộ đang chạy.", "info");
+    }
+  });
+  root.querySelector("#btn-ov-run-doctor").onclick = withToastError(async () => {
+    const box = root.querySelector("#ov-diag-box");
+    box.textContent = "Đang chạy kiểm tra sức khỏe hệ thống 8 điểm (Doctor)...";
+    const r = await apiGet("/api/system/doctor");
+    const lines = [
+      `=== EvoNet-Studio Doctor: ${(r.overall_status || "").toUpperCase()} (OK=${r.passed_count} | WARN=${r.warn_count} | ERR=${r.error_count}) ===`,
+      `Phần cứng: ${(r.hardware_profile && r.hardware_profile.label) || "--"}`,
+      "",
+      ...(r.checks || []).map((c) => {
+        const ic = c.status === "ok" ? "✅" : c.status === "warn" ? "⚠️" : "❌";
+        return `${ic} ${c.name}: ${c.detail}${c.fix_hint ? `\n    → Gợi ý: ${c.fix_hint}` : ""}`;
+      }),
+    ];
+    box.textContent = lines.join("\n");
+    toast(`Doctor hoàn tất: ${r.passed_count} OK, ${r.warn_count} cảnh báo, ${r.error_count} lỗi.`, r.error_count ? "error" : "ok");
+  });
+  root.querySelector("#btn-ov-free-mem").onclick = withToastError(async () => {
+    const r = await apiPost("/api/system/free-memory", {});
+    toast(`🧹 Đã giải phóng bộ nhớ (RAM: ${r.ram_used_before_gb} → ${r.ram_used_after_gb} GB, GC=${r.gc_collected})!`, "ok");
+    await loadStats();
+  });
   root.querySelector("#btn-diag").onclick = withToastError(async () => {
     const d = await apiGet("/api/monitor/diagnostics");
     root.querySelector("#ov-diag-box").textContent = JSON.stringify(d, null, 2);

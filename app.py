@@ -302,6 +302,7 @@ def main() -> None:
     default_auth = os.environ.get("EVONET_AUTH", "").strip() or None
     default_offline = os.environ.get("EVONET_OFFLINE", "").strip().lower() in ("1", "true", "yes")
     default_oss_only = os.environ.get("EVONET_OSS_ONLY", "").strip().lower() in ("1", "true", "yes")
+    default_low_mem = os.environ.get("EVONET_LOW_MEMORY", "").strip().lower() in ("1", "true", "yes")
 
     parser = argparse.ArgumentParser(
         description="Launch EvoNet-Studio Pro v2 (Pure Native vietnamese-ai v31.3.0)"
@@ -326,7 +327,56 @@ def main() -> None:
         default=default_oss_only,
         help="Force Open-Source mode even if an Enterprise license.key is present",
     )
+    parser.add_argument(
+        "--low-memory",
+        action="store_true",
+        default=default_low_mem,
+        help="Enable Low-Memory Mode (clamps background concurrency & cache footprint for 4-8GB RAM machines)",
+    )
+    parser.add_argument(
+        "--doctor",
+        action="store_true",
+        help="Run 8-point self-diagnostic readiness check (hardware, Python, Vault, SQLite, Ollama, Portal) and exit",
+    )
+    parser.add_argument(
+        "--doctor-json",
+        action="store_true",
+        help="Run self-diagnostic doctor and output machine-readable JSON",
+    )
     args = parser.parse_args()
+
+    if args.doctor or args.doctor_json:
+        import json as _json
+        import sys as _sys
+        from evonet_studio.services.monitor_service import MonitorService
+
+        if hasattr(_sys.stdout, "reconfigure"):
+            try:
+                _sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+        cfg = StudioConfig(offline_mode=args.offline, low_memory_mode=args.low_memory)
+        report = MonitorService(cfg).run_doctor(check_network=not args.offline)
+        if args.doctor_json:
+            print(_json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            icons = {"ok": "[OK]", "warn": "[WARN]", "error": "[ERR]"}
+            print("=== EvoNet-Studio Self-Diagnostic Doctor ===")
+            print(
+                f"Tong quan: {report['overall_status'].upper()} "
+                f"(OK={report['passed_count']}, WARN={report['warn_count']}, ERR={report['error_count']})"
+            )
+            print(f"Phan cung: {report['hardware_profile']['label']}")
+            print("")
+            for chk in report["checks"]:
+                tag = icons.get(chk["status"], "[?]")
+                print(f"  {tag:6s} {chk['name']}: {chk['detail']}")
+                if chk.get("fix_hint"):
+                    print(f"         -> Goi y: {chk['fix_hint']}")
+        raise SystemExit(1 if report["overall_status"] == "error" else 0)
+
+    if args.low_memory:
+        os.environ["EVONET_LOW_MEMORY"] = "true"
 
     try:
         auth_tuple = _parse_auth_spec(args.auth)

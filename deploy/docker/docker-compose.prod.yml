@@ -1,0 +1,77 @@
+# ==============================================================================
+# EvoNet-Studio Enterprise — Production SME Stack with Automatic HTTPS (Caddy 2)
+# Usage:
+#   1) Put your license.key in ./license/license.key
+#   2) Create .env with STUDIO_DOMAIN, EVONET_ADMIN_PASSWORD, EVONET_MASTER_KEY
+#   3) docker compose -f deploy/docker/docker-compose.prod.yml up -d
+# ==============================================================================
+services:
+  evonet-enterprise:
+    image: ${EVONET_ENTERPRISE_IMAGE:-ghcr.io/phonghhd/evonet-enterprise:v2}
+    container_name: evonet-enterprise
+    restart: unless-stopped
+    expose:
+      - "8080"
+    environment:
+      - EVONET_ENTERPRISE_PORT=8080
+      - EVONET_LICENSE_FILE=/app/license/license.key
+      - EVONET_PORTAL_URL=${EVONET_PORTAL_URL:-https://evonet-studio-portal.founder-27e.workers.dev}
+      - EVONET_TRUST_PROXY=true
+      - EVONET_ENABLE_SWAGGER=false
+      - EVONET_ENFORCE_MONOTONIC_CLOCK=true
+      - EVONET_ADMIN_PASSWORD=${EVONET_ADMIN_PASSWORD:?Set EVONET_ADMIN_PASSWORD in .env}
+      - EVONET_MASTER_KEY=${EVONET_MASTER_KEY:-}
+      - EVONET_AUDIT_HMAC_KEY=${EVONET_AUDIT_HMAC_KEY:-}
+      - EVONET_METRICS_TOKEN=${EVONET_METRICS_TOKEN:-}
+      - EVONET_RESERVE_GPU0_FOR_INFERENCE=${EVONET_RESERVE_GPU0_FOR_INFERENCE:-true}
+    volumes:
+      - ./license:/app/license:ro
+      - evonet_data:/app/data
+      - evonet_outputs:/app/outputs
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "25m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      - evonet-net
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: evonet-caddy-https
+    restart: unless-stopped
+    depends_on:
+      evonet-enterprise:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - STUDIO_DOMAIN=${STUDIO_DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - evonet-net
+
+volumes:
+  evonet_data:
+  evonet_outputs:
+  caddy_data:
+  caddy_config:
+
+networks:
+  evonet-net:
+    driver: bridge

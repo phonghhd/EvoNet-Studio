@@ -8,10 +8,21 @@ on:
 
 jobs:
   test-oss:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12"]
+        include:
+          - os: ubuntu-latest
+            python-version: "3.11"
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: macos-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.12"
 
     steps:
       - name: Checkout repository
@@ -27,10 +38,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Verify vietnamese-ai >= 31.3.0 & Zero-Gradio
+      - name: Verify vietnamese-ai >= 31.3.0 & Zero-Gradio (Cross-Platform)
         run: |
-          python -c "import vietnamese_ai; print('vietnamese-ai:', vietnamese_ai.__version__)"
-          ! grep -rn "import gradio" app.py evonet_studio/
+          python -c "import pathlib, sys, vietnamese_ai; print('vietnamese-ai:', vietnamese_ai.__version__); bad = [str(p) for p in [pathlib.Path('app.py'), *pathlib.Path('evonet_studio').rglob('*.py')] if 'import gradio' in p.read_text(encoding='utf-8', errors='ignore')]; sys.exit(f'Gradio import found: {bad}') if bad else print('Zero-Gradio OK')"
+
+      - name: Run Cross-Platform Self-Diagnostic Doctor (Offline)
+        run: |
+          python app.py --doctor --offline
 
       - name: Validate Frontend JavaScript syntax
         uses: actions/setup-node@v4
@@ -39,9 +53,7 @@ jobs:
 
       - name: Run node --check on JS modules
         run: |
-          for f in evonet_studio/web/js/*.js; do
-            node --check "$f"
-          done
+          python -c "import pathlib, subprocess, sys; [subprocess.run(['node', '--check', str(p)], check=True) for p in sorted(pathlib.Path('evonet_studio/web/js').glob('*.js'))]; print('JS_SYNTAX_OK')"
 
       - name: Run Open-Source Smoke Tests
         run: |

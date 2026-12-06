@@ -1,0 +1,58 @@
+{{- if .Values.gpuWorker.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "evonet-studio.fullname" . }}-gpu-worker
+  labels:
+    {{- include "evonet-studio.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gpu-worker
+spec:
+  replicas: {{ .Values.gpuWorker.replicas }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "evonet-studio.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: gpu-worker
+  template:
+    metadata:
+      labels:
+        {{- include "evonet-studio.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: gpu-worker
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: evonet-gpu-worker
+          image: "{{ .Values.image.repository }}:{{ .Values.gpuWorker.imageTag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            - name: EVONET_WORKER_ROLE
+              value: "gpu_training"
+            - name: EVONET_RESERVE_GPU0_FOR_INFERENCE
+              value: "false"
+            {{- range $k, $v := .Values.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          {{- if .Values.existingSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.existingSecret }}
+          {{- end }}
+          resources:
+            requests:
+              cpu: {{ .Values.gpuWorker.resources.requests.cpu }}
+              memory: {{ .Values.gpuWorker.resources.requests.memory }}
+              nvidia.com/gpu: {{ .Values.gpuWorker.gpuCount }}
+            limits:
+              cpu: {{ .Values.gpuWorker.resources.limits.cpu }}
+              memory: {{ .Values.gpuWorker.resources.limits.memory }}
+              nvidia.com/gpu: {{ .Values.gpuWorker.gpuCount }}
+{{- end }}

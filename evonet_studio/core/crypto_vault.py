@@ -8,10 +8,11 @@ import hmac
 import os
 import secrets
 import struct
+import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 from cryptography.exceptions import InvalidTag
@@ -40,16 +41,53 @@ class SecretVault:
         self._key_file = self.auth_dir / ".master.key"
         self._lock = threading.RLock()
         self._source = "local_key_file"
+        self._key_acl: Dict[str, Any] = {"platform": os.name, "hardened": False}
         self._root_key = self._load_or_create_root_key(master_key)
         self._secret_key = self._derive_subkey(b"evonet-vault-aes256gcm-v1:")
         self._audit_hmac_key = self._derive_subkey(b"evonet-audit-hmac-sha256-v1:")
         self._backup_key = self._derive_subkey(b"evonet-backup-aes256gcm-v1:")
         self._aesgcm = AESGCM(self._secret_key)
 
+    @staticmethod
+    def harden_file_permissions(path: Path, *, platform_name: Optional[str] = None) -> Dict[str, Any]:
+        """Restrict key file permissions to owner-only on POSIX (0600) and Windows (icacls ACL)."""
+        plat = platform_name or os.name
+        if plat == "nt":
+            user = (os.environ.get("USERNAME") or os.environ.get("USER") or "").strip()
+            if not user:
+                return {
+                    "platform": "nt",
+                    "hardened": False,
+                    "detail": "USERNAME unavailable; set EVONET_MASTER_KEY or restrict NTFS ACL manually.",
+                }
+            try:
+                proc = subprocess.run(
+                    ["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:(R,W)"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5.0,
+                    check=False,
+                )
+                if proc.returncode == 0:
+                    return {"platform": "nt", "hardened": True, "mode": f"icacls:{user}:RW"}
+                return {
+                    "platform": "nt",
+                    "hardened": False,
+                    "detail": (proc.stderr or proc.stdout or f"icacls exit {proc.returncode}").strip()[:180],
+                }
+            except Exception as exc:
+                return {"platform": "nt", "hardened": False, "detail": str(exc)[:180]}
+        try:
+            os.chmod(path, 0o600)
+            return {"platform": plat, "hardened": True, "mode": "0600"}
+        except OSError as exc:
+            return {"platform": plat, "hardened": False, "detail": str(exc)[:180]}
+
     def _load_or_create_root_key(self, explicit_key: Optional[str]) -> bytes:
         raw_env = (explicit_key if explicit_key is not None else os.environ.get("EVONET_MASTER_KEY", "")).strip()
         if raw_env:
             self._source = "env_master_key"
+            self._key_acl = {"platform": os.name, "hardened": True, "mode": "env_ram_only"}
             return hashlib.sha256(b"evonet-master-env:" + raw_env.encode("utf-8")).digest()
 
         with self._lock:
@@ -59,21 +97,16 @@ class SecretVault:
                     key_bytes = bytes.fromhex(raw_hex)
                     if len(key_bytes) >= 32:
                         self._source = "local_key_file"
+                        self._key_acl = self.harden_file_permissions(self._key_file)
                         return key_bytes[:32]
                 except Exception:
                     pass
             new_key = secrets.token_bytes(32)
             tmp = self._key_file.with_suffix(".tmp")
             tmp.write_text(new_key.hex(), encoding="utf-8")
-            try:
-                os.chmod(tmp, 0o600)
-            except OSError:
-                pass
+            self.harden_file_permissions(tmp)
             tmp.replace(self._key_file)
-            try:
-                os.chmod(self._key_file, 0o600)
-            except OSError:
-                pass
+            self._key_acl = self.harden_file_permissions(self._key_file)
             self._source = "local_key_file"
             return new_key
 
@@ -201,6 +234,7 @@ class SecretVault:
             "key_source": self._source,
             "external_master_key": self._source == "env_master_key",
             "audit_hmac_external": self.audit_key_external,
+            "key_file_acl": dict(self._key_acl),
         }
 
 

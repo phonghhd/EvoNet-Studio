@@ -2,7 +2,7 @@ apiVersion: v2
 name: evonet-studio
 description: Production Helm Chart for EvoNet-Studio Pro & Enterprise (vietnamese-ai LLMOps, RAG, Privacy Proxy & MCP Hub)
 type: application
-version: 3.0.0
+version: 4.0.0
 appVersion: "31.3.0"
 keywords:
   - llmops

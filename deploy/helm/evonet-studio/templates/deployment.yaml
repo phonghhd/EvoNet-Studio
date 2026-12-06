@@ -7,7 +7,14 @@ metadata:
 spec:
   replicas: {{ .Values.replicaCount }}
   strategy:
+    {{- if .Values.ha.enabled }}
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+    {{- else }}
     type: Recreate
+    {{- end }}
   selector:
     matchLabels:
       {{- include "evonet-studio.selectorLabels" . | nindent 6 }}
@@ -44,6 +51,22 @@ spec:
           env:
             - name: EVONET_ENTERPRISE_PORT
               value: {{ .Values.service.port | quote }}
+            {{- if .Values.ha.enabled }}
+            - name: EVONET_VECTOR_BACKEND
+              value: {{ .Values.ha.vectorBackend | quote }}
+            {{- if .Values.ha.qdrantUrl }}
+            - name: EVONET_QDRANT_URL
+              value: {{ .Values.ha.qdrantUrl | quote }}
+            {{- end }}
+            {{- if .Values.ha.s3Bucket }}
+            - name: EVONET_S3_BUCKET
+              value: {{ .Values.ha.s3Bucket | quote }}
+            {{- end }}
+            {{- if .Values.ha.s3EndpointUrl }}
+            - name: EVONET_S3_ENDPOINT_URL
+              value: {{ .Values.ha.s3EndpointUrl | quote }}
+            {{- end }}
+            {{- end }}
             {{- range $k, $v := .Values.env }}
             - name: {{ $k }}
               value: {{ $v | quote }}

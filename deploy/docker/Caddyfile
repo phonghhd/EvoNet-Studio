@@ -1,0 +1,24 @@
+# EvoNet-Studio Enterprise — Automatic HTTPS Reverse Proxy (Caddy 2)
+# Set STUDIO_DOMAIN in .env (e.g. ai.yourcompany.vn) — Caddy automatically provisions Let's Encrypt TLS.
+{$STUDIO_DOMAIN:localhost} {
+    encode zstd gzip
+
+    request_body {
+        max_size 50MB
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    reverse_proxy evonet-enterprise:8080 {
+        # Disable response buffering so OpenAI SSE / Job SSE tokens stream in real time
+        flush_interval -1
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-For {remote_host}
+    }
+}

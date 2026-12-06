@@ -479,6 +479,7 @@ export async function renderEnterprise(root) {
         </div>
         <div class="btn-row" style="flex-wrap:wrap;">
           <button type="button" class="btn btn-ok" id="btn-ent-rt-save">💾 Lưu cấu hình Privacy Proxy</button>
+          <button type="button" class="btn btn-outline" id="btn-ent-rt-discover">🔍 Quét Ollama / vLLM cục bộ</button>
           <button type="button" class="btn btn-outline" id="btn-ent-rt-test">🔌 Kiểm tra kết nối Upstream</button>
           <button type="button" class="btn btn-sm btn-outline" id="btn-ent-finops-report">💰 Báo cáo FinOps</button>
           <button type="button" class="btn btn-sm btn-outline" id="btn-ent-finops-clear-cache">🧹 Xóa Cache</button>
@@ -2524,6 +2525,27 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
       out.textContent = JSON.stringify({ graph: { nodes: g.node_count, edges: g.edge_count, sample_edges: (g.edges || []).slice(0, 8) }, memories: m.memories || [] }, null, 2);
     } catch (e) {
       out.textContent = `Lỗi: ${e.message}`;
+      toast(e.message, "error");
+    }
+  };
+  root.querySelector("#btn-ent-rt-discover").onclick = async () => {
+    const out = root.querySelector("#ent-rt-out");
+    out.style.display = "block";
+    out.textContent = "Đang quét Ollama / LM Studio / vLLM trên máy cục bộ...";
+    try {
+      const r = await apiGet("/api/system/discover-runtimes");
+      out.textContent = JSON.stringify(r, null, 2);
+      const qc = r.recommended_quick_connect;
+      if (qc) {
+        root.querySelector("#ent-rt-mode").value = qc.gateway_mode;
+        root.querySelector("#ent-rt-model").value = qc.model;
+        root.querySelector("#ent-rt-url").value = qc.base_url;
+        toast(`✅ Đã tự điền ${qc.runtime_name} (${qc.model}) — bấm Lưu cấu hình để áp dụng!`, "ok");
+      } else {
+        toast("Chưa thấy Ollama/LM Studio/vLLM đang chạy trên localhost.", "info");
+      }
+    } catch (e) {
+      out.textContent = `Lỗi quét runtime: ${e.message}`;
       toast(e.message, "error");
     }
   };

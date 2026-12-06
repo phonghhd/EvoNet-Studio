@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import gc
 import time
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+from evonet_studio.core.cluster_backends import build_cluster_runtime
 from evonet_studio.core.config import StudioConfig, get_default_config
 from evonet_studio.core.job_manager import JobManager, JobRecord
 from evonet_studio.services.agent_service import AgentService
@@ -26,10 +28,20 @@ class StudioEngine:
 
     def __init__(self, config: Optional[StudioConfig] = None, offline_mode: bool = False) -> None:
         self.config = config or get_default_config(offline_mode=offline_mode)
-        self.jobs = JobManager(storage_path=self.config.jobs_file)
+        self.jobs = JobManager(
+            storage_path=self.config.jobs_file,
+            max_jobs=80 if self.config.low_memory_mode else 200,
+            max_concurrent_heavy_jobs=1 if self.config.low_memory_mode else None,
+        )
         self.logs: List[str] = []
 
         self.monitor = MonitorService(self.config)
+        try:
+            detected_gpus = sum(1 for g in (self.monitor.get_system_stats().get("gpus") or []) if float(g.get("vram_total", 0) or 0) > 0)
+        except Exception:
+            detected_gpus = 0
+        self.jobs.configure_gpu_scheduler(total_gpus=detected_gpus)
+        self.cluster = build_cluster_runtime(self.config.data_dir)
         self.data = DataService(self.config, self.jobs)
         self.training = TrainingService(self.config, self.jobs, self.monitor)
         self.rag = RagService(self.config)
@@ -67,11 +79,14 @@ class StudioEngine:
             "vietnamese_ai_version": diag["vietnamese_ai_version"],
             "python_version": diag["python_version"],
             "offline_mode": self.config.offline_mode,
+            "low_memory_mode": self.config.low_memory_mode,
             "active_jobs": sum(
                 1 for j in self.jobs.list_jobs(limit=50) if j["status"] in ("pending", "running")
             ),
             "total_jobs": len(self.jobs.list_jobs(limit=50)),
             "hardware": diag["hardware"],
+            "hardware_profile": diag.get("hardware_profile"),
+            "gpu_scheduler": self.jobs.gpu_scheduler.status(),
             "cost": self.monitor.get_cost_report(),
             "rag_stats": self.rag.get_stats(),
             "server_status": self.deploy.get_server_status(),
@@ -86,6 +101,31 @@ class StudioEngine:
 
     def get_gpu_cost_stats(self) -> str:
         return self.monitor.get_gpu_cost_display()
+
+    def free_memory(self) -> Dict[str, Any]:
+        """Release cached local model weights, run garbage collection, and clear CUDA cache if present."""
+        before = self.monitor.get_system_stats()
+        unloaded = self.agents.unload_cached_models()
+        gc_collected = gc.collect()
+        cuda_cleared = False
+        try:
+            import torch  # type: ignore
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+                cuda_cleared = True
+        except Exception:
+            pass
+        after = self.monitor.get_system_stats()
+        return {
+            "status": "ok",
+            "unloaded": unloaded,
+            "gc_collected": gc_collected,
+            "cuda_cache_cleared": cuda_cleared,
+            "low_memory_mode": self.config.low_memory_mode,
+            "ram_used_before_gb": before.get("ram_used", 0.0),
+            "ram_used_after_gb": after.get("ram_used", 0.0),
+        }
 
     # ------------------------------------------------------------------
     # Models & Training / Alignment / Remote GPU

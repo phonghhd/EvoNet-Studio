@@ -469,6 +469,19 @@ class PushHubReq(BaseModel):
     repo_id: str
 
 
+class DistributedTrainingPlanReq(BaseModel):
+    backend: str = "deepspeed_zero3"
+    model_name: str = "Qwen/Qwen2.5-14B-Instruct"
+    dataset_path: str = "data/datalake/train.jsonl"
+    output_dir: str = "outputs/evonet_distributed_model"
+    num_nodes: int = Field(default=2, ge=1, le=64)
+    gpus_per_node: int = Field(default=4, ge=1, le=16)
+    master_addr: str = "evonet-train-master-0"
+    master_port: int = Field(default=29500, ge=1024, le=65535)
+    image: str = "ghcr.io/phonghhd/evonet-enterprise:v2-gpu"
+    namespace: str = "evonet-ai"
+
+
 class PushOllamaReq(BaseModel):
     gguf_path: str
     model_name: str = "evonet-model"
@@ -837,6 +850,46 @@ def create_studio_app(
     @app.get("/api/monitor/status-map")
     def api_monitor_status_map() -> Dict[str, Any]:
         return studio_engine.monitor.get_status_map()
+
+    @app.get("/api/system/discover-runtimes")
+    async def api_system_discover_runtimes() -> Dict[str, Any]:
+        return await anyio.to_thread.run_sync(studio_engine.monitor.discover_local_runtimes)
+
+    @app.get("/api/system/doctor")
+    async def api_system_doctor(check_network: bool = True) -> Dict[str, Any]:
+        return await anyio.to_thread.run_sync(lambda: studio_engine.monitor.run_doctor(check_network=check_network))
+
+    @app.post("/api/system/free-memory")
+    async def api_system_free_memory() -> Dict[str, Any]:
+        return await anyio.to_thread.run_sync(studio_engine.free_memory)
+
+    @app.get("/api/system/gpu-scheduler")
+    def api_system_gpu_scheduler() -> Dict[str, Any]:
+        return studio_engine.jobs.gpu_scheduler.status()
+
+    @app.get("/api/system/cluster-status")
+    def api_system_cluster_status() -> Dict[str, Any]:
+        return studio_engine.cluster.status_summary()
+
+    @app.post("/api/training/distributed/plan")
+    def api_training_distributed_plan(req: DistributedTrainingPlanReq) -> Dict[str, Any]:
+        from evonet_studio.core.cluster_backends import DistributedTrainingLauncher
+
+        try:
+            return DistributedTrainingLauncher.build_plan(
+                backend=req.backend,
+                model_name=req.model_name,
+                dataset_path=req.dataset_path,
+                output_dir=req.output_dir,
+                num_nodes=req.num_nodes,
+                gpus_per_node=req.gpus_per_node,
+                master_addr=req.master_addr,
+                master_port=req.master_port,
+                image=req.image,
+                namespace=req.namespace,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     # ------------------------------------------------------------------
     # Async Jobs & SSE Streaming

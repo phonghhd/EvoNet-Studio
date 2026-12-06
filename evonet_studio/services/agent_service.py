@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, Iterator, List, Optional, Tuple
 
 from vietnamese_ai.agents.long_term_memory import HethongNhoMemGPT
 from vietnamese_ai.agents.swarm import HeThongSwarm, TacTuSwarm
@@ -107,6 +107,27 @@ class AgentService:
     def memgpt(self) -> HethongNhoMemGPT:
         """Backwards-compatible accessor for the default session's MemGPT instance."""
         return self.get_memgpt("default")
+
+    def unload_cached_models(self) -> List[str]:
+        """Release in-RAM local model weights and idle wrappers to reclaim RAM/VRAM (Low-Memory helper)."""
+        unloaded: List[str] = []
+        if self.edge_engine is not None:
+            self.edge_engine = None
+            unloaded.append("edge_engine")
+        if self.loaded_chat_model is not None:
+            self.loaded_chat_model = None
+            unloaded.append("loaded_chat_model")
+        if self.loaded_chat_tokenizer is not None:
+            self.loaded_chat_tokenizer = None
+            unloaded.append("loaded_chat_tokenizer")
+        if self.loaded_model_info.get("backend") in ("edge", "transformers", "hf", "local"):
+            self.loaded_model_info = {"backend": "none", "model": None}
+        with self._session_lock:
+            if len(self._session_wrappers) > 4:
+                while len(self._session_wrappers) > 4:
+                    self._session_wrappers.popitem(last=False)
+                unloaded.append("idle_session_wrappers")
+        return unloaded
 
     def get_memgpt(self, session_key: str = "default") -> HethongNhoMemGPT:
         """Return an isolated MemGPT memory instance scoped strictly to `session_key`."""
@@ -655,6 +676,157 @@ class AgentService:
                     body = resp.read().decode("utf-8", errors="ignore")[:300]
                     raise RuntimeError(f"Upstream LLM HTTP {resp.status_code}: {body}")
                 for line in resp.iter_lines():
+                    if not line:
+                        continue
+                    if line.startswith("data:"):
+                        raw_data = line[5:].strip()
+                        if not raw_data or raw_data == "[DONE]":
+                            if raw_data == "[DONE]":
+                                break
+                            continue
+                        try:
+                            obj = json.loads(raw_data)
+                        except json.JSONDecodeError:
+                            continue
+                        choices = obj.get("choices") or []
+                        if choices:
+                            delta = (choices[0].get("delta") or {}).get("content")
+                            if delta:
+                                yield str(delta)
+
+    @classmethod
+    async def astream_upstream_llm(
+        cls,
+        *,
+        provider: str,
+        model: str,
+        messages: List[Dict[str, Any]],
+        api_key: str = "",
+        base_url: str = "",
+        temperature: float = 0.7,
+        max_tokens: int = 512,
+        timeout_sec: float = 60.0,
+        transport: Optional[Any] = None,
+    ) -> AsyncIterator[str]:
+        """True non-blocking async token streamer (httpx.AsyncClient) for Ollama, OpenAI/vLLM, and Gemini."""
+        import httpx
+
+        prov = (provider or "").strip().lower()
+        clean_msgs = [
+            {"role": str(m.get("role") or "user"), "content": str(m.get("content") or "")}
+            for m in (messages or [])
+            if str(m.get("content") or "").strip()
+        ]
+        if not clean_msgs:
+            return
+
+        timeout = httpx.Timeout(timeout_sec, connect=min(15.0, timeout_sec))
+        client_kwargs: Dict[str, Any] = {"timeout": timeout, "follow_redirects": False}
+        if transport is not None:
+            client_kwargs["transport"] = transport
+
+        if "ollama" in prov:
+            root = (base_url or "http://localhost:11434").rstrip("/")
+            if root.endswith("/v1"):
+                root = root[:-3].rstrip("/")
+            url = f"{root}/api/chat"
+            payload = {
+                "model": model or "qwen2.5:7b",
+                "messages": clean_msgs,
+                "stream": True,
+                "options": {"temperature": float(temperature), "num_predict": int(max_tokens)},
+            }
+            async with httpx.AsyncClient(**client_kwargs) as client:
+                async with client.stream("POST", url, json=payload) as resp:
+                    if resp.status_code >= 400:
+                        body = (await resp.aread()).decode("utf-8", errors="ignore")[:300]
+                        raise RuntimeError(f"Ollama HTTP {resp.status_code}: {body}")
+                    async for line in resp.aiter_lines():
+                        if not line:
+                            continue
+                        try:
+                            obj = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        delta = (obj.get("message") or {}).get("content") or obj.get("response") or ""
+                        if delta:
+                            yield str(delta)
+                        if obj.get("done"):
+                            break
+            return
+
+        if "gemini" in prov:
+            if not api_key:
+                raise RuntimeError("Gemini API Key is required for upstream Gemini routing.")
+            model_id = (model or "gemini-2.5-flash").strip()
+            if model_id.startswith("models/"):
+                model_id = model_id[7:]
+            root = (base_url or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+            url = f"{root}/models/{model_id}:streamGenerateContent?alt=sse"
+            sys_parts: List[str] = []
+            contents: List[Dict[str, Any]] = []
+            for m in clean_msgs:
+                r = m["role"].lower()
+                if r == "system":
+                    sys_parts.append(m["content"])
+                else:
+                    g_role = "model" if r == "assistant" else "user"
+                    contents.append({"role": g_role, "parts": [{"text": m["content"]}]})
+            if not contents:
+                contents = [{"role": "user", "parts": [{"text": "\n".join(sys_parts)}]}]
+                sys_parts = []
+            payload = {
+                "contents": contents,
+                "generationConfig": {
+                    "temperature": float(temperature),
+                    "maxOutputTokens": int(max_tokens),
+                },
+            }
+            if sys_parts:
+                payload["systemInstruction"] = {"parts": [{"text": "\n\n".join(sys_parts)}]}
+            headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
+            async with httpx.AsyncClient(**client_kwargs) as client:
+                async with client.stream("POST", url, headers=headers, json=payload) as resp:
+                    if resp.status_code >= 400:
+                        body = (await resp.aread()).decode("utf-8", errors="ignore")[:300]
+                        raise RuntimeError(f"Gemini HTTP {resp.status_code}: {body}")
+                    async for line in resp.aiter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        raw_data = line[5:].strip()
+                        if not raw_data or raw_data == "[DONE]":
+                            continue
+                        try:
+                            obj = json.loads(raw_data)
+                        except json.JSONDecodeError:
+                            continue
+                        for cand in obj.get("candidates") or []:
+                            parts = ((cand.get("content") or {}).get("parts")) or []
+                            for pt in parts:
+                                txt = pt.get("text")
+                                if txt:
+                                    yield str(txt)
+            return
+
+        default_root = "http://localhost:8000/v1" if "vllm" in prov else "https://api.openai.com/v1"
+        root = (base_url or default_root).rstrip("/")
+        url = root if root.endswith("/chat/completions") else f"{root}/chat/completions"
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        payload = {
+            "model": model or ("gpt-4o-mini" if "openai" in prov else "default"),
+            "messages": clean_msgs,
+            "temperature": float(temperature),
+            "max_tokens": int(max_tokens),
+            "stream": True,
+        }
+        async with httpx.AsyncClient(**client_kwargs) as client:
+            async with client.stream("POST", url, headers=headers, json=payload) as resp:
+                if resp.status_code >= 400:
+                    body = (await resp.aread()).decode("utf-8", errors="ignore")[:300]
+                    raise RuntimeError(f"Upstream LLM HTTP {resp.status_code}: {body}")
+                async for line in resp.aiter_lines():
                     if not line:
                         continue
                     if line.startswith("data:"):

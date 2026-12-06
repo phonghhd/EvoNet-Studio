@@ -44,6 +44,14 @@ def test_oss_health_overview_and_static_assets(oss_client):
     ov = client.get("/api/overview").json()
     assert ov["edition"] == "Open-Source"
     assert ov["vietnamese_ai_version"] == "31.3.0"
+    assert "hardware_profile" in ov
+
+    doc = client.get("/api/system/doctor", params={"check_network": "false"})
+    assert doc.status_code == 200 and doc.json()["error_count"] == 0
+    disc = client.get("/api/system/discover-runtimes")
+    assert disc.status_code == 200 and "runtimes" in disc.json()
+    fm = client.post("/api/system/free-memory")
+    assert fm.status_code == 200 and fm.json()["status"] == "ok"
 
 
 def test_oss_path_sandbox_and_file_download(oss_client):

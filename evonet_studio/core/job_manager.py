@@ -99,12 +99,131 @@ class JobRecord:
         return payload
 
 
+class GPUScheduler:
+    """
+    Thread-safe Multi-GPU lane allocator separating Interactive Inference from Heavy Training jobs.
+
+    - On servers with >= 2 GPUs (when EVONET_RESERVE_GPU0_FOR_INFERENCE != 'false'), GPU 0 is
+      reserved exclusively for Inference/vLLM/Chat while GPUs 1..N-1 serve queued training jobs.
+    - Respects explicit EVONET_TRAINING_GPUS (e.g. '1,2,3') for custom topologies.
+    """
+
+    def __init__(
+        self,
+        total_gpus: int = 0,
+        *,
+        reserve_inference_gpu0: Optional[bool] = None,
+        training_gpus: Optional[List[int]] = None,
+    ) -> None:
+        self._cond = threading.Condition()
+        self._allocated: Dict[int, str] = {}
+        self.reconfigure(
+            total_gpus=total_gpus,
+            reserve_inference_gpu0=reserve_inference_gpu0,
+            training_gpus=training_gpus,
+        )
+
+    def reconfigure(
+        self,
+        total_gpus: int = 0,
+        *,
+        reserve_inference_gpu0: Optional[bool] = None,
+        training_gpus: Optional[List[int]] = None,
+    ) -> None:
+        env_sim = os.environ.get("EVONET_SIMULATED_GPUS", "").strip()
+        eff_total = max(0, int(total_gpus))
+        if eff_total == 0 and env_sim.isdigit():
+            eff_total = max(0, int(env_sim))
+
+        if reserve_inference_gpu0 is None:
+            env_res = os.environ.get("EVONET_RESERVE_GPU0_FOR_INFERENCE", "true").strip().lower()
+            reserve_gpu0 = env_res not in ("0", "false", "no")
+        else:
+            reserve_gpu0 = bool(reserve_inference_gpu0)
+
+        explicit_pool: Optional[List[int]] = None
+        if training_gpus is not None:
+            explicit_pool = sorted({int(g) for g in training_gpus if int(g) >= 0})
+        else:
+            env_pool = os.environ.get("EVONET_TRAINING_GPUS", "").strip()
+            if env_pool:
+                parsed: List[int] = []
+                for tok in env_pool.split(","):
+                    tok = tok.strip()
+                    if tok.isdigit():
+                        parsed.append(int(tok))
+                if parsed:
+                    explicit_pool = sorted(set(parsed))
+
+        with self._cond:
+            self._total_gpus = eff_total
+            if explicit_pool is not None:
+                self._training_pool = explicit_pool
+                max_idx = max(eff_total, (max(explicit_pool) + 1) if explicit_pool else 0)
+                self._total_gpus = max_idx
+                self._inference_reserved = [i for i in range(max_idx) if i not in explicit_pool]
+            elif eff_total >= 2 and reserve_gpu0:
+                self._inference_reserved = [0]
+                self._training_pool = list(range(1, eff_total))
+            elif eff_total >= 1:
+                self._inference_reserved = []
+                self._training_pool = list(range(eff_total))
+            else:
+                self._inference_reserved = []
+                self._training_pool = []
+            self._cond.notify_all()
+
+    @property
+    def training_pool_size(self) -> int:
+        with self._cond:
+            return len(self._training_pool)
+
+    def acquire(self, job_id: str, *, cancel_check: Optional[Callable[[], bool]] = None) -> Optional[int]:
+        """Acquire an exclusive training GPU index for `job_id` (returns None on CPU-only hosts)."""
+        with self._cond:
+            if not self._training_pool:
+                return None
+            while True:
+                if cancel_check and cancel_check():
+                    return None
+                for gid in self._training_pool:
+                    if gid not in self._allocated:
+                        self._allocated[gid] = job_id
+                        return gid
+                self._cond.wait(timeout=0.25)
+
+    def release(self, job_id: str) -> Optional[int]:
+        """Release any GPU currently assigned to `job_id`."""
+        with self._cond:
+            freed: Optional[int] = None
+            for gid, owner_jid in list(self._allocated.items()):
+                if owner_jid == job_id:
+                    self._allocated.pop(gid, None)
+                    freed = gid
+            if freed is not None:
+                self._cond.notify_all()
+            return freed
+
+    def status(self) -> Dict[str, Any]:
+        with self._cond:
+            free = [g for g in self._training_pool if g not in self._allocated]
+            return {
+                "total_gpus": self._total_gpus,
+                "inference_reserved_gpus": list(self._inference_reserved),
+                "training_pool_gpus": list(self._training_pool),
+                "allocated": {str(k): v for k, v in self._allocated.items()},
+                "free_training_gpus": free,
+                "lane_separation_active": bool(self._inference_reserved and self._training_pool),
+            }
+
+
 class JobContext:
-    """Handle passed into background job functions to report logs, metrics, and cancellation."""
+    """Handle passed into background job functions to report logs, metrics, GPU lane, and cancellation."""
 
     def __init__(self, manager: "JobManager", job_id: str) -> None:
         self._manager = manager
         self.job_id = job_id
+        self.assigned_gpu_id: Optional[int] = None
 
     def log(self, message: str) -> None:
         self._manager.append_log(self.job_id, message)
@@ -142,6 +261,14 @@ class JobManager:
         "cloud_backup",
         "cloud_restore",
     })
+    _GPU_JOB_TYPES = frozenset({
+        "training",
+        "alignment",
+        "eval",
+        "benchmark",
+        "merge",
+        "merge_lora",
+    })
     _TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "interrupted"})
 
     def __init__(
@@ -149,12 +276,14 @@ class JobManager:
         max_jobs: int = 200,
         storage_path: Optional[Path] = None,
         max_concurrent_heavy_jobs: Optional[int] = None,
+        gpu_scheduler: Optional[GPUScheduler] = None,
     ) -> None:
         self._jobs: Dict[str, JobRecord] = {}
         self._order: List[str] = []
         self._lock = threading.RLock()
         self._max_jobs = max(1, int(max_jobs))
         self._storage_path = Path(storage_path) if storage_path else None
+        self.gpu_scheduler = gpu_scheduler or GPUScheduler(total_gpus=0)
         heavy_cap = max_concurrent_heavy_jobs
         if heavy_cap is None:
             try:
@@ -164,6 +293,20 @@ class JobManager:
         self._max_concurrent_heavy_jobs = max(1, int(heavy_cap))
         self._heavy_sem = threading.Semaphore(self._max_concurrent_heavy_jobs)
         self._load_persisted()
+
+    def configure_gpu_scheduler(
+        self,
+        total_gpus: int,
+        *,
+        reserve_inference_gpu0: Optional[bool] = None,
+        training_gpus: Optional[List[int]] = None,
+    ) -> Dict[str, Any]:
+        self.gpu_scheduler.reconfigure(
+            total_gpus=total_gpus,
+            reserve_inference_gpu0=reserve_inference_gpu0,
+            training_gpus=training_gpus,
+        )
+        return self.gpu_scheduler.status()
 
     def _load_persisted(self) -> None:
         if not self._storage_path or not self._storage_path.exists():
@@ -255,9 +398,11 @@ class JobManager:
 
         ctx = JobContext(self, job_id)
         is_heavy = job_type in self._HEAVY_JOB_TYPES
+        needs_gpu_lane = job_type in self._GPU_JOB_TYPES
 
         def _runner() -> None:
             acquired = False
+            gpu_assigned: Optional[int] = None
             if is_heavy:
                 if not self._heavy_sem.acquire(blocking=False):
                     ctx.log(
@@ -267,6 +412,17 @@ class JobManager:
                     self._heavy_sem.acquire()
                 acquired = True
             try:
+                if needs_gpu_lane and self.gpu_scheduler.training_pool_size > 0:
+                    gpu_assigned = self.gpu_scheduler.acquire(
+                        job_id,
+                        cancel_check=lambda: self.is_cancelled(job_id),
+                    )
+                    if gpu_assigned is not None:
+                        ctx.assigned_gpu_id = gpu_assigned
+                        with self._lock:
+                            record.params["assigned_gpu_id"] = gpu_assigned
+                            record.params["cuda_visible_devices"] = str(gpu_assigned)
+                        ctx.log(f"GPU Scheduler assigned dedicated GPU #{gpu_assigned} (CUDA_VISIBLE_DEVICES={gpu_assigned})")
                 with self._lock:
                     if record.cancel_requested:
                         record.status = "cancelled"
@@ -306,6 +462,8 @@ class JobManager:
                         ctx.log(tb)
                         self._persist()
             finally:
+                if gpu_assigned is not None:
+                    self.gpu_scheduler.release(job_id)
                 if acquired:
                     self._heavy_sem.release()
 

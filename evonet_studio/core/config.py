@@ -27,6 +27,7 @@ class StudioConfig:
     outputs_dir: Path = field(default_factory=lambda: Path("outputs"))
     data_dir: Path = field(default_factory=lambda: Path("data"))
     offline_mode: bool = False
+    low_memory_mode: bool = False
     default_host: str = "0.0.0.0"
     default_port: int = 7860
     api_server_port: int = 8000
@@ -47,6 +48,26 @@ class StudioConfig:
         mac_num = f"{uuid.getnode():012X}"
         return "-".join(mac_num[i : i + 2] for i in range(0, 12, 2))
 
+    @staticmethod
+    def detect_available_ram_gb() -> float:
+        """Best-effort cross-platform detection of available system RAM in GB (0.0 if unknown)."""
+        try:
+            import psutil  # type: ignore
+
+            return round(float(psutil.virtual_memory().available) / (1024.0**3), 2)
+        except Exception:
+            pass
+        try:
+            meminfo = Path("/proc/meminfo")
+            if meminfo.is_file():
+                for ln in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if ln.startswith("MemAvailable:"):
+                        kb = int(ln.split()[1])
+                        return round(kb / (1024.0 * 1024.0), 2)
+        except Exception:
+            pass
+        return 0.0
+
     def __post_init__(self) -> None:
         self.base_dir = Path(self.base_dir).resolve()
         if not self.outputs_dir.is_absolute():
@@ -55,6 +76,13 @@ class StudioConfig:
             self.data_dir = (self.base_dir / self.data_dir).resolve()
         if os.environ.get("EVONET_OFFLINE", "").lower() in ("1", "true", "yes"):
             self.offline_mode = True
+        low_mem_env = os.environ.get("EVONET_LOW_MEMORY", "").strip().lower()
+        if low_mem_env in ("1", "true", "yes"):
+            self.low_memory_mode = True
+        elif low_mem_env == "auto":
+            avail_gb = self.detect_available_ram_gb()
+            if 0.0 < avail_gb < 3.5:
+                self.low_memory_mode = True
         self.ensure_directories()
 
     @property

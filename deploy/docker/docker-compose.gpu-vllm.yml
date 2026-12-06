@@ -1,0 +1,85 @@
+# ==============================================================================
+# EvoNet-Studio Enterprise — Dedicated GPU SME Stack (Gateway + vLLM / Ollama Sidecar)
+# Isolates GPU VRAM in dedicated inference containers while EvoNet Enterprise enforces
+# Global RBAC, 2FA/TOTP, Auto PII Masking (Decree 13/2023), Multi-Tenant RAG & FinOps.
+#
+# Usage (vLLM on NVIDIA GPU):
+#   docker compose -f deploy/docker/docker-compose.gpu-vllm.yml up -d
+# Usage (Ollama GPU sidecar instead of vLLM):
+#   docker compose -f deploy/docker/docker-compose.gpu-vllm.yml --profile ollama up -d
+# ==============================================================================
+services:
+  evonet-enterprise:
+    image: ${EVONET_ENTERPRISE_IMAGE:-ghcr.io/phonghhd/evonet-enterprise:v2}
+    container_name: evonet-enterprise-gateway
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - EVONET_ENTERPRISE_PORT=8080
+      - EVONET_LICENSE_FILE=/app/license/license.key
+      - EVONET_ALLOW_PRIVATE_OUTBOUND=true
+      - EVONET_ADMIN_PASSWORD=${EVONET_ADMIN_PASSWORD:?Set EVONET_ADMIN_PASSWORD in .env}
+      - EVONET_MASTER_KEY=${EVONET_MASTER_KEY:-}
+      - EVONET_AUDIT_HMAC_KEY=${EVONET_AUDIT_HMAC_KEY:-}
+      - EVONET_METRICS_TOKEN=${EVONET_METRICS_TOKEN:-}
+    volumes:
+      - ./license:/app/license:ro
+      - evonet_gpu_data:/app/data
+      - evonet_gpu_outputs:/app/outputs
+    networks:
+      - evonet-gpu-internal
+
+  vllm:
+    image: vllm/vllm-openai:latest
+    container_name: evonet-vllm-engine
+    restart: unless-stopped
+    command:
+      - "--model"
+      - "${VLLM_MODEL:-Qwen/Qwen2.5-7B-Instruct}"
+      - "--max-model-len"
+      - "${VLLM_MAX_MODEL_LEN:-8192}"
+      - "--gpu-memory-utilization"
+      - "${VLLM_GPU_MEM_UTIL:-0.85}"
+      - "--api-key"
+      - "${VLLM_INTERNAL_API_KEY:-evonet-vllm-local-key}"
+    environment:
+      - HUGGING_FACE_HUB_TOKEN=${HF_TOKEN:-}
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${VLLM_GPU_ID:-0}"]
+              capabilities: [gpu]
+    networks:
+      - evonet-gpu-internal
+
+  ollama:
+    profiles: ["ollama"]
+    image: ollama/ollama:latest
+    container_name: evonet-ollama-engine
+    restart: unless-stopped
+    volumes:
+      - ollama_models:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    networks:
+      - evonet-gpu-internal
+
+volumes:
+  evonet_gpu_data:
+  evonet_gpu_outputs:
+  hf_cache:
+  ollama_models:
+
+networks:
+  evonet-gpu-internal:
+    driver: bridge

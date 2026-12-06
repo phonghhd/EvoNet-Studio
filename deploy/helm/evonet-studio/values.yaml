@@ -37,7 +37,33 @@ env:
   EVONET_PORTAL_URL: "https://evonet-studio-portal.founder-27e.workers.dev"
 
 # Reference an existing Kubernetes Secret holding EVONET_ADMIN_PASSWORD, EVONET_MASTER_KEY, EVONET_AUDIT_HMAC_KEY, EVONET_METRICS_TOKEN, EVONET_LICENSE_PUBLIC_KEY
+# When ha.enabled=true, also include EVONET_DATABASE_URL, EVONET_REDIS_URL, EVONET_QDRANT_API_KEY, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
 existingSecret: ""
+
+# Tier 3 High-Availability Multi-Replica Cluster Mode (Active-Active RollingUpdate + Shared Postgres/Redis/Qdrant/S3)
+ha:
+  enabled: false
+  vectorBackend: "vaidb" # "vaidb" (single-node) | "qdrant" | "pgvector"
+  qdrantUrl: ""
+  s3Bucket: ""
+  s3EndpointUrl: ""
+  pdb:
+    enabled: true
+    minAvailable: 1
+
+# Dedicated GPU Worker Pool separated from horizontally-scaled CPU API pods (Tier 3)
+gpuWorker:
+  enabled: false
+  replicas: 1
+  imageTag: "v2-gpu"
+  gpuCount: 2
+  resources:
+    requests:
+      cpu: 2000m
+      memory: 8Gi
+    limits:
+      cpu: 8000m
+      memory: 32Gi
 
 persistence:
   enabled: true
