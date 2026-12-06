@@ -58,13 +58,21 @@ def _check_ip_allowed(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, *, allo
     # Unwrap IPv4-mapped IPv6 addresses (e.g. ::ffff:169.254.169.254 or ::ffff:127.0.0.1)
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
-    if ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
-        raise ValueError(f"Blocked {field_name} IP range '{ip}' (SSRF protection).")
-    # Explicitly block AWS/GCP/Azure IMDS and IPv6 EC2 metadata even if allow_private is enabled
+    # Explicitly block AWS/GCP/Azure/Alibaba IMDS and IPv6 EC2 metadata even if allow_private is enabled
     if str(ip) in ("169.254.169.254", "100.100.100.200", "fd00:ec2::254"):
         raise ValueError(f"Blocked {field_name} cloud metadata IP '{ip}' (SSRF protection).")
-    if not allow_private and (ip.is_loopback or ip.is_private):
-        raise ValueError(f"Blocked {field_name} private/loopback IP '{ip}' (SSRF protection).")
+    if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        raise ValueError(f"Blocked {field_name} IP range '{ip}' (SSRF protection).")
+    # Note: In Python's ipaddress module, IPv6 loopback '::1' has is_reserved=True (RFC 4291 ::/8).
+    # Handle loopback explicitly before is_reserved so localhost/::1 works when allow_private=True.
+    if ip.is_loopback:
+        if not allow_private:
+            raise ValueError(f"Blocked {field_name} loopback IP '{ip}' (SSRF protection).")
+        return
+    if ip.is_reserved:
+        raise ValueError(f"Blocked {field_name} reserved IP range '{ip}' (SSRF protection).")
+    if not allow_private and ip.is_private:
+        raise ValueError(f"Blocked {field_name} private IP '{ip}' (SSRF protection).")
 
 
 def validate_outbound_url(
