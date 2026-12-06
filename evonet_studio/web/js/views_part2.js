@@ -16,7 +16,7 @@ import {
   streamPostSSE,
   toast,
   withToastError,
-} from "./api.js?v=2.7";
+} from "./api.js?v=2.10";
 
 // =========================================================================
 // VIEW 4: RAG STUDIO (.vaidb HNSW + GRAPHRAG + RAGAS + WORKSPACES)
@@ -578,7 +578,7 @@ export async function renderAgents(root) {
                 <option value="Ollama">Ollama</option>
               </select>
             </div>
-            <div><label>Model</label><input type="text" id="opt-model" value="gemini-2.0-flash" /></div>
+            <div><label>Model</label><input type="text" id="opt-model" value="gemini-2.5-flash" /></div>
             <div><label>API Key</label><input type="password" id="opt-key" /></div>
           </div>
           <div class="field">
@@ -611,7 +611,7 @@ export async function renderAgents(root) {
                 <label>Tool-Calling Format</label>
                 <select id="ag-fmt">
                   <option value="ChatML">ChatML (&lt;|im_start|&gt;)</option>
-                  <option value="Llama-3-Instruct">Llama-3-Instruct (&lt;|start_header_id|&gt;)</option>
+                  <option value="Llama-3-Instruct">Llama 4 / Llama 3.3 Instruct (&lt;|start_header_id|&gt;)</option>
                   <option value="OpenAI-JSON">OpenAI-JSON (response_format: json_object)</option>
                 </select>
               </div>
@@ -1587,7 +1587,7 @@ export async function renderDeploy(root) {
               </div>
               <div>
                 <label>Judge Model</label>
-                <input type="text" id="ev-jmodel" list="ev-jmodels-list" value="gemini-2.0-flash" />
+                <input type="text" id="ev-jmodel" list="ev-jmodels-list" value="gemini-2.5-flash" />
                 <datalist id="ev-jmodels-list"></datalist>
               </div>
               <div><label>API Key</label><input type="password" id="ev-jkey" placeholder="Chỉ cần cho Cloud" /></div>
@@ -1696,7 +1696,7 @@ export async function renderDeploy(root) {
         <!-- Restored #1: LoRA Merging -->
         <div class="card">
           <h3>🔀 1. Gộp LoRA vào Base Model (LoRA Merging)</h3>
-          <div class="field"><label>Base Model (HuggingFace ID hoặc Path)</label><input type="text" id="mg-base" placeholder="VD: unsloth/Qwen2.5-3B-Instruct" /></div>
+          <div class="field"><label>Base Model (HuggingFace ID hoặc Path)</label><input type="text" id="mg-base" placeholder="VD: unsloth/Qwen3-4B-unsloth-bnb-4bit" /></div>
           <div class="form-row">
             <div><label>LoRA Adapter Path</label><input type="text" id="mg-lora" value="outputs/evonet_model" /></div>
             <div><label>Merged Output Directory</label><input type="text" id="mg-out" value="outputs/merged_model" /></div>
@@ -2427,4 +2427,737 @@ aider --model openai/${model}`;
   });
 
   await Promise.all([refreshReg(), refreshEdgeHub(), refreshStorage(), refreshSrv()]);
+}
+
+// =========================================================================
+// VIEW 8: AI MODEL RUNNER & PLAYGROUND (HF Base / Fine-Tuned / LoRA / Ollama / Cloud)
+// =========================================================================
+export async function renderPlayground(root) {
+  root.innerHTML = `
+    <div class="hw-hero-strip" id="pg-hero-bar">
+      <div style="min-width:0;">
+        <div style="display:flex;align-items:center;gap:0.55rem;flex-wrap:wrap;">
+          <strong style="font-size:0.96rem;">✨ Trạm Chạy Model AI (Model Runner)</strong>
+          <span class="chip chip-ok" id="pg-active-model-chip">Đang nạp: Edge Default</span>
+          <span class="chip chip-info" id="pg-active-lora-chip" style="display:none;"></span>
+        </div>
+        <div class="hw-pills" id="pg-cap-pills" style="margin-top:0.42rem;">
+          <span class="chip chip-info">Đang kiểm tra năng lực chạy cục bộ...</span>
+        </div>
+      </div>
+      <div class="btn-row" style="margin:0;">
+        <button type="button" class="btn btn-sm btn-outline" id="btn-pg-refresh">🔄 Quét lại Model</button>
+        <button type="button" class="btn btn-sm btn-warn" id="btn-pg-unload">🧹 Gỡ Model khỏi RAM/VRAM</button>
+        <button type="button" class="btn btn-sm btn-outline" id="btn-pg-to-chat">💬 Mở Chat Đa phiên</button>
+      </div>
+    </div>
+
+    <div class="playground-grid">
+      <!-- LEFT: Unified 4-Source Model Picker -->
+      <div class="card pg-picker-card" style="margin-bottom:0;">
+        <div class="subtabs" id="pg-source-tabs" style="margin-bottom:0.8rem;">
+          <button type="button" class="subtab-btn active" data-sub="pg-hf">🤗 Hugging Face</button>
+          <button type="button" class="subtab-btn" data-sub="pg-local">🎯 Fine-Tune &amp; LoRA</button>
+          <button type="button" class="subtab-btn" data-sub="pg-engine">💻 Ollama / Edge</button>
+          <button type="button" class="subtab-btn" data-sub="pg-cloud">☁️ Cloud API</button>
+        </div>
+
+        <!-- Tab 1: Hugging Face Base Models (2025-2026) + Optional LoRA Overlay -->
+        <div class="subpanel active" id="sub-pg-hf">
+          <div id="pg-hf-env-banner" style="display:none;margin-bottom:0.7rem;"></div>
+          <div class="field" style="margin-bottom:0.5rem;">
+            <input type="search" id="pg-hf-search" placeholder="Tìm Qwen3, Gemma 3, Llama 4, DeepSeek-R1, Phi-4, Mistral..." />
+          </div>
+          <div class="pg-filter-chips" id="pg-hf-families" style="margin-bottom:0.65rem;"></div>
+          <div class="pg-model-list" id="pg-hf-list">
+            <div class="empty-state">Đang tải danh mục model 2025–2026...</div>
+          </div>
+
+          <div class="surface-box" style="margin-top:0.75rem;">
+            <div class="field">
+              <label>Hugging Face Model ID (hoặc tự nhập Repo ID)</label>
+              <input type="text" id="pg-hf-model-id" value="Qwen/Qwen3-4B" placeholder="VD: Qwen/Qwen3-8B, google/gemma-3-4b-it" />
+            </div>
+            <div class="form-row">
+              <div>
+                <label>Lượng tử hóa (Quantization)</label>
+                <select id="pg-hf-quant">
+                  <option value="auto">Auto (4-bit NF4 trên GPU / CPU)</option>
+                  <option value="4bit">4-bit NF4 (Tiết kiệm VRAM nhất)</option>
+                  <option value="8bit">8-bit (Cân bằng chất lượng)</option>
+                  <option value="bf16">BF16 (GPU Ampere/Hopper+)</option>
+                  <option value="fp16">FP16 (GPU 16-bit)</option>
+                  <option value="cpu">CPU (Không dùng GPU)</option>
+                </select>
+              </div>
+              <div>
+                <label>Ghép thêm LoRA Adapter (tùy chọn)</label>
+                <select id="pg-hf-lora-sel">
+                  <option value="">-- Không ghép LoRA (Chạy Base) --</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label>Hugging Face Token (tùy chọn cho Llama 4 / Gemma 3)</label>
+              <input type="password" id="pg-hf-token" placeholder="hf_... (bỏ trống với Qwen3 / DeepSeek công khai)" />
+            </div>
+            <button type="button" class="btn btn-ok" id="btn-pg-load-hf" style="width:100%;">⚡ Nạp &amp; Chạy Model Hugging Face</button>
+          </div>
+        </div>
+
+        <!-- Tab 2: User's Fine-Tuned Models, LoRA Adapters & Model Registry -->
+        <div class="subpanel" id="sub-pg-local">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.45rem;">
+            <strong style="font-size:0.84rem;">🧩 LoRA / DoRA Adapters đã huấn luyện</strong>
+            <span class="chip chip-info" id="pg-lora-count">0</span>
+          </div>
+          <div class="pg-model-list pg-model-list-sm" id="pg-lora-list" style="margin-bottom:0.75rem;">
+            <div class="empty-state">Đang quét outputs/...</div>
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.45rem;">
+            <strong style="font-size:0.84rem;">📦 Fine-Tuned Checkpoints &amp; GGUF</strong>
+            <span class="chip chip-info" id="pg-ft-count">0</span>
+          </div>
+          <div class="pg-model-list pg-model-list-sm" id="pg-ft-list" style="margin-bottom:0.75rem;"></div>
+
+          <div id="pg-reg-wrap" style="display:none;margin-bottom:0.75rem;">
+            <strong style="font-size:0.84rem;display:block;margin-bottom:0.4rem;">🏷️ Model Registry (@production / @staging)</strong>
+            <div id="pg-reg-list" class="pg-model-list pg-model-list-sm"></div>
+          </div>
+
+          <div class="surface-box">
+            <div style="font-weight:700;font-size:0.82rem;margin-bottom:0.45rem;">🔧 Nạp thủ công Checkpoint / LoRA bất kỳ</div>
+            <div class="field">
+              <label>Đường dẫn Model hoặc Base Model ID</label>
+              <input type="text" id="pg-man-base" placeholder="VD: outputs/evonet_model hoặc Qwen/Qwen3-8B" />
+            </div>
+            <div class="field">
+              <label>Đường dẫn LoRA Adapter (để trống nếu là full/GGUF model)</label>
+              <input type="text" id="pg-man-lora" placeholder="VD: outputs/my_lora_adapter" />
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-ok btn-sm" id="btn-pg-load-manual">⚡ Nạp &amp; Chạy ngay</button>
+              <button type="button" class="btn btn-outline btn-sm" id="btn-pg-goto-train">🚀 Đi tới Huấn luyện</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 3: Local Ollama / LM Studio / vLLM / Zero-GPU Edge -->
+        <div class="subpanel" id="sub-pg-engine">
+          <div class="surface-box" style="margin-bottom:0.75rem;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;flex-wrap:wrap;margin-bottom:0.45rem;">
+              <strong style="font-size:0.84rem;">⚡ Chạy ngay không cần GPU (Edge Zero-GPU)</strong>
+              <button type="button" class="btn btn-sm btn-ok" id="btn-pg-load-edge">▶️ Dùng Edge Default</button>
+            </div>
+            <p class="subtitle" style="margin:0;">Hoạt động 100% Offline trên mọi laptop, hỗ trợ kết hợp RAG .vaidb tức thì.</p>
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem;">
+            <strong style="font-size:0.84rem;">🔍 Máy chủ cục bộ đang chạy (Ollama / LM Studio / vLLM)</strong>
+            <button type="button" class="btn btn-sm btn-outline" id="btn-pg-scan-rt">🔍 Quét ngay</button>
+          </div>
+          <div id="pg-rt-detected" style="margin-bottom:0.75rem;">
+            <div class="empty-state" style="padding:0.8rem;">Nhấn "Quét ngay" để tự tìm Ollama / LM Studio / vLLM trên máy.</div>
+          </div>
+
+          <strong style="font-size:0.84rem;display:block;margin-bottom:0.45rem;">🦙 Gợi ý Ollama 2025–2026 mới nhất</strong>
+          <div class="pg-model-list pg-model-list-sm" id="pg-ollama-catalog"></div>
+        </div>
+
+        <!-- Tab 4: Cloud Frontier APIs (2025-2026) -->
+        <div class="subpanel" id="sub-pg-cloud">
+          <div class="pg-model-list pg-model-list-sm" id="pg-cloud-list" style="margin-bottom:0.75rem;"></div>
+          <div class="surface-box">
+            <div class="form-row">
+              <div>
+                <label>Nhà cung cấp</label>
+                <select id="pg-cl-prov">
+                  <option value="gemini">Google Gemini (2.5 Flash / Pro)</option>
+                  <option value="openai">OpenAI (GPT-4.1 / o4-mini / o3)</option>
+                  <option value="openai_compat">OpenAI-Compatible (DeepSeek / OpenRouter)</option>
+                </select>
+              </div>
+              <div>
+                <label>Model ID</label>
+                <input type="text" id="pg-cl-model" value="gemini-2.5-flash" />
+              </div>
+            </div>
+            <div class="field">
+              <label>Base URL (tự điền cho DeepSeek / OpenRouter)</label>
+              <input type="text" id="pg-cl-url" placeholder="Để trống nếu dùng Gemini / OpenAI chính chủ" />
+            </div>
+            <div class="field">
+              <label>API Key (lưu an toàn)</label>
+              <input type="password" id="pg-cl-key" placeholder="Nhập API Key hoặc để trống nếu đã lưu..." />
+            </div>
+            <button type="button" class="btn btn-ok" id="btn-pg-load-cloud" style="width:100%;">☁️ Kết nối &amp; Chạy Cloud Model</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT: Live Streaming Inference Playground -->
+      <div class="card pg-runner-card" style="margin-bottom:0;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.55rem;">
+          <h3 style="margin:0;">🚀 Suy luận &amp; Kiểm thử Trực tiếp (Streaming Playground)</h3>
+          <div style="display:flex;gap:0.4rem;align-items:center;">
+            <span class="chip chip-info" id="pg-speed-chip">Sẵn sàng</span>
+            <button type="button" class="btn btn-sm btn-outline" id="btn-pg-clear">🗑️ Xóa hội thoại</button>
+          </div>
+        </div>
+
+        <!-- Quick Role Presets -->
+        <div class="pg-filter-chips" id="pg-role-presets" style="margin-bottom:0.65rem;">
+          <button type="button" class="pg-chip active" data-preset="general">🤖 Trợ lý đa năng</button>
+          <button type="button" class="pg-chip" data-preset="coder">💻 Lập trình viên</button>
+          <button type="button" class="pg-chip" data-preset="reasoning">🧠 Suy luận sâu</button>
+          <button type="button" class="pg-chip" data-preset="translate">🌐 Dịch thuật</button>
+          <button type="button" class="pg-chip" data-preset="summarize">📄 Tóm tắt</button>
+          <button type="button" class="pg-chip" data-preset="rag">📚 Hỏi đáp RAG</button>
+        </div>
+
+        <details class="ent-disclosure" style="margin-top:0;margin-bottom:0.65rem;">
+          <summary>⚙️ System Prompt &amp; Tham số Sinh văn bản (Temperature, Top-P, Max Tokens)</summary>
+          <div class="ent-disclosure-body">
+            <div class="field">
+              <label>System Prompt</label>
+              <textarea id="pg-sysprompt" rows="2" placeholder="Nhập vai trò cho AI...">Bạn là trợ lý AI chuyên nghiệp, trả lời chính xác, rõ ràng và súc tích bằng Markdown.</textarea>
+            </div>
+            <div class="form-row" style="grid-template-columns: repeat(4, minmax(0, 1fr));">
+              <div><label>Temperature</label><input type="number" id="pg-temp" value="0.7" min="0" max="2" step="0.1" /></div>
+              <div><label>Top-P</label><input type="number" id="pg-topp" value="0.9" min="0.05" max="1" step="0.05" /></div>
+              <div><label>Max Tokens</label><input type="number" id="pg-maxtok" value="1024" min="32" max="8192" step="64" /></div>
+              <div><label>Rep. Penalty</label><input type="number" id="pg-rep" value="1.1" min="1.0" max="2.0" step="0.05" /></div>
+            </div>
+          </div>
+        </details>
+
+        <div class="check-row" style="margin-bottom:0.55rem;">
+          <label class="check-label"><input type="checkbox" id="pg-rag" /> 📚 Bật RAG Kho tri thức .vaidb</label>
+          <label class="check-label"><input type="checkbox" id="pg-memgpt" /> 🧠 Bật Bộ nhớ dài hạn MemGPT</label>
+          <label class="check-label"><input type="checkbox" id="pg-speed" checked /> ⚡ Đo tốc độ tokens/sec</label>
+        </div>
+
+        <div class="chat-box" id="pg-chat-box" style="height:410px;">
+          <div class="msg msg-bot">Chọn một model ở bảng bên trái (Hugging Face Base 2025–2026, Fine-Tuned / LoRA của bạn, Ollama hoặc Cloud API) rồi nhập câu hỏi bên dưới để chạy thử ngay!</div>
+        </div>
+
+        <div class="form-row" style="grid-template-columns: 1fr auto;margin-top:0.55rem;align-items:end;">
+          <textarea id="pg-input" rows="2" placeholder="Nhập câu hỏi hoặc yêu cầu kiểm thử model (Enter để chạy, Shift+Enter xuống dòng)..." style="margin:0;resize:vertical;"></textarea>
+          <button type="button" class="btn btn-ok" id="btn-pg-send" style="height:100%;min-height:44px;">🚀 Chạy suy luận</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  bindSubtabs(root);
+
+  const ROLE_PROMPTS = {
+    general: "Bạn là trợ lý AI chuyên nghiệp, trả lời chính xác, rõ ràng và súc tích bằng Markdown.",
+    coder: "Bạn là kỹ sư phần mềm cao cấp. Viết mã sạch, an toàn, có chú thích ngắn gọn và giải thích giải pháp rõ ràng.",
+    reasoning: "Hãy suy luận từng bước thật chặt chẽ, kiểm chứng logic và trình bày kết luận rõ ràng.",
+    translate: "Bạn là biên dịch viên chuyên nghiệp. Dịch tự nhiên, chuẩn thuật ngữ chuyên ngành và giữ nguyên ngữ cảnh.",
+    summarize: "Tóm tắt nội dung thành các gạch đầu dòng ngắn gọn, nổi bật các ý chính và con số quan trọng.",
+    rag: "Trả lời trung thực dựa trên tài liệu nội bộ RAG được cung cấp và nêu rõ nguồn trích dẫn.",
+  };
+
+  let catalogData = { hf_models: [], ollama_models: [], cloud_models: {}, capabilities: {} };
+  let inventoryData = { lora_adapters: [], finetuned_models: [], registry_models: [] };
+  let activeFamily = "ALL";
+  let pgHistory = [];
+  let isStreaming = false;
+
+  const updateActiveBadge = (loadedInfo, cfgInfo) => {
+    const badge = root.querySelector("#pg-active-model-chip");
+    const loraChip = root.querySelector("#pg-active-lora-chip");
+    const backend = (loadedInfo && loadedInfo.backend && loadedInfo.backend !== "none")
+      ? loadedInfo.backend
+      : (cfgInfo && cfgInfo.backend) || "edge";
+    const model = (loadedInfo && loadedInfo.model) || (cfgInfo && cfgInfo.model_path) || "micro-core-edge";
+    if (badge) badge.textContent = `Đang nạp: ${model} (${backend})`;
+    if (loraChip) {
+      if (loadedInfo && loadedInfo.lora_path) {
+        loraChip.textContent = `🧩 LoRA: ${loadedInfo.lora_path}`;
+        loraChip.style.display = "inline-flex";
+      } else {
+        loraChip.style.display = "none";
+      }
+    }
+  };
+
+  const renderHfList = () => {
+    const q = (root.querySelector("#pg-hf-search").value || "").trim().toLowerCase();
+    const listEl = root.querySelector("#pg-hf-list");
+    const curSel = root.querySelector("#pg-hf-model-id").value.trim();
+    const models = (catalogData.hf_models || []).filter((m) => {
+      if (activeFamily !== "ALL" && m.family !== activeFamily) return false;
+      if (!q) return true;
+      return `${m.id} ${m.name} ${m.family} ${m.desc} ${(m.tags || []).join(" ")}`.toLowerCase().includes(q);
+    });
+    if (!models.length) {
+      listEl.innerHTML = `<div class="empty-state" style="padding:1rem;">Không tìm thấy model khớp bộ lọc. Bạn vẫn có thể nhập trực tiếp Repo ID bất kỳ ở ô bên dưới!</div>`;
+      return;
+    }
+    listEl.innerHTML = models
+      .map(
+        (m) => `
+        <button type="button" class="pg-model-card ${m.id === curSel ? "selected" : ""}" data-hf-id="${esc(m.id)}">
+          <div class="pg-mc-head">
+            <strong>${esc(m.name)}</strong>
+            <div style="display:flex;gap:0.25rem;flex-wrap:wrap;">
+              <span class="chip chip-info chip-compact">${esc(m.params)}</span>
+              <span class="chip chip-ok chip-compact">~${esc(m.vram_4bit_gb)} GB</span>
+            </div>
+          </div>
+          <div class="pg-mc-id"><code>${esc(m.id)}</code> • ${esc(m.context)} ctx</div>
+          <div class="pg-mc-desc">${esc(m.desc)}</div>
+          <div class="pg-mc-tags">${(m.tags || []).map((tg) => `<span class="pg-tag">${esc(tg)}</span>`).join("")}</div>
+        </button>`
+      )
+      .join("");
+    listEl.querySelectorAll(".pg-model-card").forEach((card) => {
+      card.onclick = () => {
+        const id = card.dataset.hfId;
+        root.querySelector("#pg-hf-model-id").value = id;
+        listEl.querySelectorAll(".pg-model-card").forEach((c) => c.classList.toggle("selected", c.dataset.hfId === id));
+      };
+    });
+  };
+
+  const renderInventoryLists = () => {
+    const loras = inventoryData.lora_adapters || [];
+    const fts = inventoryData.finetuned_models || [];
+    const regs = inventoryData.registry_models || [];
+
+    root.querySelector("#pg-lora-count").textContent = String(loras.length);
+    root.querySelector("#pg-ft-count").textContent = String(fts.length);
+
+    // Populate optional LoRA dropdown in HF tab
+    const loraSel = root.querySelector("#pg-hf-lora-sel");
+    if (loraSel) {
+      const prev = loraSel.value;
+      loraSel.innerHTML = `<option value="">-- Không ghép LoRA (Chạy Base) --</option>` +
+        loras.map((l) => `<option value="${esc(l.path)}">${esc(l.name)} (${esc(l.base_model || l.kind)})</option>`).join("");
+      if (prev) loraSel.value = prev;
+    }
+
+    const loraEl = root.querySelector("#pg-lora-list");
+    if (!loras.length) {
+      loraEl.innerHTML = `<div class="empty-state" style="padding:0.85rem;">Chưa có LoRA adapter nào trong <code>outputs/</code>. Hãy huấn luyện 1 model ở tab Huấn luyện!</div>`;
+    } else {
+      loraEl.innerHTML = loras
+        .map(
+          (l) => `
+          <div class="pg-model-card">
+            <div class="pg-mc-head">
+              <strong>🧩 ${esc(l.name)}</strong>
+              <span class="chip chip-info chip-compact">${esc(l.size_mb)} MB</span>
+            </div>
+            <div class="pg-mc-id"><code>${esc(l.path)}</code>${l.lora_r ? ` • r=${esc(l.lora_r)}` : ""}</div>
+            ${l.base_model ? `<div class="pg-mc-desc">Base: <code>${esc(l.base_model)}</code></div>` : ""}
+            <div class="btn-row" style="margin-top:0.45rem;">
+              <button type="button" class="btn btn-sm btn-ok pg-btn-run-lora" data-path="${esc(l.path)}" data-base="${esc(l.base_model || "")}" data-backend="${esc(l.backend || "transformers")}">⚡ Chạy LoRA này</button>
+            </div>
+          </div>`
+        )
+        .join("");
+      loraEl.querySelectorAll(".pg-btn-run-lora").forEach((b) => {
+        b.onclick = withToastError(async () => {
+          const isPeft = b.dataset.backend === "transformers" && b.dataset.base;
+          await loadSelectedModel({
+            backend: isPeft ? "transformers" : b.dataset.backend,
+            model_path: isPeft ? b.dataset.base : b.dataset.path,
+            lora_path: isPeft ? b.dataset.path : "",
+            quantization: root.querySelector("#pg-hf-quant").value,
+            hf_token: root.querySelector("#pg-hf-token").value.trim(),
+          });
+        });
+      });
+    }
+
+    const ftEl = root.querySelector("#pg-ft-list");
+    if (!fts.length) {
+      ftEl.innerHTML = `<div class="empty-state" style="padding:0.85rem;">Chưa có checkpoint đã merge hoặc tệp <code>.gguf</code> trong <code>outputs/</code>.</div>`;
+    } else {
+      ftEl.innerHTML = fts
+        .map(
+          (m) => `
+          <div class="pg-model-card">
+            <div class="pg-mc-head">
+              <strong>📦 ${esc(m.name)}</strong>
+              <span class="chip chip-ok chip-compact">${esc(m.kind)} • ${esc(m.size_mb)} MB</span>
+            </div>
+            <div class="pg-mc-id"><code>${esc(m.path)}</code></div>
+            <div class="btn-row" style="margin-top:0.45rem;">
+              <button type="button" class="btn btn-sm btn-ok pg-btn-run-ft" data-path="${esc(m.path)}" data-backend="${esc(m.backend || "edge")}">⚡ Nạp &amp; Chạy</button>
+            </div>
+          </div>`
+        )
+        .join("");
+      ftEl.querySelectorAll(".pg-btn-run-ft").forEach((b) => {
+        b.onclick = withToastError(async () => {
+          await loadSelectedModel({
+            backend: b.dataset.backend,
+            model_path: b.dataset.path,
+            quantization: root.querySelector("#pg-hf-quant").value,
+          });
+        });
+      });
+    }
+
+    const regWrap = root.querySelector("#pg-reg-wrap");
+    const regEl = root.querySelector("#pg-reg-list");
+    if (regs.length) {
+      regWrap.style.display = "block";
+      regEl.innerHTML = regs
+        .map(
+          (r) => `
+          <div class="pg-model-card">
+            <div class="pg-mc-head">
+              <strong>🏷️ ${esc(r.name)}</strong>
+              <span class="chip chip-info chip-compact">${esc(r.run_ref)}</span>
+            </div>
+            <div class="btn-row" style="margin-top:0.4rem;">
+              <button type="button" class="btn btn-sm btn-ok pg-btn-run-reg" data-ref="${esc(r.run_ref)}">⚡ Chạy bản Registry</button>
+            </div>
+          </div>`
+        )
+        .join("");
+      regEl.querySelectorAll(".pg-btn-run-reg").forEach((b) => {
+        b.onclick = withToastError(async () => {
+          await loadSelectedModel({ backend: "auto", model_path: b.dataset.ref });
+        });
+      });
+    } else {
+      regWrap.style.display = "none";
+    }
+  };
+
+  const renderOllamaAndCloud = () => {
+    const ollEl = root.querySelector("#pg-ollama-catalog");
+    ollEl.innerHTML = (catalogData.ollama_models || [])
+      .map(
+        (m) => `
+        <div class="pg-model-card">
+          <div class="pg-mc-head">
+            <strong>🦙 ${esc(m.id)}</strong>
+            <span class="chip chip-info chip-compact">${esc(m.size)}</span>
+          </div>
+          <div class="pg-mc-desc">${esc(m.desc)}</div>
+          <div class="btn-row" style="margin-top:0.4rem;">
+            <button type="button" class="btn btn-sm btn-ok pg-btn-use-ollama" data-id="${esc(m.id)}">⚡ Kết nối Ollama</button>
+            <button type="button" class="btn btn-sm btn-outline pg-btn-copy-pull" data-cmd="ollama pull ${esc(m.id)}">📋 Copy lệnh pull</button>
+          </div>
+        </div>`
+      )
+      .join("");
+    ollEl.querySelectorAll(".pg-btn-use-ollama").forEach((b) => {
+      b.onclick = withToastError(async () => {
+        await loadSelectedModel({ backend: "ollama", model_path: b.dataset.id, base_url: "http://127.0.0.1:11434" });
+      });
+    });
+    ollEl.querySelectorAll(".pg-btn-copy-pull").forEach((b) => {
+      b.onclick = () => copyText(b.dataset.cmd, "Ollama pull");
+    });
+
+    const clEl = root.querySelector("#pg-cloud-list");
+    const clMap = catalogData.cloud_models || {};
+    const allCloud = [
+      ...(clMap.gemini || []).map((x) => ({ ...x, prov: "gemini", icon: "✨" })),
+      ...(clMap.openai || []).map((x) => ({ ...x, prov: "openai", icon: "🤖" })),
+      ...(clMap.openai_compat || []).map((x) => ({ ...x, prov: "openai_compat", icon: "🌐" })),
+    ];
+    clEl.innerHTML = allCloud
+      .map(
+        (c) => `
+        <button type="button" class="pg-model-card pg-cloud-opt" data-prov="${esc(c.prov)}" data-id="${esc(c.id)}" data-url="${esc(c.base_url || "")}">
+          <div class="pg-mc-head">
+            <strong>${c.icon} ${esc(c.id)}</strong>
+            <span class="chip chip-info chip-compact">${esc(c.prov)}</span>
+          </div>
+          <div class="pg-mc-desc">${esc(c.label || "")}</div>
+        </button>`
+      )
+      .join("");
+    clEl.querySelectorAll(".pg-cloud-opt").forEach((b) => {
+      b.onclick = () => {
+        root.querySelector("#pg-cl-prov").value = b.dataset.prov;
+        root.querySelector("#pg-cl-model").value = b.dataset.id;
+        root.querySelector("#pg-cl-url").value = b.dataset.url || "";
+        clEl.querySelectorAll(".pg-cloud-opt").forEach((x) => x.classList.toggle("selected", x === b));
+      };
+    });
+  };
+
+  const loadSelectedModel = async (payload) => {
+    const speedChip = root.querySelector("#pg-speed-chip");
+    if (speedChip) speedChip.textContent = "⏳ Đang nạp model...";
+    try {
+      const r = await apiPost("/api/chat/load", {
+        save_config: true,
+        system_prompt: root.querySelector("#pg-sysprompt").value.trim(),
+        temperature: Number(root.querySelector("#pg-temp").value) || 0.7,
+        max_tokens: Number(root.querySelector("#pg-maxtok").value) || 1024,
+        ...payload,
+      });
+      updateActiveBadge(r.loaded, r.config);
+      if (speedChip) speedChip.textContent = "✅ Sẵn sàng chạy";
+      toast(r.status || "Đã nạp model thành công!", "ok");
+    } catch (err) {
+      if (speedChip) speedChip.textContent = "⚠️ Nạp thất bại";
+      toast(err.message || "Không thể nạp model", "error");
+      throw err;
+    }
+  };
+
+  const refreshAll = async () => {
+    const [cat, inv] = await Promise.all([apiGet("/api/models/catalog"), apiGet("/api/models/inventory")]);
+    catalogData = cat || {};
+    inventoryData = inv || {};
+    updateActiveBadge(inv.loaded, inv.config);
+
+    // Capability badges
+    const cap = cat.capabilities || {};
+    const pillsEl = root.querySelector("#pg-cap-pills");
+    pillsEl.innerHTML = `
+      <span class="chip ${cap.cuda_available ? "chip-ok" : "chip-warn"} chip-compact">${cap.cuda_available ? `🎮 GPU: ${esc(cap.cuda_device || "CUDA")}` : "💻 CPU / Edge Mode"}</span>
+      <span class="chip ${cap.can_run_hf_local ? "chip-ok" : "chip-warn"} chip-compact">🤗 HF Transformers: ${cap.can_run_hf_local ? "OK" : "Chưa cài"}</span>
+      <span class="chip ${cap.can_run_lora_local ? "chip-ok" : "chip-warn"} chip-compact">🧩 PEFT LoRA: ${cap.can_run_lora_local ? "OK" : "Chưa cài"}</span>
+      <span class="chip chip-info chip-compact">📦 Local Models: ${inv.total_local_models ?? 0}</span>
+    `;
+
+    const envBanner = root.querySelector("#pg-hf-env-banner");
+    if (!cap.can_run_hf_local) {
+      envBanner.style.display = "block";
+      envBanner.innerHTML = `
+        <div class="surface-box" style="border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.08);padding:0.65rem 0.78rem;">
+          <div style="font-size:0.79rem;font-weight:700;margin-bottom:0.25rem;">💡 Chưa cài PyTorch / Transformers trên máy này</div>
+          <div class="subtitle" style="font-size:0.75rem;line-height:1.45;">
+            Để chạy trực tiếp model Hugging Face + LoRA cục bộ, cài gói: <code>${esc(cap.install_cmd || "pip install transformers accelerate peft bitsandbytes")}</code>.
+            Hoặc dùng ngay tab <strong>Ollama / Edge</strong> hoặc <strong>Cloud API</strong> (không cần GPU)!
+          </div>
+        </div>
+      `;
+    } else {
+      envBanner.style.display = "none";
+    }
+
+    // Build HF family filter chips
+    const families = ["ALL", ...Array.from(new Set((cat.hf_models || []).map((m) => m.family)))];
+    const famEl = root.querySelector("#pg-hf-families");
+    famEl.innerHTML = families
+      .map((f) => `<button type="button" class="pg-chip ${f === activeFamily ? "active" : ""}" data-fam="${esc(f)}">${f === "ALL" ? "Tất cả (2025–2026)" : esc(f)}</button>`)
+      .join("");
+    famEl.querySelectorAll(".pg-chip").forEach((b) => {
+      b.onclick = () => {
+        activeFamily = b.dataset.fam;
+        famEl.querySelectorAll(".pg-chip").forEach((x) => x.classList.toggle("active", x.dataset.fam === activeFamily));
+        renderHfList();
+      };
+    });
+
+    renderHfList();
+    renderInventoryLists();
+    renderOllamaAndCloud();
+  };
+
+  // Wire role preset chips
+  root.querySelectorAll("#pg-role-presets .pg-chip").forEach((b) => {
+    b.onclick = () => {
+      const k = b.dataset.preset;
+      root.querySelectorAll("#pg-role-presets .pg-chip").forEach((x) => x.classList.toggle("active", x === b));
+      if (ROLE_PROMPTS[k]) root.querySelector("#pg-sysprompt").value = ROLE_PROMPTS[k];
+      if (k === "rag") root.querySelector("#pg-rag").checked = true;
+    };
+  });
+
+  root.querySelector("#pg-hf-search").addEventListener("input", renderHfList);
+  root.querySelector("#btn-pg-refresh").onclick = withToastError(refreshAll);
+  root.querySelector("#btn-pg-to-chat").onclick = () => window.evoApp && window.evoApp.navigate("agents");
+  root.querySelector("#btn-pg-goto-train").onclick = () => window.evoApp && window.evoApp.navigate("training");
+
+  root.querySelector("#btn-pg-unload").onclick = withToastError(async () => {
+    const r = await apiPost("/api/models/unload", {});
+    updateActiveBadge({ backend: "none", model: "micro-core-edge" }, null);
+    toast(`RAM: ${r.ram_used_before_gb} → ${r.ram_used_after_gb} GB`, "ok");
+  });
+
+  root.querySelector("#btn-pg-load-hf").onclick = withToastError(async () => {
+    const modelId = root.querySelector("#pg-hf-model-id").value.trim();
+    if (!modelId) return toast("Vui lòng chọn hoặc nhập Hugging Face Model ID.", "warn");
+    await loadSelectedModel({
+      backend: "transformers",
+      model_path: modelId,
+      lora_path: root.querySelector("#pg-hf-lora-sel").value.trim(),
+      quantization: root.querySelector("#pg-hf-quant").value,
+      hf_token: root.querySelector("#pg-hf-token").value.trim(),
+    });
+  });
+
+  root.querySelector("#btn-pg-load-manual").onclick = withToastError(async () => {
+    const base = root.querySelector("#pg-man-base").value.trim();
+    const lora = root.querySelector("#pg-man-lora").value.trim();
+    if (!base && !lora) return toast("Nhập đường dẫn Model hoặc LoRA Adapter trước.", "warn");
+    await loadSelectedModel({
+      backend: lora ? "transformers" : "auto",
+      model_path: base || lora,
+      lora_path: base ? lora : "",
+      quantization: root.querySelector("#pg-hf-quant").value,
+      hf_token: root.querySelector("#pg-hf-token").value.trim(),
+    });
+  });
+
+  root.querySelector("#btn-pg-load-edge").onclick = withToastError(async () => {
+    await loadSelectedModel({ backend: "edge", model_path: "micro-core-edge" });
+  });
+
+  root.querySelector("#btn-pg-scan-rt").onclick = withToastError(async () => {
+    const box = root.querySelector("#pg-rt-detected");
+    box.innerHTML = `<div class="subtitle">⏳ Đang quét Ollama (11434), LM Studio (1234), vLLM (8000)...</div>`;
+    const disc = await apiGet("/api/system/discover-runtimes");
+    const found = (disc.runtimes || []).filter((r) => r.reachable);
+    if (!found.length) {
+      box.innerHTML = `<div class="empty-state" style="padding:0.75rem;">Chưa thấy Ollama / LM Studio / vLLM đang chạy cục bộ. Chọn model ở danh mục bên dưới hoặc chạy <code>ollama serve</code>.</div>`;
+      return;
+    }
+    box.innerHTML = found
+      .map(
+        (rt) => `
+        <div class="pg-model-card" style="border-color:rgba(16,185,129,0.45);">
+          <div class="pg-mc-head">
+            <strong>🟢 ${esc(rt.name)}</strong>
+            <span class="chip chip-ok chip-compact">${rt.model_count} model • ${rt.latency_ms}ms</span>
+          </div>
+          <div class="btn-row" style="margin-top:0.4rem;flex-wrap:wrap;">
+            ${(rt.models || []).slice(0, 8).map((m) => `<button type="button" class="btn btn-sm btn-ok pg-btn-rt-m" data-be="${esc(rt.chat_backend)}" data-url="${esc(rt.base_url)}" data-id="${esc(m.id)}">⚡ ${esc(m.id)}</button>`).join("") || `<span class="subtitle">Chưa có model nào được pull.</span>`}
+          </div>
+        </div>`
+      )
+      .join("");
+    box.querySelectorAll(".pg-btn-rt-m").forEach((b) => {
+      b.onclick = withToastError(async () => {
+        await loadSelectedModel({ backend: b.dataset.be, model_path: b.dataset.id, base_url: b.dataset.url });
+      });
+    });
+  });
+
+  root.querySelector("#btn-pg-load-cloud").onclick = withToastError(async () => {
+    const prov = root.querySelector("#pg-cl-prov").value;
+    const model = root.querySelector("#pg-cl-model").value.trim();
+    if (!model) return toast("Nhập Model ID trước.", "warn");
+    await loadSelectedModel({
+      backend: prov,
+      provider: prov === "openai_compat" ? "openai" : prov,
+      model_path: model,
+      base_url: root.querySelector("#pg-cl-url").value.trim(),
+      api_key: root.querySelector("#pg-cl-key").value.trim(),
+    });
+  });
+
+  // Format <think>...</think> reasoning blocks nicely for Qwen3 & DeepSeek-R1
+  const renderAssistantOutput = (rawText) => {
+    const thinkMatch = String(rawText || "").match(/<think>([\s\S]*?)(?:<\/think>|$)/i);
+    if (!thinkMatch) return renderMarkdown(rawText || "");
+    const thought = thinkMatch[1].trim();
+    const rest = String(rawText).replace(thinkMatch[0], "").trim();
+    return `
+      <details class="pg-think-box" open>
+        <summary>🧠 Quá trình suy luận (&lt;think&gt;)</summary>
+        <div class="pg-think-body">${renderMarkdown(thought)}</div>
+      </details>
+      ${rest ? renderMarkdown(rest) : ""}
+    `;
+  };
+
+  root.querySelector("#btn-pg-clear").onclick = () => {
+    pgHistory = [];
+    root.querySelector("#pg-chat-box").innerHTML =
+      `<div class="msg msg-bot">Đã làm mới phiên kiểm thử. Nhập câu hỏi mới ở bên dưới!</div>`;
+    root.querySelector("#pg-speed-chip").textContent = "Sẵn sàng";
+  };
+
+  const sendPlaygroundPrompt = async () => {
+    if (isStreaming) return;
+    const inp = root.querySelector("#pg-input");
+    const msg = (inp.value || "").trim();
+    if (!msg) return;
+    inp.value = "";
+    isStreaming = true;
+    const sendBtn = root.querySelector("#btn-pg-send");
+    const box = root.querySelector("#pg-chat-box");
+    const speedChip = root.querySelector("#pg-speed-chip");
+    sendBtn.disabled = true;
+    speedChip.textContent = "⏳ Đang suy luận...";
+
+    const uDiv = document.createElement("div");
+    uDiv.className = "msg msg-user";
+    uDiv.textContent = msg;
+    box.appendChild(uDiv);
+
+    const bDiv = document.createElement("div");
+    bDiv.className = "msg msg-bot";
+    bDiv.innerHTML = `<div class="md-body"><span class="subtitle">⏳ Đang sinh phản hồi...</span></div>`;
+    box.appendChild(bDiv);
+    box.scrollTop = box.scrollHeight;
+
+    const t0 = performance.now();
+    let finalAnswer = "";
+    let citations = [];
+    try {
+      await streamPostSSE(
+        "/api/chat/stream",
+        {
+          message: msg,
+          history: pgHistory.slice(-12),
+          enable_memgpt: root.querySelector("#pg-memgpt").checked,
+          enable_rag: root.querySelector("#pg-rag").checked,
+          show_speed: root.querySelector("#pg-speed").checked,
+          system_prompt: root.querySelector("#pg-sysprompt").value.trim(),
+          temperature: Number(root.querySelector("#pg-temp").value) || 0.7,
+          top_p: Number(root.querySelector("#pg-topp").value) || 0.9,
+          max_tokens: Number(root.querySelector("#pg-maxtok").value) || 1024,
+          repetition_penalty: Number(root.querySelector("#pg-rep").value) || 1.1,
+        },
+        {
+          onChunk: (d) => {
+            if (d.text !== undefined) {
+              finalAnswer = d.text;
+              bDiv.innerHTML = `<div class="md-body">${renderAssistantOutput(finalAnswer)}</div>`;
+              box.scrollTop = box.scrollHeight;
+            }
+          },
+          onDone: (d) => {
+            if (d.text !== undefined) finalAnswer = d.text;
+            citations = d.citations || [];
+          },
+        }
+      );
+      const sec = Math.max(0.05, (performance.now() - t0) / 1000);
+      const estTok = Math.max(1, Math.round(finalAnswer.split(/\s+/).length * 1.3));
+      speedChip.textContent = `⚡ ${(estTok / sec).toFixed(1)} tok/s • ${sec.toFixed(1)}s`;
+      bDiv.innerHTML =
+        `<div class="md-body">${renderAssistantOutput(finalAnswer || "(Trống)")}</div>` +
+        (citations.length ? renderCitationsHtml(citations) : "");
+      bindMarkdownCopyButtons(bDiv);
+      pgHistory.push({ role: "user", content: msg }, { role: "assistant", content: finalAnswer });
+    } catch (err) {
+      speedChip.textContent = "⚠️ Lỗi suy luận";
+      bDiv.innerHTML = `<div class="md-body" style="color:var(--danger);">❌ ${esc(err.message)}</div>`;
+      toast(err.message, "error");
+    } finally {
+      isStreaming = false;
+      sendBtn.disabled = false;
+      box.scrollTop = box.scrollHeight;
+    }
+  };
+
+  root.querySelector("#btn-pg-send").onclick = sendPlaygroundPrompt;
+  root.querySelector("#pg-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendPlaygroundPrompt();
+    }
+  });
+
+  await refreshAll();
 }

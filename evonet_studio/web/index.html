@@ -1,63 +1,80 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="vi" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>EvoNet-Studio Pro — Powered by vietnamese-ai v31.3.0</title>
-  <link rel="stylesheet" href="/static/css/studio.css?v=2.7" />
+  <title>EvoNet-Studio Pro — Nền tảng LLMOps &amp; AI Nội bộ</title>
+  <link rel="stylesheet" href="/static/css/studio.css?v=2.10" />
 </head>
 <body>
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
   <div class="app-shell">
     <!-- Sidebar Navigation -->
     <aside class="sidebar" id="sidebar">
       <div class="brand">
-        <div class="brand-logo">EV</div>
+        <div class="brand-logo" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+            <path d="M12 2L20.66 7V17L12 22L3.34 17V7L12 2Z" stroke="white" stroke-width="1.9" stroke-linejoin="round"/>
+            <path d="M12 7L16.5 9.6V14.8L12 17.4L7.5 14.8V9.6L12 7Z" fill="white" fill-opacity="0.92"/>
+          </svg>
+        </div>
         <div class="brand-text">
           <h1>EvoNet-Studio</h1>
           <span class="badge-sub" id="framework-badge">vietnamese-ai v31.3.0</span>
         </div>
+        <button type="button" class="icon-btn sidebar-collapse-btn" id="btn-collapse-sidebar" data-i18n-title="topbar.collapse_sidebar" title="Thu gọn / Mở rộng thanh bên">⇔</button>
       </div>
 
-      <nav class="side-nav" id="side-nav">
-        <button class="nav-item active" data-view="overview">
+      <nav class="side-nav" id="side-nav" aria-label="Điều hướng chính">
+        <div class="nav-group-label" data-i18n="nav.group.workspace">Không gian làm việc</div>
+        <button class="nav-item active" data-view="overview" data-i18n-title="nav.overview" title="Tổng quan & Giám sát">
           <span class="nav-icon">📊</span>
-          <span class="nav-label">Tổng quan &amp; Giám sát</span>
+          <span class="nav-label" data-i18n="nav.overview">Tổng quan &amp; Giám sát</span>
         </button>
-        <button class="nav-item" data-view="data">
-          <span class="nav-icon">🧬</span>
-          <span class="nav-label">Dữ liệu &amp; Data Defense</span>
+        <button class="nav-item" data-view="playground" data-i18n-title="nav.playground" title="Sử dụng Model AI">
+          <span class="nav-icon">✨</span>
+          <span class="nav-label" data-i18n="nav.playground">Sử dụng Model AI</span>
         </button>
-        <button class="nav-item" data-view="training">
-          <span class="nav-icon">🚀</span>
-          <span class="nav-label">Huấn luyện &amp; Căn chỉnh</span>
-        </button>
-        <button class="nav-item" data-view="rag">
-          <span class="nav-icon">📚</span>
-          <span class="nav-label">RAG Studio &amp; .vaidb</span>
-        </button>
-        <button class="nav-item" data-view="agents">
+        <button class="nav-item" data-view="agents" data-i18n-title="nav.agents" title="Chat AI, Agents & Workflow DAG">
           <span class="nav-icon">🤖</span>
-          <span class="nav-label">Chat, Agents &amp; DAG</span>
+          <span class="nav-label" data-i18n="nav.agents">Chat, Agents &amp; DAG</span>
         </button>
-        <button class="nav-item" data-view="deploy">
+        <button class="nav-item" data-view="rag" data-i18n-title="nav.rag" title="RAG Studio & Kho tri thức .vaidb">
+          <span class="nav-icon">📚</span>
+          <span class="nav-label" data-i18n="nav.rag">RAG Studio &amp; .vaidb</span>
+        </button>
+
+        <div class="nav-group-label" data-i18n="nav.group.models">Dữ liệu &amp; Mô hình</div>
+        <button class="nav-item" data-view="data" data-i18n-title="nav.data" title="Dữ liệu & Data Defense">
+          <span class="nav-icon">🧬</span>
+          <span class="nav-label" data-i18n="nav.data">Dữ liệu &amp; Data Defense</span>
+        </button>
+        <button class="nav-item" data-view="training" data-i18n-title="nav.training" title="Huấn luyện & Căn chỉnh">
+          <span class="nav-icon">🚀</span>
+          <span class="nav-label" data-i18n="nav.training">Huấn luyện &amp; Căn chỉnh</span>
+        </button>
+        <button class="nav-item" data-view="deploy" data-i18n-title="nav.deploy" title="Eval Gate, Registry & Deploy">
           <span class="nav-icon">⚡</span>
-          <span class="nav-label">Eval Gate, Registry &amp; Deploy</span>
+          <span class="nav-label" data-i18n="nav.deploy">Eval Gate, Registry &amp; Deploy</span>
         </button>
-        <button class="nav-item" data-view="enterprise" id="nav-enterprise" style="display:none;">
+
+        <div class="nav-group-label" id="nav-group-ent" data-i18n="nav.group.enterprise" style="display:none;">Quản trị Doanh nghiệp</div>
+        <button class="nav-item" data-view="enterprise" id="nav-enterprise" style="display:none;" data-i18n-title="nav.enterprise" title="Enterprise Admin">
           <span class="nav-icon">🏢</span>
-          <span class="nav-label">Enterprise Admin</span>
+          <span class="nav-label" data-i18n="nav.enterprise">Enterprise Admin</span>
         </button>
       </nav>
 
       <div class="sidebar-footer">
-        <a id="upgrade-ent-link" class="btn btn-sm btn-outline" href="https://evonet-studio-portal.founder-27e.workers.dev/#plans" target="_blank" rel="noopener noreferrer" style="width:100%;margin-bottom:0.4rem;text-decoration:none;display:none;">
-          🏢 Nâng cấp Pro / Enterprise
+        <a id="upgrade-ent-link" class="btn btn-sm btn-glow" href="https://evonet-studio-portal.founder-27e.workers.dev/#plans" target="_blank" rel="noopener noreferrer" data-i18n="sidebar.upgrade" style="width:100%;margin-bottom:0.42rem;text-decoration:none;display:none;">
+          ✨ Nâng cấp Pro / Enterprise
         </a>
-        <a id="portal-account-link" class="btn btn-sm btn-outline" href="https://evonet-studio-portal.founder-27e.workers.dev/account" target="_blank" rel="noopener noreferrer" style="width:100%;margin-bottom:0.4rem;text-decoration:none;display:none;">
+        <a id="portal-account-link" class="btn btn-sm btn-outline" href="https://evonet-studio-portal.founder-27e.workers.dev/account" target="_blank" rel="noopener noreferrer" data-i18n="sidebar.account" style="width:100%;margin-bottom:0.42rem;text-decoration:none;display:none;">
           👤 Tài khoản &amp; Quản lý máy
         </a>
-        <button id="open-license-modal-btn" class="btn btn-sm btn-outline" type="button" style="width:100%;margin-bottom:0.65rem;display:none;opacity:0.86;font-size:0.78rem;">
-          🔑 Nạp license.key / Cài Runtime
+        <button id="open-license-modal-btn" class="btn btn-sm btn-outline" type="button" data-i18n="sidebar.license" style="width:100%;margin-bottom:0.65rem;display:none;font-size:0.78rem;">
+          🔑 Nạp license.key / Runtime
         </button>
         <div class="pill-row">
           <span class="status-dot online"></span>
@@ -72,53 +89,103 @@
       <header class="topbar">
         <div class="topbar-left">
           <button class="icon-btn mobile-only" id="toggle-sidebar-btn" title="Menu">☰</button>
-          <div>
+          <div class="topbar-titles">
             <h2 id="view-title">Tổng quan &amp; Giám sát Hệ thống</h2>
-            <p class="subtitle" id="view-subtitle">Lõi điều phối LLMOps thuần vietnamese-ai v31.3.0</p>
+            <p class="subtitle" id="view-subtitle">Theo dõi phần cứng, sức khỏe hệ thống và điều phối trợ lý AI cục bộ</p>
           </div>
         </div>
         <div class="topbar-right">
-          <span class="chip chip-info" id="user-role-chip" style="display:none;"></span>
-          <span class="chip chip-info" id="active-jobs-chip">Jobs đang chạy: 0</span>
-          <span class="chip chip-ok" id="server-state-chip">API Server: Offline</span>
-          <button class="btn btn-outline btn-sm" id="global-refresh-btn">🔄 Làm mới</button>
+          <button type="button" class="cmdk-trigger" id="btn-open-cmdk" title="Ctrl+K">
+            <span class="cmdk-ico">🔍</span>
+            <span class="cmdk-label" data-i18n="topbar.search">Tìm nhanh…</span>
+            <kbd>Ctrl K</kbd>
+          </button>
+
+          <div class="topbar-status-group">
+            <span class="chip chip-info chip-compact" id="user-role-chip" style="display:none;"></span>
+            <span class="chip chip-info chip-compact" id="active-jobs-chip">Jobs đang chạy: 0</span>
+            <span class="chip chip-ok chip-compact" id="server-state-chip">API: Offline</span>
+          </div>
+
+          <div class="topbar-tool-group" role="toolbar" aria-label="Studio utilities">
+            <div class="lang-wrap" id="lang-wrap">
+              <button type="button" class="tool-btn lang-btn" id="btn-lang-toggle" aria-haspopup="true" aria-expanded="false" data-i18n-title="topbar.lang_title" title="Chọn ngôn ngữ giao diện">
+                <span class="lang-flag" id="lang-current-flag">🇻🇳</span>
+                <span class="lang-code" id="lang-current-code">VI</span>
+                <span class="lang-caret">▾</span>
+              </button>
+              <div class="lang-menu" id="lang-menu" role="menu" aria-label="Languages"></div>
+            </div>
+            <span class="tool-sep" aria-hidden="true"></span>
+            <button type="button" class="tool-btn" id="btn-theme-toggle" title="Chuyển giao diện Sáng / Tối">☀️</button>
+            <span class="tool-sep" aria-hidden="true"></span>
+            <button type="button" class="tool-btn" id="global-refresh-btn" data-i18n-title="topbar.refresh" title="Làm mới">🔄</button>
+          </div>
         </div>
       </header>
 
       <main class="content" id="view-container">
-        <div class="loading-box">Đang khởi tạo EvoNet-Studio Pro...</div>
+        <div class="loading-box">
+          <div class="skeleton-pulse" style="width:220px;height:14px;margin:0 auto 0.65rem;"></div>
+          <div data-i18n="loading.init">Đang khởi tạo EvoNet-Studio Pro...</div>
+        </div>
       </main>
+    </div>
+  </div>
+
+  <!-- Command Palette Quick Jump (Ctrl+K / Cmd+K) -->
+  <div id="cmdk-modal" class="modal-backdrop" style="display:none;" role="dialog" aria-modal="true" aria-label="Command Palette">
+    <div class="cmdk-card">
+      <div class="cmdk-search-row">
+        <span class="cmdk-search-icon">🔍</span>
+        <input type="text" id="cmdk-input" autocomplete="off" data-i18n-placeholder="cmdk.placeholder" placeholder="Tìm trang, công cụ hoặc thao tác nhanh (VD: chat, ollama, doctor, backup, 2fa, english)..." />
+        <kbd>Esc</kbd>
+      </div>
+      <div class="cmdk-list" id="cmdk-list"></div>
+      <div class="cmdk-foot">
+        <span><kbd>↑</kbd><kbd>↓</kbd> <span data-i18n="cmdk.move">Di chuyển</span></span>
+        <span><kbd>Enter</kbd> <span data-i18n="cmdk.select">Chọn</span></span>
+        <span><kbd>Esc</kbd> <span data-i18n="cmdk.close">Đóng</span></span>
+      </div>
     </div>
   </div>
 
   <!-- Enterprise SSO Login Overlay (auto-shown only in Enterprise Edition when unauthenticated) -->
   <div id="ent-login-modal" class="modal-backdrop" style="display:none;">
-    <div class="modal-card">
-      <h2>🔐 Đăng nhập EvoNet-Studio Enterprise</h2>
-      <p class="subtitle" style="margin-bottom:0.85rem;">Global RBAC đang bật — đăng nhập bằng <strong>tài khoản EvoNet Portal</strong> (chủ sở hữu bản quyền) hoặc <strong>tài khoản RBAC cục bộ</strong>.</p>
-      <div id="modal-ent-notice" class="chip chip-ok" style="display:none;margin-bottom:0.8rem;white-space:normal;line-height:1.45;padding:0.45rem 0.65rem;border-radius:8px;"></div>
+    <div class="modal-card login-modal-card">
+      <div style="display:flex;align-items:center;gap:0.7rem;margin-bottom:0.65rem;">
+        <div class="brand-logo" style="width:38px;height:38px;font-size:0.95rem;">🔐</div>
+        <div>
+          <h2 style="margin:0;" data-i18n="login.title">Đăng nhập EvoNet-Studio Enterprise</h2>
+          <p class="subtitle" style="margin:0.1rem 0 0;" data-i18n="login.sub">Hỗ trợ tài khoản EvoNet Portal hoặc tài khoản RBAC nội bộ</p>
+        </div>
+      </div>
+      <div id="modal-ent-notice" class="chip chip-ok" style="display:none;margin-bottom:0.8rem;white-space:normal;line-height:1.45;padding:0.5rem 0.7rem;border-radius:9px;"></div>
       <div class="field">
-        <label>Email Portal / Tài khoản RBAC</label>
-        <input type="text" id="modal-ent-user" autocomplete="username" placeholder="email@company.vn hoặc admin@enterprise.com" />
+        <label for="modal-ent-user" data-i18n="login.user">Email Portal / Tài khoản RBAC</label>
+        <input type="text" id="modal-ent-user" autocomplete="username" placeholder="email@company.vn / admin@enterprise.com" />
       </div>
       <div class="field">
-        <label>Mật khẩu</label>
-        <input type="password" id="modal-ent-pass" autocomplete="current-password" placeholder="Mật khẩu Portal hoặc mật khẩu SSO cục bộ..." />
+        <label for="modal-ent-pass" data-i18n="login.pass">Mật khẩu</label>
+        <div class="input-with-btn">
+          <input type="password" id="modal-ent-pass" autocomplete="current-password" placeholder="••••••••" />
+          <button type="button" class="input-eye-btn" id="btn-toggle-modal-pass" title="Show / Hide">👁</button>
+        </div>
       </div>
       <div class="field">
-        <label>Mã xác thực 2FA / TOTP (chỉ nhập nếu tài khoản đã bật 2FA)</label>
-        <input type="text" id="modal-ent-totp" inputmode="numeric" autocomplete="one-time-code" placeholder="6 chữ số Google Authenticator hoặc mã khôi phục..." />
+        <label for="modal-ent-totp" data-i18n="login.totp">Mã xác thực 2FA / TOTP (bỏ trống nếu chưa bật)</label>
+        <input type="text" id="modal-ent-totp" inputmode="numeric" autocomplete="one-time-code" placeholder="000000" />
       </div>
-      <div id="modal-ent-err" class="subtitle" style="color:#f87171;margin-bottom:0.6rem;"></div>
+      <div id="modal-ent-err" class="subtitle" style="color:#f87171;margin-bottom:0.65rem;min-height:1.1em;"></div>
       <div class="btn-row">
-        <button class="btn btn-ok" id="btn-modal-ent-login" style="width:100%;">🔓 Đăng nhập Enterprise SSO</button>
+        <button class="btn btn-ok" id="btn-modal-ent-login" data-i18n="login.submit" style="width:100%;">🔓 Đăng nhập Enterprise SSO</button>
       </div>
       <div id="modal-oidc-wrap" style="display:none;margin-top:0.6rem;">
-        <a id="btn-modal-oidc-login" class="btn btn-outline" href="/api/sso/oidc/login" style="width:100%;text-decoration:none;justify-content:center;">🔐 Đăng nhập bằng SSO Doanh nghiệp (OIDC)</a>
+        <a id="btn-modal-oidc-login" class="btn btn-outline" href="/api/sso/oidc/login" style="width:100%;text-decoration:none;justify-content:center;">🔐 Enterprise SSO (OIDC)</a>
       </div>
-      <div style="margin-top:0.75rem;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;font-size:0.78rem;">
-        <span class="subtitle" style="margin:0;">Hỗ trợ đồng bộ tự động tài khoản chủ sở hữu từ EvoNet Portal.</span>
-        <a id="modal-ent-portal-forgot" href="https://evonet-studio-portal.founder-27e.workers.dev/account" target="_blank" rel="noopener noreferrer" style="color:#c4b5fd;text-decoration:none;font-weight:600;">🔑 Quên mật khẩu Portal?</a>
+      <div style="margin-top:0.85rem;padding-top:0.7rem;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;font-size:0.78rem;">
+        <span class="subtitle" style="margin:0;">EvoNet Portal Sync</span>
+        <a id="modal-ent-portal-forgot" href="https://evonet-studio-portal.founder-27e.workers.dev/account" target="_blank" rel="noopener noreferrer" data-i18n="login.forgot" style="color:var(--primary);text-decoration:none;font-weight:600;">🔑 Quên mật khẩu Portal?</a>
       </div>
     </div>
   </div>
@@ -165,7 +232,7 @@
       <!-- Tab 2: Enterprise Runtime Installation (Cách B Cython Wheel + Cách A Docker GHCR) -->
       <div class="subpanel" id="sub-acc-runtime">
         <div id="acc-runtime-summary" style="margin-bottom:0.75rem;"></div>
-        <div style="border:1px solid var(--border);border-radius:10px;padding:0.85rem;margin-bottom:0.75rem;background:rgba(15,23,42,.45);">
+        <div class="surface-box" style="margin-bottom:0.75rem;">
           <div style="font-weight:700;font-size:0.86rem;margin-bottom:0.35rem;">🐍 Cách B — Cài Enterprise Runtime (Cython <code>.whl</code>) trực tiếp vào Python hiện tại</div>
           <p class="subtitle" style="margin-bottom:0.55rem;">Phù hợp cho Pro Personal / Dùng thử 14 ngày chạy bằng <code>python3 app.py</code> không cần Docker. Hệ thống dùng <code>license.key</code> đã xác thực để tải gói Cython khớp OS/Python từ Portal, kiểm tra SHA-256 và chuyển nóng sang Enterprise.</p>
           <div class="btn-row">
@@ -173,7 +240,7 @@
           </div>
           <div class="console" id="acc-runtime-console" style="margin-top:0.55rem;max-height:150px;">Sẵn sàng cài đặt Enterprise Runtime...</div>
         </div>
-        <div style="border:1px solid var(--border);border-radius:10px;padding:0.85rem;background:rgba(15,23,42,.45);">
+        <div class="surface-box">
           <div style="font-weight:700;font-size:0.86rem;margin-bottom:0.35rem;">🐳 Cách A — Chạy Docker Enterprise (GHCR Image đã biên dịch Cython)</div>
           <div class="console" id="acc-docker-cmd" style="max-height:110px;">docker compose -f docker-compose.enterprise.yml up -d</div>
           <div class="btn-row" style="margin-top:0.55rem;">
@@ -187,8 +254,8 @@
   </div>
 
   <!-- Toast Container -->
-  <div id="toast-container" class="toast-container"></div>
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/js/app.js?v=2.7"></script>
+  <script type="module" src="/static/js/app.js?v=2.10"></script>
 </body>
 </html>

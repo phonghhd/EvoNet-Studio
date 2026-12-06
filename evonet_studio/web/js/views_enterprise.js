@@ -13,7 +13,7 @@ import {
   renderMarkdown,
   setEntToken,
   toast,
-} from "./api.js?v=2.7";
+} from "./api.js?v=2.10";
 
 function formatShortDate(isoStr) {
   if (!isoStr) return "-";
@@ -464,7 +464,7 @@ export async function renderEnterprise(root) {
               <option value="openai">🤖 OpenAI / Compatible (Qua DLP Privacy Proxy)</option>
             </select>
           </div>
-          <div><label>Model đích (Upstream Model ID)</label><input type="text" id="ent-rt-model" value="micro-core-edge" placeholder="VD: qwen2.5:7b, gemini-2.5-flash, gpt-4o-mini" /></div>
+          <div><label>Model đích (Upstream Model ID)</label><input type="text" id="ent-rt-model" value="micro-core-edge" placeholder="VD: qwen3:8b, gemma3:12b, gemini-2.5-flash, gpt-4.1-mini" /></div>
           <div><label>Upstream Base URL (tùy chọn)</label><input type="text" id="ent-rt-url" placeholder="VD: http://localhost:11434 hoặc https://api.openai.com/v1" /></div>
           <div><label>Upstream API Key (lưu 0600, không lộ ra UI)</label><input type="password" id="ent-rt-key" placeholder="Chỉ cần cho Cloud / vLLM có auth..." /></div>
         </div>
@@ -1033,7 +1033,7 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
           </div>
 
           <!-- 1-Click Backup & Restore (Supports AES-256-GCM .evobak) -->
-          <div class="card" style="margin-bottom:0;">
+          <div class="card" style="margin-bottom:0.9rem;">
             <h3>💾 Sao lưu &amp; Khôi phục Toàn bộ Dữ liệu Enterprise (AES-256-GCM / .tar.gz)</h3>
             <p class="subtitle" style="margin-bottom:0.55rem;">Đóng gói an toàn kèm SHA-256 manifest. Nhập mật khẩu bên dưới để mã hóa bản sao lưu bằng <strong>AES-256-GCM (<code>.evobak</code>)</strong>.</p>
             <div class="field" style="margin-bottom:0.5rem;">
@@ -1045,6 +1045,17 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
               <button type="button" class="btn btn-sm btn-danger" id="btn-ent-restore-go">♻️ Khôi phục Backup</button>
             </div>
             <div id="ent-backup-out" class="subtitle" style="margin-top:0.45rem;"></div>
+          </div>
+
+          <!-- Tier 2-3 Cluster HA & GPU Scheduler Status -->
+          <div class="card" style="margin-bottom:0;" id="ent-cluster-card">
+            <h3>
+              <span>☁️ Cụm HA Multi-Pod &amp; GPU Scheduler (Tier 2–3)</span>
+              <button type="button" class="btn btn-sm btn-outline" id="btn-ent-cluster-refresh">🔄 Kiểm tra cụm</button>
+            </h3>
+            <div id="ent-cluster-grid" class="cluster-grid">
+              <div class="cluster-tile"><div class="cluster-tile-lbl">Trạng thái</div><div class="cluster-tile-val">Đang tải...</div></div>
+            </div>
           </div>
         </div>
       </div>
@@ -3450,6 +3461,34 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
     }
   };
 
+  const loadClusterStatus = async () => {
+    const grid = root.querySelector("#ent-cluster-grid");
+    if (!grid || currentRole !== "admin") return;
+    try {
+      const c = await apiGet("/api/enterprise/cluster/status");
+      const gpu = c.gpu_scheduler || {};
+      const tile = (lbl, val, shared) =>
+        `<div class="cluster-tile">
+          <div class="cluster-tile-lbl">${esc(lbl)}</div>
+          <div class="cluster-tile-val">${esc(val)}</div>
+          <span class="chip ${shared ? "chip-ok" : "chip-info"}">${shared ? "Multi-Pod HA" : "Single-Node"}</span>
+        </div>`;
+      grid.innerHTML = [
+        tile("State DB", c.state_backend?.backend || "sqlite_local", Boolean(c.state_backend?.shared_multi_pod)),
+        tile("Coordination", c.coord_backend?.backend || "memory_local", Boolean(c.coord_backend?.shared_multi_pod)),
+        tile("Vector RAG", c.vector_backend?.backend || "vaidb", Boolean(c.vector_backend?.shared_multi_pod)),
+        tile("Artifacts / .evobak", c.artifact_storage?.backend || "local_fs", Boolean(c.artifact_storage?.shared_multi_pod)),
+        `<div class="cluster-tile">
+          <div class="cluster-tile-lbl">GPU Scheduler</div>
+          <div class="cluster-tile-val">${gpu.total_gpus || 0} GPU</div>
+          <span class="chip ${gpu.lane_separation_active ? "chip-ok" : "chip-info"}">${gpu.lane_separation_active ? "Tách làn Infer/Train" : "Shared / CPU"}</span>
+        </div>`,
+      ].join("");
+    } catch (_) {}
+  };
+  const btnClusterRef = root.querySelector("#btn-ent-cluster-refresh");
+  if (btnClusterRef) btnClusterRef.onclick = loadClusterStatus;
+
   const loadAuthorizedEnterpriseData = async () => {
     await loadProfile();
     await loadLicenseAndSecurity();
@@ -3464,7 +3503,8 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
         loadAudit(),
         loadDlpPolicyAndViolations(),
         loadBots(),
-        loadDataConnectors()
+        loadDataConnectors(),
+        loadClusterStatus()
       );
     }
     await Promise.all(tasks);

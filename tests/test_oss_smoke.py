@@ -38,7 +38,14 @@ def test_oss_health_overview_and_static_assets(oss_client):
     assert vietnamese_ai.__version__ == "31.3.0"
     assert client.get("/health").status_code == 200
     assert client.get("/").status_code == 200
-    for asset in ("/static/css/studio.css", "/static/js/api.js", "/static/js/app.js", "/static/js/views_part1.js", "/static/js/views_part2.js"):
+    for asset in (
+        "/static/css/studio.css",
+        "/static/js/api.js",
+        "/static/js/i18n.js",
+        "/static/js/app.js",
+        "/static/js/views_part1.js",
+        "/static/js/views_part2.js",
+    ):
         assert client.get(asset).status_code == 200
 
     ov = client.get("/api/overview").json()
@@ -226,3 +233,64 @@ def test_oss_unsloth_tinh_hoa_recipes_template_grpo_arena_and_storage(oss_client
     del_res = client.delete("/api/deploy/storage", params={"path": first_gguf})
     assert del_res.status_code == 200
     assert del_res.json()["status"] == "deleted"
+
+
+def test_oss_model_runner_catalog_inventory_and_lora_guard(oss_client):
+    """Verify v2.10 AI Model Runner endpoints, 2025-2026 model catalog, local LoRA/FT inventory & LoRA path sandbox."""
+    client, tmp = oss_client
+
+    # 1. Curated 2025-2026 model catalog
+    cat = client.get("/api/models/catalog")
+    assert cat.status_code == 200
+    cdata = cat.json()
+    hf_ids = {m["id"] for m in cdata["hf_models"]}
+    assert "Qwen/Qwen3-8B" in hf_ids
+    assert "google/gemma-3-4b-it" in hf_ids
+    assert "meta-llama/Llama-4-Scout-17B-16E-Instruct" in hf_ids
+    assert "deepseek-ai/DeepSeek-R1-0528-Qwen3-8B" in hf_ids
+    oll_ids = {m["id"] for m in cdata["ollama_models"]}
+    assert "qwen3:8b" in oll_ids and "gemma3:4b" in oll_ids
+    gem_ids = {m["id"] for m in cdata["cloud_models"]["gemini"]}
+    oai_ids = {m["id"] for m in cdata["cloud_models"]["openai"]}
+    assert "gemini-2.5-flash" in gem_ids and "gpt-4.1-mini" in oai_ids
+    assert "can_run_hf_local" in cdata["capabilities"]
+
+    # 2. Training model list leads with modern 2025-2026 models (not legacy phobert)
+    tr_models = client.get("/api/training/models").json()["models"]
+    assert tr_models[0].startswith("Qwen/Qwen3-")
+
+    # 3. Local inventory scans LoRA adapters (adapter_config.json) & Fine-Tuned checkpoints
+    lora_dir = tmp / "outputs" / "my_qwen3_lora"
+    lora_dir.mkdir(parents=True, exist_ok=True)
+    (lora_dir / "adapter_config.json").write_text(
+        json.dumps({"base_model_name_or_path": "Qwen/Qwen3-8B", "r": 16, "lora_alpha": 32, "peft_type": "LORA"}),
+        encoding="utf-8",
+    )
+    ft_dir = tmp / "outputs" / "my_native_ft"
+    ft_dir.mkdir(parents=True, exist_ok=True)
+    (ft_dir / "training_manifest.json").write_text(
+        json.dumps({"model_name": "Qwen/Qwen3-4B", "task": "sft"}),
+        encoding="utf-8",
+    )
+
+    inv = client.get("/api/models/inventory")
+    assert inv.status_code == 200
+    idata = inv.json()
+    assert any(l["name"] == "my_qwen3_lora" and l["base_model"] == "Qwen/Qwen3-8B" for l in idata["lora_adapters"])
+    assert any(m["name"] == "my_native_ft" for m in idata["finetuned_models"])
+
+    # 4. Native fine-tuned checkpoint loads cleanly into Edge/Checkpoint Engine
+    r_load_ft = client.post("/api/chat/load", json={"backend": "auto", "model_path": str(ft_dir)})
+    assert r_load_ft.status_code == 200
+    assert "Edge/Checkpoint" in r_load_ft.json()["status"]
+
+    # 5. Path traversal via lora_path must be rejected (400)
+    r_bad_lora = client.post(
+        "/api/chat/load",
+        json={"backend": "transformers", "model_path": "Qwen/Qwen3-4B", "lora_path": "../../etc/passwd"},
+    )
+    assert r_bad_lora.status_code == 400
+
+    # 6. Model unload frees RAM/VRAM cleanly
+    r_unload = client.post("/api/models/unload")
+    assert r_unload.status_code == 200 and r_unload.json()["status"] == "ok"

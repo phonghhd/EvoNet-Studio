@@ -235,29 +235,29 @@ class MonitorService:
         if max_vram >= 22.0:
             tier = "workstation_24gb_plus"
             label = f"GPU Workstation / Server ({len(gpus)} GPU • {total_vram:.1f} GB VRAM)"
-            rec_models = ["qwen2.5:14b", "qwen2.5:32b-instruct-q4_K_M", "llama3.1:8b"]
+            rec_models = ["qwen3:30b-a3b", "gemma3:27b", "mistral-small3.1"]
             rec_preset = "balanced_dora_16gb"
-            advice = "Đủ lực chạy vLLM/Ollama 14B–32B cục bộ và Fine-tune LoRA/DoRA/GRPO trực tiếp."
+            advice = "Đủ lực chạy vLLM/Ollama Qwen3-30B-A3B / Gemma 3 27B cục bộ và Fine-tune LoRA/DoRA/GRPO trực tiếp."
         elif max_vram >= 14.0:
             tier = "mid_gpu_16gb"
             label = f"GPU Tầm trung ({max_vram:.1f} GB VRAM)"
-            rec_models = ["qwen2.5:7b", "qwen2.5:14b-instruct-q4_K_M", "gemma2:9b"]
+            rec_models = ["qwen3:14b", "gemma3:12b", "deepseek-r1:14b"]
             rec_preset = "balanced_dora_16gb"
-            advice = "Tối ưu cho QLoRA 7B–14B (Chunked CE/GaLore) và Ollama 7B–14B tốc độ cao."
+            advice = "Tối ưu cho QLoRA 8B–14B (Qwen3/Gemma 3/DeepSeek-R1 + Chunked CE/GaLore) và Ollama 12B–14B tốc độ cao."
         elif max_vram >= 6.0:
             tier = "entry_gpu_8gb"
             label = f"GPU Cá nhân ({max_vram:.1f} GB VRAM)"
-            rec_models = ["qwen2.5:7b-instruct-q4_K_M", "qwen2.5:3b", "llama3.2:3b"]
+            rec_models = ["qwen3:8b", "gemma3:4b", "deepseek-r1:8b"]
             rec_preset = "fast_lora_sft_8gb"
-            advice = "Nên dùng preset fast_lora_sft_8gb (4-bit QLoRA + Chunked CE) và Ollama 3B–7B Q4."
+            advice = "Nên dùng preset fast_lora_sft_8gb (4-bit QLoRA + Chunked CE) và Ollama Qwen3 4B–8B / Gemma 3 4B."
         else:
             tier = "cpu_edge"
             label = f"CPU / Edge Laptop ({cpu_cores} cores • {ram_total:.1f} GB RAM)"
-            rec_models = ["qwen2.5:1.5b", "qwen2.5:3b"] if ram_total >= 8.0 else ["qwen2.5:0.5b", "qwen2.5:1.5b"]
+            rec_models = ["qwen3:1.7b", "qwen3:4b", "phi4-mini"] if ram_total >= 8.0 else ["qwen3:0.6b", "qwen3:1.7b"]
             rec_preset = "fast_lora_sft_8gb"
             advice = (
-                "Không có NVIDIA GPU: khuyến nghị nối Ollama cục bộ (1.5B–3B) hoặc dùng Privacy Proxy "
-                "(tự che PII Nghị định 13 trước khi gọi Gemini/OpenAI) cho RAG, Chat và trích xuất tài liệu."
+                "Không có NVIDIA GPU: khuyến nghị nối Ollama cục bộ (Qwen3 0.6B–4B) hoặc dùng Privacy Proxy "
+                "(tự che PII Nghị định 13 trước khi gọi Gemini 2.5 / GPT-4.1) cho RAG, Chat và trích xuất tài liệu."
             )
 
         low_mem_rec = bool((0.0 < ram_total <= 8.5) or (0.0 < ram_avail < 3.5))
@@ -368,7 +368,7 @@ class MonitorService:
             }
             runtimes.append(entry)
             if reachable and best_quick is None:
-                chosen_model = models[0]["id"] if models else ("qwen2.5:3b" if p["id"] == "ollama" else "local-model")
+                chosen_model = models[0]["id"] if models else ("qwen3:4b" if p["id"] == "ollama" else "local-model")
                 best_quick = {
                     "runtime_id": p["id"],
                     "runtime_name": p["name"],

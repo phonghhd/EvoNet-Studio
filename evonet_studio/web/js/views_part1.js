@@ -3,13 +3,14 @@ import {
   apiPost,
   apiUpload,
   bindSubtabs,
+  copyText,
   downloadFile,
   drawLossChart,
   esc,
   streamJobSSE,
   toast,
   withToastError,
-} from "./api.js?v=2.7";
+} from "./api.js?v=2.10";
 
 // =========================================================================
 // VIEW 1: OVERVIEW & SYSTEM MONITOR (+ Quick-Start 3-Step Onboarding Wizard)
@@ -49,11 +50,27 @@ export async function renderOverview(root) {
       <button type="button" class="btn btn-sm btn-outline" id="btn-onb-show">✨ Hiện lại Hướng dẫn Khởi đầu 3 bước</button>
     </div>
 
+    <div class="hw-hero-strip" id="ov-hw-banner">
+      <div style="min-width:0;flex:1 1 320px;">
+        <div class="hw-pills" id="ov-hw-pills">
+          <span class="chip chip-info" id="ov-hw-tier-chip">🖥️ Đang nhận diện phần cứng...</span>
+          <span class="chip chip-ok" id="ov-gpu-lane-chip">⚡ GPU Scheduler</span>
+          <span class="chip chip-info" id="ov-cluster-mode-chip">🏠 Single-Node</span>
+        </div>
+        <div class="subtitle" id="ov-hw-advice" style="margin-top:0.35rem;">Đang phân tích cấu hình tối ưu cho máy của bạn...</div>
+      </div>
+      <div class="btn-row" style="margin-top:0;">
+        <button class="btn btn-sm btn-ok" id="btn-ov-discover-llm">🔍 Quét Ollama / LLM</button>
+        <button class="btn btn-sm btn-outline" id="btn-ov-run-doctor">🩺 Chạy Doctor</button>
+        <button class="btn btn-sm btn-outline" id="btn-ov-free-mem">🧹 Giải phóng RAM</button>
+      </div>
+    </div>
+
     <div class="grid-4" id="ov-kpis">
-      <div class="card"><h3>⚡ CPU Usage</h3><div class="kpi-val" id="kpi-cpu">--%</div><div class="bar-track"><div class="bar-fill" id="bar-cpu" style="width:0%"></div></div><div class="kpi-sub">TheoDoiHeThong (/proc)</div></div>
-      <div class="card"><h3>🧠 RAM Usage</h3><div class="kpi-val" id="kpi-ram">-- GB</div><div class="bar-track"><div class="bar-fill" id="bar-ram" style="width:0%"></div></div><div class="kpi-sub" id="kpi-ram-sub">--%</div></div>
-      <div class="card"><h3>🎮 GPU &amp; VRAM</h3><div class="kpi-val" id="kpi-gpu">--</div><div class="kpi-sub" id="kpi-gpu-sub">TheoDoiGPU (NVML)</div></div>
-      <div class="card"><h3>💰 Cost Engine</h3><div class="kpi-val" id="kpi-cost">$0.00</div><div class="kpi-sub" id="kpi-cost-sub">MayTinhTien (kWh + GPU)</div></div>
+      <div class="card kpi-card"><h3>⚡ CPU Usage</h3><div class="kpi-val" id="kpi-cpu">--%</div><div class="bar-track"><div class="bar-fill" id="bar-cpu" style="width:0%"></div></div><div class="kpi-sub">Theo dõi thời gian thực</div></div>
+      <div class="card kpi-card kpi-accent-ok"><h3>🧠 RAM Usage</h3><div class="kpi-val" id="kpi-ram">-- GB</div><div class="bar-track"><div class="bar-fill" id="bar-ram" style="width:0%"></div></div><div class="kpi-sub" id="kpi-ram-sub">--%</div></div>
+      <div class="card kpi-card kpi-accent-pink"><h3>🎮 GPU &amp; VRAM</h3><div class="kpi-val" id="kpi-gpu">--</div><div class="kpi-sub" id="kpi-gpu-sub">NVML / Edge Mode</div></div>
+      <div class="card kpi-card kpi-accent-warn"><h3>💰 Cost Engine</h3><div class="kpi-val" id="kpi-cost">$0.00</div><div class="kpi-sub" id="kpi-cost-sub">Ước tính điện &amp; GPU</div></div>
     </div>
 
     <div class="grid-asym">
@@ -65,45 +82,86 @@ export async function renderOverview(root) {
         <div class="table-wrap">
           <table>
             <thead><tr><th>Job ID</th><th>Loại</th><th>Trạng thái</th><th>Tiến độ</th><th>Thao tác</th></tr></thead>
-            <tbody id="jobs-tbody"><tr><td colspan="5">Chưa có job nào.</td></tr></tbody>
+            <tbody id="jobs-tbody"><tr><td colspan="5"><div class="empty-state"><div class="empty-state-icon">📭</div>Chưa có tiến trình nền nào đang chạy.</div></td></tr></tbody>
           </table>
         </div>
         <div class="field" style="margin-top:0.85rem;">
           <label>Live Job Logs (SSE)</label>
-          <div class="console" id="ov-job-console">Chọn một Job để theo dõi log trực tiếp...</div>
+          <div class="console" id="ov-job-console">Chọn một Job ở bảng trên để xem log trực tiếp...</div>
         </div>
       </div>
 
       <div class="card">
         <h3>
-          <span>🗺️ Chẩn đoán, Quét LLM cục bộ &amp; Bản đồ v31.3.0</span>
+          <span>🩺 Sức khỏe Hệ thống &amp; LLM cục bộ</span>
           <div class="btn-row" style="margin-top:0;flex-wrap:wrap;">
-            <button class="btn btn-sm btn-ok" id="btn-ov-discover-llm">🔍 Quét Ollama / LLM</button>
-            <button class="btn btn-sm btn-outline" id="btn-ov-run-doctor">🩺 Chạy Doctor</button>
-            <button class="btn btn-sm btn-outline" id="btn-ov-free-mem">🧹 Giải phóng RAM</button>
-            <button class="btn btn-sm btn-outline" id="btn-diag">Chẩn đoán</button>
+            <button class="btn btn-sm btn-outline" id="btn-diag">JSON Chẩn đoán</button>
             <button class="btn btn-sm btn-outline" id="btn-status-map">Status Map</button>
             <button class="btn btn-sm btn-outline" id="btn-prom">Prometheus</button>
           </div>
         </h3>
-        <div id="ov-quick-llm-bar" style="display:none;margin-bottom:0.65rem;padding:0.65rem 0.8rem;border:1px solid rgba(52,211,153,0.35);border-radius:10px;background:rgba(16,185,129,0.08);"></div>
-        <div class="console" id="ov-diag-box" style="max-height:420px;">Đang tải chẩn đoán hệ thống...</div>
+        <div id="ov-quick-llm-bar" style="display:none;margin-bottom:0.65rem;padding:0.7rem 0.85rem;border:1px solid rgba(52,211,153,0.42);border-radius:10px;background:rgba(16,185,129,0.09);"></div>
+        <div id="ov-visual-panel"><div class="empty-state"><div class="skeleton-pulse" style="height:14px;width:65%;margin:0 auto 0.5rem;"></div>Đang kiểm tra 8 hạng mục sức khỏe hệ thống...</div></div>
+        <details class="raw-json" id="ov-raw-details" style="margin-top:0.55rem;">
+          <summary>Xem dữ liệu kỹ thuật thô (Raw JSON / Status Map / Prometheus)</summary>
+          <div class="console" id="ov-diag-box" style="max-height:320px;margin-top:0.45rem;">Đang tải chẩn đoán hệ thống...</div>
+        </details>
       </div>
     </div>
   `;
 
   let activeES = null;
+  const setBarLevel = (el, pct) => {
+    if (!el) return;
+    el.style.width = `${Math.min(100, Math.max(0, Number(pct) || 0))}%`;
+    el.classList.remove("bar-ok", "bar-warn", "bar-danger");
+    if (pct >= 85) el.classList.add("bar-danger");
+    else if (pct >= 65) el.classList.add("bar-warn");
+    else el.classList.add("bar-ok");
+  };
+
+  const renderDoctorVisual = (report) => {
+    const panel = root.querySelector("#ov-visual-panel");
+    if (!panel || !report) return;
+    const checks = report.checks || [];
+    const stBadge =
+      report.overall_status === "error"
+        ? `<span class="chip chip-danger">❌ ${report.error_count} lỗi cần xử lý</span>`
+        : report.overall_status === "warn"
+          ? `<span class="chip chip-warn">⚠️ ${report.passed_count} OK • ${report.warn_count} lưu ý</span>`
+          : `<span class="chip chip-ok">✅ Toàn bộ ${report.passed_count}/8 hạng mục đạt chuẩn</span>`;
+    panel.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.65rem;">
+        <strong style="font-size:0.84rem;">Kết quả Doctor 8 điểm</strong>
+        ${stBadge}
+      </div>
+      <div class="doc-grid">
+        ${checks
+          .map((c) => {
+            const ic = c.status === "ok" ? "✅" : c.status === "warn" ? "⚠️" : "❌";
+            return `<div class="doc-item st-${esc(c.status)}">
+              <div class="doc-head"><span>${ic} ${esc(c.name)}</span></div>
+              <div class="doc-detail">${esc(c.detail)}</div>
+              ${c.fix_hint ? `<div class="doc-hint">💡 ${esc(c.fix_hint)}</div>` : ""}
+            </div>`;
+          })
+          .join("")}
+      </div>`;
+  };
+
   const loadStats = async () => {
-    const [stats, jobsRes, diag] = await Promise.all([
+    const [stats, jobsRes, diag, clusterRes, gpuRes] = await Promise.all([
       apiGet("/api/monitor/stats"),
       apiGet("/api/jobs"),
       apiGet("/api/monitor/diagnostics"),
+      apiGet("/api/system/cluster-status").catch(() => null),
+      apiGet("/api/system/gpu-scheduler").catch(() => null),
     ]);
 
     root.querySelector("#kpi-cpu").textContent = `${stats.cpu_percent}%`;
-    root.querySelector("#bar-cpu").style.width = `${Math.min(100, stats.cpu_percent)}%`;
+    setBarLevel(root.querySelector("#bar-cpu"), stats.cpu_percent);
     root.querySelector("#kpi-ram").textContent = `${stats.ram_used} / ${stats.ram_total} GB`;
-    root.querySelector("#bar-ram").style.width = `${Math.min(100, stats.ram_percent)}%`;
+    setBarLevel(root.querySelector("#bar-ram"), stats.ram_percent);
     root.querySelector("#kpi-ram-sub").textContent = `${stats.ram_percent}% đang sử dụng`;
 
     const gpu0 = (stats.gpus || [])[0] || { name: "CPU/Edge", vram_used: 0, vram_total: 0, temp: 0 };
@@ -114,10 +172,31 @@ export async function renderOverview(root) {
     root.querySelector("#kpi-cost").textContent = cost.estimated_gpu_usd_display || "$0.00";
     root.querySelector("#kpi-cost-sub").textContent = `Điện: ${cost.electricity_vnd ?? 0} VNĐ • ${cost.power_kwh ?? 0} kWh`;
 
+    // Populate Friendly Hardware & Readiness Hero Banner
+    const hw = diag.hardware_profile || {};
+    const tierChip = root.querySelector("#ov-hw-tier-chip");
+    const laneChip = root.querySelector("#ov-gpu-lane-chip");
+    const clChip = root.querySelector("#ov-cluster-mode-chip");
+    const advEl = root.querySelector("#ov-hw-advice");
+    if (tierChip) tierChip.textContent = `🖥️ ${hw.label || "Hệ thống sẵn sàng"}${hw.low_memory_active ? " • Low-Memory" : ""}`;
+    if (laneChip && gpuRes) {
+      laneChip.className = `chip ${gpuRes.lane_separation_active ? "chip-ok" : "chip-info"}`;
+      laneChip.textContent = gpuRes.lane_separation_active
+        ? `🎮 Tách làn GPU: Infer #${(gpuRes.inference_reserved_gpus || []).join(",")} • Train #${(gpuRes.training_pool_gpus || []).join(",")}`
+        : `⚡ GPU Pool: ${gpuRes.total_gpus || 0} GPU`;
+    }
+    if (clChip && clusterRes) {
+      clChip.className = `chip ${clusterRes.ha_multi_pod_ready ? "chip-ok" : "chip-info"}`;
+      clChip.textContent = clusterRes.ha_multi_pod_ready
+        ? "☁️ Tier 3 HA Multi-Pod"
+        : `🏠 ${clusterRes.state_backend?.backend || "sqlite_local"} • ${clusterRes.vector_backend?.backend || "vaidb"}`;
+    }
+    if (advEl && hw.advice) advEl.textContent = hw.advice;
+
     const tbody = root.querySelector("#jobs-tbody");
     const jobs = jobsRes.jobs || [];
     if (!jobs.length) {
-      tbody.innerHTML = `<tr><td colspan="5">Chưa có job nền nào được chạy.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="5"><div class="empty-state"><div class="empty-state-icon">📭</div>Chưa có tiến trình nền nào được chạy.</div></td></tr>`;
     } else {
       tbody.innerHTML = jobs
         .map((j) => {
@@ -179,11 +258,30 @@ export async function renderOverview(root) {
   root.querySelector("#btn-ov-discover-llm").onclick = withToastError(async () => {
     const box = root.querySelector("#ov-diag-box");
     const bar = root.querySelector("#ov-quick-llm-bar");
+    const panel = root.querySelector("#ov-visual-panel");
     box.textContent = "Đang quét Ollama (11434), LM Studio (1234) và vLLM (8000) cục bộ...";
     const r = await apiGet("/api/system/discover-runtimes");
     box.textContent = JSON.stringify(r, null, 2);
     const qc = r.recommended_quick_connect;
     const hw = r.hardware_profile || {};
+    if (panel) {
+      panel.innerHTML = `
+        <div style="font-size:0.84rem;font-weight:700;margin-bottom:0.55rem;">🔍 Kết quả quét LLM cục bộ (${r.detected_count || 0} đang hoạt động)</div>
+        <div class="rt-grid">
+          ${(r.runtimes || [])
+            .map(
+              (rt) => `<div class="rt-card ${rt.reachable ? "reachable" : ""}">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;">
+                  <strong style="font-size:0.82rem;">${esc(rt.name)}</strong>
+                  <span class="chip ${rt.reachable ? "chip-ok" : "chip-info"}">${rt.reachable ? `Online • ${rt.latency_ms}ms` : "Chưa bật"}</span>
+                </div>
+                <div class="subtitle" style="margin-top:0.25rem;"><code>${esc(rt.base_url)}</code></div>
+                <div class="subtitle" style="margin-top:0.2rem;">${rt.reachable ? `${rt.model_count} model: ${(rt.models || []).slice(0, 3).map((m) => esc(m.id)).join(", ") || "sẵn sàng"}` : "Chưa phát hiện cổng đang lắng nghe"}</div>
+              </div>`
+            )
+            .join("")}
+        </div>`;
+    }
     if (qc) {
       bar.style.display = "block";
       bar.innerHTML = `
@@ -214,6 +312,7 @@ export async function renderOverview(root) {
     const box = root.querySelector("#ov-diag-box");
     box.textContent = "Đang chạy kiểm tra sức khỏe hệ thống 8 điểm (Doctor)...";
     const r = await apiGet("/api/system/doctor");
+    renderDoctorVisual(r);
     const lines = [
       `=== EvoNet-Studio Doctor: ${(r.overall_status || "").toUpperCase()} (OK=${r.passed_count} | WARN=${r.warn_count} | ERR=${r.error_count}) ===`,
       `Phần cứng: ${(r.hardware_profile && r.hardware_profile.label) || "--"}`,
@@ -234,14 +333,20 @@ export async function renderOverview(root) {
   root.querySelector("#btn-diag").onclick = withToastError(async () => {
     const d = await apiGet("/api/monitor/diagnostics");
     root.querySelector("#ov-diag-box").textContent = JSON.stringify(d, null, 2);
+    const det = root.querySelector("#ov-raw-details");
+    if (det) det.open = true;
   });
   root.querySelector("#btn-status-map").onclick = withToastError(async () => {
     const m = await apiGet("/api/monitor/status-map");
     root.querySelector("#ov-diag-box").textContent = JSON.stringify(m, null, 2);
+    const det = root.querySelector("#ov-raw-details");
+    if (det) det.open = true;
   });
   root.querySelector("#btn-prom").onclick = withToastError(async () => {
     const txt = await apiGet("/api/metrics");
     root.querySelector("#ov-diag-box").textContent = txt;
+    const det = root.querySelector("#ov-raw-details");
+    if (det) det.open = true;
   });
 
   root.querySelector("#btn-onb-hide").onclick = () => {
@@ -283,6 +388,9 @@ export async function renderOverview(root) {
   );
 
   await loadStats();
+  apiGet("/api/system/doctor?check_network=false")
+    .then(renderDoctorVisual)
+    .catch(() => {});
 }
 
 // =========================================================================
@@ -453,11 +561,14 @@ export async function renderData(root) {
             </div>
             <div>
               <label>Teacher Model</label>
-              <input type="text" id="syn-model" list="syn-models-list" value="gemini-2.0-flash" />
+              <input type="text" id="syn-model" list="syn-models-list" value="gemini-2.5-flash" />
               <datalist id="syn-models-list">
-                <option value="gemini-2.0-flash"></option>
-                <option value="gpt-4o-mini"></option>
-                <option value="qwen2.5:7b"></option>
+                <option value="gemini-2.5-flash"></option>
+                <option value="gemini-2.5-pro"></option>
+                <option value="gpt-4.1-mini"></option>
+                <option value="qwen3:8b"></option>
+                <option value="gemma3:12b"></option>
+                <option value="deepseek-r1:8b"></option>
               </datalist>
             </div>
             <div>
@@ -855,9 +966,9 @@ export async function renderTraining(root) {
             <div>
               <label>Chat Template (Chuẩn hóa Prompt)</label>
               <select id="tr-tpl">
-                <option value="ChatML">ChatML (Qwen2.5 / Yi / Default)</option>
-                <option value="Llama-3-Instruct">Llama-3-Instruct</option>
-                <option value="Gemma">Gemma-2 / Gemma-3</option>
+                <option value="ChatML">ChatML (Qwen3 / Phi-4 / Mistral / Default)</option>
+                <option value="Llama-3-Instruct">Llama 4 / Llama 3.3 Instruct</option>
+                <option value="Gemma">Gemma 3 / Gemma 2</option>
                 <option value="DeepSeek-R1">DeepSeek-R1 (&lt;think&gt;)</option>
                 <option value="Alpaca">Alpaca Classic</option>
               </select>
@@ -921,9 +1032,9 @@ export async function renderTraining(root) {
             <div>
               <label>Chat Template</label>
               <select id="dbg-tpl">
-                <option value="ChatML">ChatML (Qwen / Yi)</option>
-                <option value="Llama-3-Instruct">Llama-3-Instruct</option>
-                <option value="Gemma">Gemma-2/3</option>
+                <option value="ChatML">ChatML (Qwen3 / Phi-4)</option>
+                <option value="Llama-3-Instruct">Llama 4 / Llama 3.3 Instruct</option>
+                <option value="Gemma">Gemma 3</option>
                 <option value="DeepSeek-R1">DeepSeek-R1 (&lt;think&gt;)</option>
                 <option value="Alpaca">Alpaca</option>
               </select>
@@ -1024,6 +1135,30 @@ Theo mình tính nhẩm thì khoảng 65 hoặc 75 gì đó.
           <h3>📊 Kết quả Điều phối Remote GPU</h3>
           <div class="console" id="rg-result" style="max-height:360px;">Nhấn Lập Kế hoạch để xem ước tính chi phí, kiểm tra PII/Backdoor và lệnh thực thi...</div>
         </div>
+      </div>
+
+      <div class="card" style="margin-top:1rem;">
+        <h3>🌐 Huấn luyện Phân tán Multi-Node GPU (<code>torchrun</code> / DeepSpeed ZeRO-3 / K8s PyTorchJob)</h3>
+        <p class="subtitle" style="margin-bottom:0.75rem;">Sinh nhanh lệnh khởi chạy chuẩn hoặc manifest Kubeflow <code>PyTorchJob</code> kèm cấu hình ZeRO Stage 3 cho cụm nhiều máy chủ GPU (Tier 3).</p>
+        <div class="form-row">
+          <div>
+            <label>Backend phân tán</label>
+            <select id="dist-backend">
+              <option value="deepspeed_zero3">⚡ DeepSpeed ZeRO-3 (32B–70B)</option>
+              <option value="torchrun">🔥 PyTorch torchrun (c10d)</option>
+              <option value="k8s_pytorchjob">☸️ Kubernetes Kubeflow PyTorchJob</option>
+            </select>
+          </div>
+          <div><label>Model</label><input type="text" id="dist-model" value="Qwen/Qwen3-14B" /></div>
+          <div><label>Dataset</label><input type="text" id="dist-ds" list="tr-datasets-list" value="data/datalake/train.jsonl" /></div>
+          <div><label>Số Node</label><input type="number" id="dist-nodes" value="2" min="1" max="64" /></div>
+          <div><label>GPU / Node</label><input type="number" id="dist-gpus" value="4" min="1" max="16" /></div>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn btn-ok btn-sm" id="btn-dist-plan">📐 Sinh Kế hoạch Multi-Node</button>
+          <button type="button" class="btn btn-outline btn-sm" id="btn-dist-copy">📋 Copy Lệnh / Manifest</button>
+        </div>
+        <div class="console" id="dist-result" style="margin-top:0.65rem;max-height:240px;">Nhấn "Sinh Kế hoạch Multi-Node" để tạo lệnh chạy &amp; cấu hình DeepSpeed ZeRO-3...</div>
       </div>
     </div>
 
@@ -1396,6 +1531,30 @@ Theo mình tính nhẩm thì khoảng 65 hoặc 75 gì đó.
 
   root.querySelector("#btn-rg-plan").onclick = () => runRemote(false);
   root.querySelector("#btn-rg-run").onclick = () => runRemote(true);
+
+  let lastDistText = "";
+  const btnDistPlan = root.querySelector("#btn-dist-plan");
+  if (btnDistPlan) {
+    btnDistPlan.onclick = withToastError(async () => {
+      const r = await apiPost("/api/training/distributed/plan", {
+        backend: root.querySelector("#dist-backend").value,
+        model_name: root.querySelector("#dist-model").value.trim(),
+        dataset_path: root.querySelector("#dist-ds").value.trim(),
+        num_nodes: Number(root.querySelector("#dist-nodes").value || 2),
+        gpus_per_node: Number(root.querySelector("#dist-gpus").value || 4),
+      });
+      lastDistText = r.shell_preview || JSON.stringify(r.manifest || r, null, 2);
+      root.querySelector("#dist-result").textContent = JSON.stringify(r, null, 2);
+      toast(`Đã lập kế hoạch phân tán ${r.total_gpus} GPU (${r.backend})!`, "ok");
+    });
+  }
+  const btnDistCopy = root.querySelector("#btn-dist-copy");
+  if (btnDistCopy) {
+    btnDistCopy.onclick = () => {
+      if (!lastDistText) return toast("Hãy bấm Sinh Kế hoạch trước!", "warn");
+      copyText(lastDistText, "Lệnh / Manifest Multi-Node");
+    };
+  }
 
   const loadExp = async () => {
     const res = await apiGet("/api/training/experiments");

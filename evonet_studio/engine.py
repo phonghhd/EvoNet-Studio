@@ -247,7 +247,7 @@ class StudioEngine:
         raw_prompt: str,
         provider: str = "offline",
         api_key: str = "",
-        model_name: str = "gemini-2.0-flash",
+        model_name: str = "gemini-2.5-flash",
     ) -> str:
         return self.agents.optimize_prompt(raw_prompt, provider=provider, api_key=api_key, model_name=model_name)
 
@@ -262,7 +262,7 @@ class StudioEngine:
         prompt: str,
         provider: str = "offline",
         api_key: str = "",
-        model_name: str = "gemini-2.0-flash",
+        model_name: str = "gemini-2.5-flash",
     ) -> Tuple[str, str]:
         return self.eval.arena_chat(prompt, provider=provider, api_key=api_key, model_name=model_name)
 
@@ -282,7 +282,7 @@ class StudioEngine:
         method: str = "Statistical (Perplexity)",
         metric_name: str = "Perplexity",
         judge_provider: str = "offline",
-        judge_model: str = "gemini-2.0-flash",
+        judge_model: str = "gemini-2.5-flash",
         api_key: str = "",
         sample_size: int = 10,
     ) -> Dict[str, Any]:

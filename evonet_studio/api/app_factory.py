@@ -22,6 +22,12 @@ from pydantic import BaseModel, Field
 from vietnamese_ai.api.fastapi_server import BoThuThapTelemetryAPI
 
 from evonet_studio.core.config import StudioConfig
+from evonet_studio.core.model_catalog import (
+    CLOUD_API_MODELS,
+    HF_BASE_MODELS,
+    OLLAMA_RECOMMENDED_MODELS,
+    detect_local_inference_capabilities,
+)
 from evonet_studio.core.security_utils import validate_outbound_url
 from evonet_studio.core.edition import (
     DEFAULT_ENTERPRISE_DOCKER_IMAGE,
@@ -95,7 +101,7 @@ class FetchLLMModelsReq(BaseModel):
 class SynthesizeReq(BaseModel):
     provider: str = "offline"
     api_key: str = ""
-    model_name: str = "gemini-2.0-flash"
+    model_name: str = "gemini-2.5-flash"
     topic: str
     count: int = Field(default=10, ge=1, le=1000)
     format: str = "Alpaca"
@@ -283,6 +289,9 @@ class LoadChatModelReq(BaseModel):
     system_prompt: Optional[str] = None
     temperature: Optional[float] = Field(default=None, ge=0.0, le=2.0)
     max_tokens: Optional[int] = Field(default=None, ge=32, le=8192)
+    lora_path: str = ""
+    quantization: str = "auto"
+    hf_token: str = ""
 
 
 class ChatConfigSaveReq(BaseModel):
@@ -329,6 +338,8 @@ class ChatStreamReq(BaseModel):
     system_prompt: str = ""
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
     max_tokens: int = Field(default=512, ge=32, le=8192)
+    top_p: float = Field(default=0.9, ge=0.05, le=1.0)
+    repetition_penalty: float = Field(default=1.1, ge=1.0, le=2.0)
     tenant_id: Optional[str] = None
 
 
@@ -336,7 +347,7 @@ class OptimizePromptReq(BaseModel):
     raw_prompt: str
     provider: str = "offline"
     api_key: str = ""
-    model_name: str = "gemini-2.0-flash"
+    model_name: str = "gemini-2.5-flash"
 
 
 class SwarmReq(BaseModel):
@@ -396,7 +407,7 @@ class EvaluateModelReq(BaseModel):
     method: str = "Statistical (Perplexity)"
     metric_name: str = "Perplexity"
     judge_provider: str = "offline"
-    judge_model: str = "gemini-2.0-flash"
+    judge_model: str = "gemini-2.5-flash"
     api_key: str = ""
     sample_size: int = Field(default=10, ge=1, le=500)
 
@@ -405,7 +416,7 @@ class ArenaFightReq(BaseModel):
     prompt: str
     provider: str = "offline"
     api_key: str = ""
-    model_name: str = "gemini-2.0-flash"
+    model_name: str = "gemini-2.5-flash"
 
 
 class ArenaVoteReq(BaseModel):
@@ -471,7 +482,7 @@ class PushHubReq(BaseModel):
 
 class DistributedTrainingPlanReq(BaseModel):
     backend: str = "deepspeed_zero3"
-    model_name: str = "Qwen/Qwen2.5-14B-Instruct"
+    model_name: str = "Qwen/Qwen3-14B"
     dataset_path: str = "data/datalake/train.jsonl"
     output_dir: str = "outputs/evonet_distributed_model"
     num_nodes: int = Field(default=2, ge=1, le=64)
@@ -1560,16 +1571,43 @@ def create_studio_app(
         except (IndexError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
+    @app.get("/api/models/catalog")
+    def api_models_catalog() -> Dict[str, Any]:
+        """Curated 2025-2026 Hugging Face, Ollama, and Cloud Frontier AI model catalog + host capabilities."""
+        hw = studio_engine.monitor.classify_hardware_profile()
+        return {
+            "hf_models": HF_BASE_MODELS,
+            "ollama_models": OLLAMA_RECOMMENDED_MODELS,
+            "cloud_models": CLOUD_API_MODELS,
+            "capabilities": detect_local_inference_capabilities(),
+            "hardware_profile": hw,
+        }
+
+    @app.get("/api/models/inventory")
+    def api_models_inventory(request: Request) -> Dict[str, Any]:
+        """List local Fine-Tuned checkpoints, LoRA/DoRA adapters, GGUF exports, and Registry aliases ready to run."""
+        sess_key = _resolve_chat_session_key(request, None)
+        inv = studio_engine.agents.list_local_model_inventory()
+        inv["loaded"] = studio_engine.agents.get_loaded_model_info(sess_key)
+        inv["config"] = studio_engine.agents.get_chat_config(_resolve_chat_owner_key(request), include_secret=False)
+        return inv
+
+    @app.post("/api/models/unload")
+    def api_models_unload() -> Dict[str, Any]:
+        """Unload active HuggingFace / LoRA / Edge weights from RAM/VRAM cleanly."""
+        return studio_engine.free_memory()
+
     @app.post("/api/chat/load")
     def api_chat_load(req: LoadChatModelReq, request: Request) -> Dict[str, Any]:
         backend_norm = (req.backend or "").lower().strip()
         provider_norm = (req.provider or "").lower().strip()
         allow_priv = (provider_norm or backend_norm) not in ("openai", "gemini", "anthropic")
         safe_base_url = _validate_external_base_url(req.base_url, allow_private=allow_priv)
-        if backend_norm in ("edge", "transformers", "auto") and not req.provider:
+        if backend_norm in ("edge", "transformers", "lora", "hf", "auto") and not req.provider:
             safe_model = _guard_model_or_path(req.model_path)
         else:
             safe_model = (req.model_path or "").strip()
+        safe_lora = _guard_path(req.lora_path) if (req.lora_path or "").strip() else ""
         sess_key = _resolve_chat_session_key(request, req.session_id)
         msg = studio_engine.agents.load_chat_model(
             model_path=safe_model,
@@ -1582,6 +1620,9 @@ def create_studio_app(
             system_prompt=req.system_prompt,
             temperature=req.temperature,
             max_tokens=req.max_tokens,
+            lora_path=safe_lora,
+            quantization=req.quantization,
+            hf_token=req.hf_token,
         )
         if isinstance(msg, str) and msg.startswith("Failed to load"):
             raise HTTPException(status_code=400, detail=msg)
@@ -1655,6 +1696,8 @@ def create_studio_app(
                 temperature=eff_temp,
                 max_tokens=eff_max_tokens,
                 rag_context_override=rag_context_override,
+                top_p=req.top_p,
+                repetition_penalty=req.repetition_penalty,
             ):
                 last_text = partial
                 if not callable(egress_dlp_hook):

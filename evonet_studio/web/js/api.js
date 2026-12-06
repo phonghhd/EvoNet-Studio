@@ -12,11 +12,17 @@ export function esc(str) {
 export function toast(msg, kind = "info") {
   const host = document.getElementById("toast-container");
   if (!host) return;
+  const icons = { ok: "✅", warn: "⚠️", error: "❌", info: "ℹ️" };
+  const text = String(msg || "");
+  const hasLeadingIcon = /^[✅⚠️❌ℹ️🎉🔒🔓🔍🧹💾🚀⚡📋🤖🛡️]/.test(text.trim());
   const el = document.createElement("div");
   el.className = `toast ${kind}`;
-  el.textContent = msg;
+  el.style.cursor = "pointer";
+  el.title = "Nhấn để đóng thông báo";
+  el.textContent = hasLeadingIcon ? text : `${icons[kind] || "ℹ️"} ${text}`;
+  el.onclick = () => el.remove();
   host.appendChild(el);
-  setTimeout(() => el.remove(), 4200);
+  setTimeout(() => el.remove(), 4500);
 }
 
 const ENT_TOKEN_KEY = "evonet_ent_jwt";

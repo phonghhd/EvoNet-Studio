@@ -284,7 +284,7 @@ class EvalService:
         method: str = "Statistical (Perplexity)",
         metric_name: str = "Perplexity",
         judge_provider: str = "offline",
-        judge_model: str = "gemini-2.0-flash",
+        judge_model: str = "gemini-2.5-flash",
         api_key: str = "",
         sample_size: int = 10,
     ) -> Dict[str, Any]:
@@ -464,7 +464,7 @@ class EvalService:
         prompt: str,
         provider: str = "offline",
         api_key: str = "",
-        model_name: str = "gemini-2.0-flash",
+        model_name: str = "gemini-2.5-flash",
     ) -> Tuple[str, str]:
         if provider and provider.lower() not in ("offline", "local") and (api_key or provider.lower() in ("ollama", "vllm")):
             try:

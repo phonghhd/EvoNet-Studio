@@ -36,6 +36,7 @@ from vietnamese_ai.fine_tuning.unsloth_wrapper import UnslothWrapper
 
 from evonet_studio.core.config import StudioConfig
 from evonet_studio.core.job_manager import JobContext, JobManager, JobRecord
+from evonet_studio.core.model_catalog import get_training_model_ids
 from evonet_studio.services.monitor_service import MonitorService
 
 DEFAULT_PRESETS: Dict[str, Dict[str, Any]] = {
@@ -126,8 +127,13 @@ class TrainingService:
 
     def _build_initial_model_catalog(self) -> List[str]:
         catalog: List[str] = []
-        for m in list(HuggingFaceWrapper.VIETNAMESE_MODELS.keys()) + list(
-            UnslothWrapper.UNSLOTH_MODELS.values()
+        # 1. Curated 2025-2026 flagship models FIRST (Qwen3, Gemma 3, DeepSeek-R1, Llama 4, Phi-4, Mistral 3.1, Unsloth 4-bit)
+        for m in get_training_model_ids():
+            if m not in catalog:
+                catalog.append(m)
+        # 2. Append Unsloth & vietnamese-ai built-in catalog for full backwards compatibility
+        for m in list(UnslothWrapper.UNSLOTH_MODELS.values()) + list(
+            HuggingFaceWrapper.VIETNAMESE_MODELS.keys()
         ):
             if m not in catalog:
                 catalog.append(m)

@@ -579,7 +579,7 @@ class AgentService:
                 root = root[:-3].rstrip("/")
             url = f"{root}/api/chat"
             payload = {
-                "model": model or "qwen2.5:7b",
+                "model": model or "qwen3:8b",
                 "messages": clean_msgs,
                 "stream": True,
                 "options": {"temperature": float(temperature), "num_predict": int(max_tokens)},
@@ -664,7 +664,7 @@ class AgentService:
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         payload = {
-            "model": model or ("gpt-4o-mini" if "openai" in prov else "default"),
+            "model": model or ("gpt-4.1-mini" if "openai" in prov else "default"),
             "messages": clean_msgs,
             "temperature": float(temperature),
             "max_tokens": int(max_tokens),
@@ -731,7 +731,7 @@ class AgentService:
                 root = root[:-3].rstrip("/")
             url = f"{root}/api/chat"
             payload = {
-                "model": model or "qwen2.5:7b",
+                "model": model or "qwen3:8b",
                 "messages": clean_msgs,
                 "stream": True,
                 "options": {"temperature": float(temperature), "num_predict": int(max_tokens)},
@@ -815,7 +815,7 @@ class AgentService:
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         payload = {
-            "model": model or ("gpt-4o-mini" if "openai" in prov else "default"),
+            "model": model or ("gpt-4.1-mini" if "openai" in prov else "default"),
             "messages": clean_msgs,
             "temperature": float(temperature),
             "max_tokens": int(max_tokens),
@@ -846,6 +846,144 @@ class AgentService:
                                 yield str(delta)
 
     # ------------------------------------------------------------------
+    # Local Trained Model / LoRA / Registry Inventory (Model Runner)
+    # ------------------------------------------------------------------
+    def list_local_model_inventory(self) -> Dict[str, Any]:
+        """Scan outputs/, edge_models/, and ModelRegistry for ready-to-run Fine-Tuned, LoRA, and GGUF models."""
+        lora_adapters: List[Dict[str, Any]] = []
+        finetuned_models: List[Dict[str, Any]] = []
+        seen_paths: set[str] = set()
+
+        def _dir_size_mb(path: Path) -> float:
+            try:
+                if path.is_file():
+                    return round(path.stat().st_size / (1024.0 * 1024.0), 2)
+                total = sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+                return round(total / (1024.0 * 1024.0), 2)
+            except Exception:
+                return 0.0
+
+        def _rel(path: Path) -> str:
+            try:
+                return str(path.resolve().relative_to(self.config.base_dir.resolve()))
+            except Exception:
+                return str(path)
+
+        scan_roots = [self.config.outputs_dir, self.config.edge_models_dir]
+        for root_dir in scan_roots:
+            if not root_dir.exists():
+                continue
+            # 1. Scan GGUF files
+            for gguf in sorted(root_dir.rglob("*.gguf")):
+                rel_p = _rel(gguf)
+                if rel_p in seen_paths:
+                    continue
+                seen_paths.add(rel_p)
+                finetuned_models.append(
+                    {
+                        "name": gguf.name,
+                        "path": rel_p,
+                        "kind": "gguf",
+                        "backend": "edge",
+                        "base_model": "",
+                        "size_mb": _dir_size_mb(gguf),
+                        "modified": datetime.datetime.fromtimestamp(gguf.stat().st_mtime).isoformat(timespec="seconds"),
+                    }
+                )
+
+            # 2. Scan directories inside root_dir (1-2 levels deep)
+            cand_dirs: List[Path] = []
+            for p in sorted(root_dir.iterdir()):
+                if p.is_dir():
+                    cand_dirs.append(p)
+                    for sub in sorted(p.iterdir()):
+                        if sub.is_dir():
+                            cand_dirs.append(sub)
+            for d in cand_dirs:
+                rel_p = _rel(d)
+                if rel_p in seen_paths:
+                    continue
+                adapter_cfg = d / "adapter_config.json"
+                manifest_f = d / "training_manifest.json"
+                hf_cfg = d / "config.json"
+                has_npz = any(d.glob("*.npz"))
+
+                if adapter_cfg.is_file():
+                    seen_paths.add(rel_p)
+                    meta: Dict[str, Any] = {}
+                    try:
+                        meta = json.loads(adapter_cfg.read_text(encoding="utf-8"))
+                    except Exception:
+                        meta = {}
+                    lora_adapters.append(
+                        {
+                            "name": d.name,
+                            "path": rel_p,
+                            "kind": "lora_peft",
+                            "backend": "transformers",
+                            "base_model": str(meta.get("base_model_name_or_path") or ""),
+                            "lora_r": meta.get("r"),
+                            "lora_alpha": meta.get("lora_alpha"),
+                            "peft_type": str(meta.get("peft_type") or "LORA"),
+                            "size_mb": _dir_size_mb(d),
+                            "modified": datetime.datetime.fromtimestamp(d.stat().st_mtime).isoformat(timespec="seconds"),
+                        }
+                    )
+                elif hf_cfg.is_file() or manifest_f.is_file() or has_npz:
+                    seen_paths.add(rel_p)
+                    man: Dict[str, Any] = {}
+                    if manifest_f.is_file():
+                        try:
+                            man = json.loads(manifest_f.read_text(encoding="utf-8"))
+                        except Exception:
+                            man = {}
+                    is_lora_native = bool((d / "lora_weights.npz").is_file() or man.get("lora_rank"))
+                    kind = "hf_checkpoint" if hf_cfg.is_file() else ("lora_native" if is_lora_native else "finetuned_native")
+                    entry = {
+                        "name": d.name,
+                        "path": rel_p,
+                        "kind": kind,
+                        "backend": "transformers" if hf_cfg.is_file() else "edge",
+                        "base_model": str(man.get("model_name") or man.get("base_model") or ""),
+                        "task": str(man.get("task") or ""),
+                        "lora_r": man.get("lora_rank"),
+                        "size_mb": _dir_size_mb(d),
+                        "modified": datetime.datetime.fromtimestamp(d.stat().st_mtime).isoformat(timespec="seconds"),
+                    }
+                    if is_lora_native and not hf_cfg.is_file():
+                        lora_adapters.append(entry)
+                    else:
+                        finetuned_models.append(entry)
+
+        # 3. Scan Model Registry entries
+        registry_models: List[Dict[str, Any]] = []
+        if self.deploy_service is not None:
+            try:
+                reg = self.deploy_service.list_registry()
+                for item in reg.get("models") or []:
+                    name = str(item.get("name") or "")
+                    aliases = item.get("aliases") or {}
+                    latest = str(item.get("latest") or "")
+                    alias_list = [f"{name}@{a}" for a in aliases.keys()] if name else []
+                    registry_models.append(
+                        {
+                            "name": name,
+                            "latest": latest,
+                            "aliases": aliases,
+                            "run_ref": alias_list[0] if alias_list else (f"{name}@{latest}" if latest else name),
+                        }
+                    )
+            except Exception:
+                pass
+
+        return {
+            "lora_adapters": lora_adapters,
+            "finetuned_models": finetuned_models,
+            "registry_models": registry_models,
+            "total_local_models": len(lora_adapters) + len(finetuned_models),
+        }
+
+    # ------------------------------------------------------------------
     # Chat & Edge Inference
     # ------------------------------------------------------------------
     def load_chat_model(
@@ -860,6 +998,9 @@ class AgentService:
         system_prompt: Optional[str] = None,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        lora_path: str = "",
+        quantization: str = "auto",
+        hf_token: str = "",
     ) -> str:
         backend_norm = backend.lower().strip()
         key = (session_key or "default").strip() or "default"
@@ -869,8 +1010,10 @@ class AgentService:
             if resolved_alias_meta:
                 model_path = resolved_path
         try:
-            if backend_norm in ("gemini", "openai", "ollama", "vllm") or provider:
+            if backend_norm in ("gemini", "openai", "openai_compat", "ollama", "vllm") or provider:
                 prov = (provider or backend_norm).strip().lower()
+                if prov == "openai_compat":
+                    prov = "openai"
                 effective_key = (api_key or "").strip()
                 if not effective_key:
                     saved = self.get_chat_config(key, include_secret=True)
@@ -922,8 +1065,24 @@ class AgentService:
                     self.save_chat_config(key, upd)
                 return f"Connected {prov} model '{model_path}' successfully!"
 
-            if backend_norm == "edge" or model_path.endswith(".gguf"):
+            # Inspect local checkpoint directory to decide between Edge native vs HuggingFace/PEFT
+            local_p = Path(model_path) if model_path else None
+            is_local_native_ckpt = bool(
+                local_p
+                and local_p.is_dir()
+                and not (local_p / "config.json").is_file()
+                and not (local_p / "adapter_config.json").is_file()
+                and ((local_p / "training_manifest.json").is_file() or any(local_p.glob("*.npz")))
+            )
+
+            if backend_norm == "edge" or str(model_path).endswith(".gguf") or is_local_native_ckpt:
                 p = Path(model_path) if model_path else None
+                ckpt_manifest: Dict[str, Any] = {}
+                if p and p.is_dir() and (p / "training_manifest.json").is_file():
+                    try:
+                        ckpt_manifest = json.loads((p / "training_manifest.json").read_text(encoding="utf-8"))
+                    except Exception:
+                        ckpt_manifest = {}
                 self.edge_engine = DongCoSuyLuanEdge(
                     duong_dan_mo_hinh=p if (p and p.exists()) else None,
                     rag_pipeline=self.rag_service.rag_pipeline,
@@ -941,6 +1100,12 @@ class AgentService:
                         "backend": "vietnamese_ai.DongCoSuyLuanEdge",
                         "model": str(p) if (p and p.exists()) else "micro-core-edge",
                     }
+                    if ckpt_manifest:
+                        self.loaded_model_info["checkpoint_manifest"] = {
+                            "base_model": ckpt_manifest.get("model_name"),
+                            "task": ckpt_manifest.get("task"),
+                            "lora_rank": ckpt_manifest.get("lora_rank"),
+                        }
                     if resolved_alias_meta:
                         self.loaded_model_info["resolved_alias"] = resolved_alias_meta
                 if save_config:
@@ -952,23 +1117,84 @@ class AgentService:
                     if max_tokens is not None:
                         upd["max_tokens"] = max_tokens
                     self.save_chat_config(key, upd)
-                return f"Loaded Edge Zero-GPU Engine ({self.loaded_model_info['model']}) successfully!"
+                return f"Loaded Edge/Checkpoint Engine ({self.loaded_model_info['model']}) successfully!"
 
-            # Native Transformers fallback when PyTorch/Transformers is installed
-            import torch
-            from transformers import AutoModelForCausalLM, AutoTokenizer
-
-            kwargs: Dict[str, Any] = {}
-            if torch.cuda.is_available():
-                kwargs["device_map"] = "auto"
+            # Auto-detect standalone PEFT LoRA adapter directory (adapter_config.json)
+            effective_base = model_path
+            effective_lora = (lora_path or "").strip()
+            if local_p and local_p.is_dir() and (local_p / "adapter_config.json").is_file() and not effective_lora:
                 try:
-                    from transformers import BitsAndBytesConfig
-
-                    kwargs["quantization_config"] = BitsAndBytesConfig(load_in_4bit=True)
+                    acfg = json.loads((local_p / "adapter_config.json").read_text(encoding="utf-8"))
+                    detected_base = str(acfg.get("base_model_name_or_path") or "").strip()
+                    if detected_base:
+                        effective_base = detected_base
+                        effective_lora = str(local_p)
                 except Exception:
-                    kwargs["load_in_4bit"] = True
-            self.loaded_chat_tokenizer = AutoTokenizer.from_pretrained(model_path)
-            self.loaded_chat_model = AutoModelForCausalLM.from_pretrained(model_path, **kwargs)
+                    pass
+
+            # Native HuggingFace Transformers (+ optional PEFT LoRA adapter)
+            try:
+                import torch
+                from transformers import AutoModelForCausalLM, AutoTokenizer
+            except ImportError as imp_err:
+                return (
+                    f"Failed to load '{model_path}': Thiếu thư viện chạy HuggingFace cục bộ ({imp_err}). "
+                    "Hãy chạy: pip install transformers accelerate peft bitsandbytes (hoặc chuyển sang Ollama / Cloud API)."
+                )
+
+            token_arg = (hf_token or os.environ.get("HF_TOKEN") or "").strip() or None
+            q_mode = (quantization or "auto").strip().lower()
+            kwargs: Dict[str, Any] = {"low_cpu_mem_usage": True}
+            if token_arg:
+                kwargs["token"] = token_arg
+
+            has_cuda = bool(torch.cuda.is_available())
+            if q_mode == "cpu" or not has_cuda:
+                kwargs["torch_dtype"] = torch.float32
+            else:
+                kwargs["device_map"] = "auto"
+                if q_mode in ("auto", "4bit", "4bit-nf4"):
+                    try:
+                        from transformers import BitsAndBytesConfig
+
+                        kwargs["quantization_config"] = BitsAndBytesConfig(
+                            load_in_4bit=True,
+                            bnb_4bit_quant_type="nf4",
+                            bnb_4bit_use_double_quant=True,
+                            bnb_4bit_compute_dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16,
+                        )
+                    except Exception:
+                        kwargs["torch_dtype"] = torch.float16
+                elif q_mode == "8bit":
+                    try:
+                        from transformers import BitsAndBytesConfig
+
+                        kwargs["quantization_config"] = BitsAndBytesConfig(load_in_8bit=True)
+                    except Exception:
+                        kwargs["torch_dtype"] = torch.float16
+                elif q_mode == "bf16":
+                    kwargs["torch_dtype"] = torch.bfloat16
+                elif q_mode == "fp16":
+                    kwargs["torch_dtype"] = torch.float16
+
+            tok_kwargs: Dict[str, Any] = {}
+            if token_arg:
+                tok_kwargs["token"] = token_arg
+            tokenizer = AutoTokenizer.from_pretrained(effective_base, **tok_kwargs)
+            model = AutoModelForCausalLM.from_pretrained(effective_base, **kwargs)
+
+            if effective_lora:
+                try:
+                    from peft import PeftModel
+                except ImportError as imp_err:
+                    return (
+                        f"Failed to load '{effective_base}' + LoRA '{effective_lora}': "
+                        f"Thiếu thư viện peft ({imp_err}). Chạy: pip install peft"
+                    )
+                model = PeftModel.from_pretrained(model, effective_lora)
+
+            self.loaded_chat_tokenizer = tokenizer
+            self.loaded_chat_model = model
             with self._session_lock:
                 self.edge_engine = None
                 if key == "default":
@@ -978,9 +1204,15 @@ class AgentService:
                     self._session_wrappers.pop(key, None)
                     self._session_model_info.pop(key, None)
                     self._session_provider_specs.pop(key, None)
-                self.loaded_model_info = {"backend": "transformers", "model": model_path}
+                self.loaded_model_info = {
+                    "backend": "transformers+lora" if effective_lora else "transformers",
+                    "model": effective_base,
+                    "lora_path": effective_lora,
+                    "quantization": q_mode,
+                    "device": "cuda" if (has_cuda and q_mode != "cpu") else "cpu",
+                }
             if save_config:
-                upd = {"backend": "transformers", "model_path": model_path, "base_url": ""}
+                upd = {"backend": "transformers", "model_path": effective_base, "base_url": ""}
                 if system_prompt is not None:
                     upd["system_prompt"] = system_prompt
                 if temperature is not None:
@@ -988,7 +1220,8 @@ class AgentService:
                 if max_tokens is not None:
                     upd["max_tokens"] = max_tokens
                 self.save_chat_config(key, upd)
-            return f"Loaded HuggingFace model '{model_path}' successfully!"
+            lora_note = f" + LoRA '{effective_lora}'" if effective_lora else ""
+            return f"Loaded HuggingFace model '{effective_base}'{lora_note} ({q_mode}) successfully!"
         except Exception as exc:
             return f"Failed to load '{model_path}': {exc}"
 
@@ -1004,6 +1237,8 @@ class AgentService:
         temperature: float = 0.7,
         max_tokens: int = 512,
         rag_context_override: Optional[str] = None,
+        top_p: float = 0.9,
+        repetition_penalty: float = 1.1,
     ) -> Iterator[str]:
         history = history or []
         start_time = time.time()
@@ -1069,13 +1304,26 @@ class AgentService:
         full_prompt = "\n".join(prompt_parts) + "\nAssistant:"
         safe_temp = max(0.0, min(2.0, float(temperature)))
         safe_max_toks = max(32, min(8192, int(max_tokens)))
+        safe_top_p = max(0.05, min(1.0, float(top_p)))
+        safe_rep = max(1.0, min(2.0, float(repetition_penalty)))
 
-        # 1. Transformers model streaming (with deadlock-proof streamer.end() in finally)
+        # 1. Transformers (+ optional PEFT LoRA) streaming with native chat_template & deadlock-proof streamer.end()
         if active_wrapper is None and self.loaded_chat_model is not None and self.loaded_chat_tokenizer is not None:
             try:
                 from transformers import TextIteratorStreamer
 
-                inputs = self.loaded_chat_tokenizer(full_prompt, return_tensors="pt").to(
+                formatted_prompt = full_prompt
+                if hasattr(self.loaded_chat_tokenizer, "apply_chat_template") and getattr(
+                    self.loaded_chat_tokenizer, "chat_template", None
+                ):
+                    try:
+                        formatted_prompt = self.loaded_chat_tokenizer.apply_chat_template(
+                            structured_msgs, tokenize=False, add_generation_prompt=True
+                        )
+                    except Exception:
+                        formatted_prompt = full_prompt
+
+                inputs = self.loaded_chat_tokenizer(formatted_prompt, return_tensors="pt").to(
                     self.loaded_chat_model.device
                 )
                 streamer = TextIteratorStreamer(
@@ -1087,7 +1335,8 @@ class AgentService:
                     max_new_tokens=safe_max_toks,
                     do_sample=safe_temp > 0,
                     temperature=max(0.01, safe_temp) if safe_temp > 0 else 1.0,
-                    top_p=0.9,
+                    top_p=safe_top_p,
+                    repetition_penalty=safe_rep,
                 )
                 gen_error: List[Optional[Exception]] = [None]
 
@@ -1248,7 +1497,7 @@ class AgentService:
         raw_prompt: str,
         provider: str = "offline",
         api_key: str = "",
-        model_name: str = "gemini-2.0-flash",
+        model_name: str = "gemini-2.5-flash",
     ) -> str:
         """Transform a rough idea into a structured 4-part System Prompt using MauPrompt + LLM wrapper."""
         template = MauPrompt(

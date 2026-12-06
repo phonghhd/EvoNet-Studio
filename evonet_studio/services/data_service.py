@@ -449,7 +449,7 @@ class DataService:
         prov = provider.lower()
         if "gemini" in prov:
             if not api_key:
-                return ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-pro"]
+                return ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite"]
             try:
                 import httpx
 
@@ -466,9 +466,9 @@ class DataService:
                         return models
             except Exception:
                 pass
-            return ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-pro"]
+            return ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite"]
         if "openai" in prov:
-            return ["gpt-4o", "gpt-4o-mini", "gpt-4.1-mini"]
+            return ["gpt-4.1-mini", "gpt-4.1", "gpt-4.1-nano", "o4-mini", "o3", "gpt-4o"]
         if "ollama" in prov:
             try:
                 ow = OllamaWrapper(che_do_offline=self.config.offline_mode)
@@ -477,16 +477,16 @@ class DataService:
                     return models
             except Exception:
                 pass
-            return ["qwen2.5:7b", "llama3.1:8b", "vistral:7b"]
+            return ["qwen3:8b", "qwen3:4b", "gemma3:4b", "deepseek-r1:8b", "phi4-mini"]
         if "vllm" in prov:
-            return ["Qwen/Qwen2.5-7B-Instruct"]
+            return ["Qwen/Qwen3-8B", "Qwen/Qwen3-14B", "google/gemma-3-12b-it", "deepseek-ai/DeepSeek-R1-0528-Qwen3-8B"]
         return ["local-augmenter"]
 
     def build_llm_wrapper(
         self,
         provider: str,
         api_key: str = "",
-        model_name: str = "gemini-2.0-flash",
+        model_name: str = "gemini-2.5-flash",
         base_url: Optional[str] = None,
         temperature: float = 0.7,
         max_tokens: int = 1024,
