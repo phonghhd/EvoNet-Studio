@@ -22,6 +22,7 @@ from vietnamese_ai.utils.feature_status import bao_cao_ranh_gioi_he_thong
 
 from evonet_studio.core.config import StudioConfig
 from evonet_studio.core.crypto_vault import SecretVault
+from evonet_studio.core.win_compat import get_windows_memory_mb
 
 
 class MonitorService:
@@ -83,6 +84,8 @@ class MonitorService:
         sys_info = self.sys_monitor.lay_thong_tin()
         ram_total_mb = float(sys_info.get("ram_tong_mb", 0) or 0)
         ram_used_mb = float(sys_info.get("ram_su_dung_mb", 0) or 0)
+        if ram_total_mb <= 0 and os.name == "nt":
+            ram_total_mb, ram_used_mb = get_windows_memory_mb()
         ram_total_gb = round(ram_total_mb / 1024.0, 2)
         ram_used_gb = round(ram_used_mb / 1024.0, 2)
         ram_percent = round((ram_used_mb / ram_total_mb) * 100.0, 1) if ram_total_mb > 0 else 0.0
@@ -553,7 +556,10 @@ class MonitorService:
                 )
             finally:
                 for suf in ("", "-wal", "-shm"):
-                    Path(f"{tmp_db}{suf}").unlink(missing_ok=True)
+                    try:
+                        Path(f"{tmp_db}{suf}").unlink(missing_ok=True)
+                    except OSError:
+                        pass
         except Exception as exc:
             _add("sqlite_wal", "SQLite WAL & Khóa ngoại", "error", f"Lỗi kiểm tra SQLite WAL: {exc}")
 

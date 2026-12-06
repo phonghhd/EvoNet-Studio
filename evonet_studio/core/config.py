@@ -240,9 +240,9 @@ class StudioConfig:
 
         def _rel(path: Path) -> str:
             try:
-                return str(path.relative_to(self.base_dir))
+                return path.relative_to(self.base_dir).as_posix()
             except ValueError:
-                return str(path)
+                return path.as_posix()
 
         for scan_root in (self.outputs_dir, self.datalake_dir, self.data_dir / "uploads"):
             if not scan_root.exists():
