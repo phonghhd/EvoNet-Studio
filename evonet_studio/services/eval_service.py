@@ -36,12 +36,14 @@ class EvalService:
         data_service: DataService,
         rag_service: RagService,
         agent_service: Optional[Any] = None,
+        deploy_service: Optional[Any] = None,
     ) -> None:
         self.config = config
         self.jobs = jobs
         self.data_service = data_service
         self.rag_service = rag_service
         self.agent_service = agent_service
+        self.deploy_service = deploy_service
         self.eval_gate = CongKiemDinhMoHinh()
         self.preference_filter = BoLocNhieuCapUuTien()
         self.firewall = TuongLuaBaoVeFramework(chan_khi_vi_pham=False)
@@ -85,7 +87,26 @@ class EvalService:
             return decision.to_dict()
 
         scores = self.eval_gate.danh_gia_mot_mo_hinh(_candidate_fn, gioi_han_mau=max(2, int(sample_limit)))
-        return {"mode": "single_model", "scores": scores}
+        numeric_vals: List[float] = []
+        if isinstance(scores, dict):
+            if isinstance(scores.get("diem_tong"), (int, float)):
+                overall = float(scores["diem_tong"])
+            else:
+                for k, v in scores.items():
+                    if isinstance(v, (int, float)) and not isinstance(v, bool) and 0.0 <= float(v) <= 1.0:
+                        numeric_vals.append(float(v))
+                overall = round(sum(numeric_vals) / len(numeric_vals), 4) if numeric_vals else 0.0
+        else:
+            overall = 0.0
+        passed = bool(overall >= float(min_pass_score))
+        return {
+            "mode": "single_model",
+            "scores": scores,
+            "overall_score": round(overall, 4),
+            "min_pass_score": float(min_pass_score),
+            "dat_chuan": passed,
+            "passed": passed,
+        }
 
     # ------------------------------------------------------------------
     # Security Firewall & Red-Teaming
@@ -504,22 +525,28 @@ class EvalService:
                 ans_b = f"Model B Error: {exc}"
             t2 = _time.perf_counter()
         else:
-            rag_ans = self.rag_service.query(prompt, top_k=3, evaluate_ragas=False).get("answer", "")
-            ans_a = (
-                f"[{model_a} | T={temperature:.2f}, top_p={top_p:.2f}]\n"
-                f"{rag_ans or 'Phản hồi trực tiếp từ Base Model cho: ' + prompt}"
+            eff_a, meta_a = (
+                self.deploy_service.resolve_model_alias(model_a) if self.deploy_service is not None else (model_a, None)
             )
+            eff_b, meta_b = (
+                self.deploy_service.resolve_model_alias(model_b) if self.deploy_service is not None else (model_b, None)
+            )
+            ans_a, src_a, real_a = self._infer_candidate_for_eval(prompt, eff_a)
             t1 = _time.perf_counter()
-            adapter_hint = ""
-            if model_b and os.path.exists(model_b):
-                adapter_hint = f" (Adapter/Checkpoint: {Path(model_b).name})"
-            ans_b = (
-                f"[{model_b}{adapter_hint} | T={temperature:.2f}, min_p={min_p:.2f}, rep={repeat_penalty:.2f}]\n"
-                f"1. Phân tích ngữ cảnh: {prompt}\n"
-                f"2. Suy luận tinh chỉnh: {rag_ans[:220] if rag_ans else 'Áp dụng cấu trúc trả lời ngắn gọn, bám sát nghiệp vụ tiếng Việt.'}\n"
-                "3. Kết luận rõ ràng kèm bước hành động."
-            )
+            if eff_b and (eff_b.endswith(".gguf") or os.path.exists(eff_b) or meta_b):
+                ans_b, src_b, real_b = self._infer_candidate_for_eval(prompt, eff_b)
+            else:
+                rag_ans = self.rag_service.query(prompt, top_k=3, evaluate_ragas=False).get("answer", "")
+                ans_b, src_b, real_b = (
+                    rag_ans or ans_a,
+                    f"rag_grounded:{eff_b}",
+                    bool(rag_ans),
+                )
             t2 = _time.perf_counter()
+            if not real_a:
+                ans_a = f"[{model_a} ({src_a}) | T={temperature:.2f}, top_p={top_p:.2f}]\n{ans_a}"
+            if not real_b:
+                ans_b = f"[{model_b} ({src_b}) | T={temperature:.2f}, min_p={min_p:.2f}, rep={repeat_penalty:.2f}]\n{ans_b}"
 
         el_a = max(0.001, t1 - t0)
         el_b = max(0.001, t2 - t1)
@@ -598,6 +625,26 @@ class EvalService:
                     except json.JSONDecodeError:
                         continue
         res = self.preference_filter.loc_tap_du_lieu(pairs)
-        return res.to_dict() if hasattr(res, "to_dict") else (
-            res.__dict__ if hasattr(res, "__dict__") else {"result": str(res)}
+        out_dict = res.to_dict() if hasattr(res, "to_dict") else (
+            dict(res.__dict__) if hasattr(res, "__dict__") else {"result": str(res)}
         )
+        # Persist filtered preference pairs so downstream DPO/SimPO training can consume them directly
+        kept_items = (
+            out_dict.get("du_lieu_sach")
+            or out_dict.get("du_lieu_giu_lai")
+            or out_dict.get("cap_giu_lai")
+            or getattr(res, "du_lieu_sach", None)
+            or getattr(res, "du_lieu_giu_lai", None)
+            or []
+        )
+        if not isinstance(kept_items, list):
+            kept_items = []
+        saved_path = self.config.outputs_dir / f"dpo_filtered_{Path(file_path).stem}.jsonl"
+        saved_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(saved_path, "w", encoding="utf-8") as f:
+            for item in kept_items:
+                row = item.to_dict() if hasattr(item, "to_dict") else (item if isinstance(item, dict) else {"value": str(item)})
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        out_dict["output_path"] = str(saved_path)
+        out_dict["saved_count"] = len(kept_items)
+        return out_dict

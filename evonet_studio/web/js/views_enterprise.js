@@ -175,9 +175,29 @@ export async function renderEnterprise(root) {
             <div><label>Mật khẩu hiện tại</label><input type="password" id="ent-old-pw" placeholder="Nhập mật khẩu cũ..." /></div>
             <div><label>Mật khẩu mới (≥ 8 ký tự)</label><input type="password" id="ent-new-pw" placeholder="Nhập mật khẩu mới..." /></div>
           </div>
-          <div class="btn-row" style="margin-top:0.25rem;">
+          <div class="btn-row" style="margin-top:0.25rem;flex-wrap:wrap;">
             <button type="button" class="btn btn-sm" id="btn-ent-chpw">💾 Cập nhật mật khẩu</button>
+            <button type="button" data-admin-only="1" class="btn btn-sm btn-outline" id="btn-ent-crypto-audit">🛡️ Tự kiểm toán Mật mã (RFC 5114 + Vault)</button>
           </div>
+          <div class="console" id="ent-crypto-audit-out" style="margin-top:0.55rem;max-height:165px;display:none;"></div>
+
+          <details class="ent-disclosure" style="margin-top:0.65rem;">
+            <summary>📱 Bảo mật 2 lớp (2FA / TOTP — Google Authenticator)</summary>
+            <div class="ent-disclosure-body">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.55rem;">
+                <span class="chip chip-info" id="ent-mfa-chip">Đang kiểm tra 2FA...</span>
+                <div style="display:flex;gap:0.4rem;">
+                  <button type="button" class="btn btn-sm btn-ok" id="btn-mfa-setup">🔑 Tạo khóa 2FA mới</button>
+                  <button type="button" class="btn btn-sm btn-danger" id="btn-mfa-disable">🔓 Tắt 2FA</button>
+                </div>
+              </div>
+              <div class="form-row" style="grid-template-columns: 1.4fr auto;">
+                <input type="text" id="mfa-verify-code" inputmode="numeric" placeholder="Nhập mã 6 số TOTP để kích hoạt / tắt..." style="margin:0;" />
+                <button type="button" class="btn btn-sm btn-ok" id="btn-mfa-verify">✅ Kích hoạt 2FA</button>
+              </div>
+              <div class="console" id="ent-mfa-out" style="margin-top:0.5rem;max-height:130px;display:none;"></div>
+            </div>
+          </details>
 
           <details class="ent-disclosure" id="ent-switch-user-box">
             <summary>🔄 Chuyển tài khoản SSO khác</summary>
@@ -185,6 +205,10 @@ export async function renderEnterprise(root) {
               <div class="form-row">
                 <div><label>Email Portal / Tài khoản RBAC</label><input type="text" id="ent-user" placeholder="email@company.vn" /></div>
                 <div><label>Mật khẩu</label><input type="password" id="ent-pass" placeholder="Nhập mật khẩu SSO..." /></div>
+              </div>
+              <div class="field">
+                <label>Mã 2FA / TOTP (nếu đã bật)</label>
+                <input type="text" id="ent-totp" inputmode="numeric" placeholder="6 chữ số TOTP hoặc mã khôi phục..." />
               </div>
               <div class="btn-row">
                 <button type="button" class="btn btn-sm btn-ok" id="btn-ent-login">🔓 Đăng nhập tài khoản này</button>
@@ -451,14 +475,32 @@ export async function renderEnterprise(root) {
         <div class="check-row">
           <label class="check-label"><input type="checkbox" id="ent-rt-enforce-mask" checked /> 🛡️ Bắt buộc ẩn PII/DLP trước khi chuyển tiếp ra Upstream (chống rò rỉ NĐ 13/2023)</label>
           <label class="check-label"><input type="checkbox" id="ent-rt-fallback" checked /> 🔄 Tự động dự phòng về Local Edge nếu Upstream mất kết nối</label>
+          <label class="check-label"><input type="checkbox" id="ent-rt-cache" /> ⚡ Bật Semantic Cache cô lập theo Tenant (tiết kiệm chi phí FinOps)</label>
         </div>
         <div class="btn-row" style="flex-wrap:wrap;">
           <button type="button" class="btn btn-ok" id="btn-ent-rt-save">💾 Lưu cấu hình Privacy Proxy</button>
           <button type="button" class="btn btn-outline" id="btn-ent-rt-test">🔌 Kiểm tra kết nối Upstream</button>
+          <button type="button" class="btn btn-sm btn-outline" id="btn-ent-finops-report">💰 Báo cáo FinOps</button>
+          <button type="button" class="btn btn-sm btn-outline" id="btn-ent-finops-clear-cache">🧹 Xóa Cache</button>
           <button type="button" class="btn btn-sm btn-outline" id="btn-ent-copy-py-sdk">📋 Copy OpenAI Python SDK</button>
           <button type="button" class="btn btn-sm btn-outline" id="btn-ent-copy-curl-sse">📋 Copy cURL Streaming</button>
         </div>
         <div class="console" id="ent-rt-out" style="margin-top:0.65rem;max-height:130px;display:none;"></div>
+        <details class="ent-disclosure" style="margin-top:0.75rem;">
+          <summary>💵 Quản trị Ngân sách AI hàng tháng theo Tenant (FinOps Budget Cap)</summary>
+          <div class="ent-disclosure-body">
+            <div class="form-row" style="grid-template-columns: 1.2fr 1fr auto auto;">
+              <div><label>Tenant ID</label><input type="text" id="finops-bud-tid" placeholder="ten_xxxx" /></div>
+              <div><label>Trần chi phí / tháng (USD)</label><input type="number" id="finops-bud-usd" value="50" min="0" step="0.01" /></div>
+              <div style="display:flex;align-items:flex-end;padding-bottom:0.45rem;">
+                <label class="check-label"><input type="checkbox" id="finops-bud-hard" checked /> Chặn cứng (402)</label>
+              </div>
+              <div style="display:flex;align-items:flex-end;">
+                <button type="button" class="btn btn-sm btn-ok" id="btn-finops-bud-save">💾 Đặt trần</button>
+              </div>
+            </div>
+          </div>
+        </details>
       </div>
     </div>
 
@@ -545,6 +587,19 @@ export async function renderEnterprise(root) {
                 <div class="console" id="ent-ten-out" style="margin-top:0.6rem;max-height:160px;">Sẵn sàng...</div>
               </div>
             </details>
+
+            <!-- 4. Per-Tenant GraphRAG & Agent Memory (Phase P3/P4) -->
+            <details class="ent-disclosure" style="margin-top:0.65rem;">
+              <summary>🕸️ GraphRAG &amp; 🧠 Bộ nhớ Tác tử cô lập của Tenant</summary>
+              <div class="ent-disclosure-body">
+                <div class="form-row" style="grid-template-columns: 1fr auto auto;">
+                  <input type="text" id="ten-mem-input" placeholder="Ghi nhớ quy tắc/sự kiện riêng cho tác tử của Tenant này (tự quét DLP)..." style="margin:0;" />
+                  <button type="button" class="btn btn-sm btn-ok" id="btn-ten-mem-add">💾 Ghi nhớ</button>
+                  <button type="button" class="btn btn-sm btn-outline" id="btn-ten-graph-view">🕸️ Xem Graph &amp; Memory</button>
+                </div>
+                <div class="console" id="ent-ten-graph-out" style="margin-top:0.55rem;max-height:150px;display:none;"></div>
+              </div>
+            </details>
           </div>
         </div>
 
@@ -552,6 +607,7 @@ export async function renderEnterprise(root) {
           <h3>
             <span>📜 Nhật ký Kiểm toán (Mới nhất ở trên)</span>
             <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm btn-outline" id="btn-ent-audit-verify" title="Kiểm tra chuỗi băm SHA-256 chống chỉnh sửa nhật ký">🔐 Kiểm chứng chuỗi</button>
               <button type="button" class="btn btn-sm btn-outline" id="btn-ent-audit-csv">⬇️ CSV</button>
               <button type="button" class="btn btn-sm btn-outline" id="btn-ent-audit-json">⬇️ JSON</button>
               <button type="button" class="btn btn-sm btn-outline" id="btn-ent-audit-refresh">🔄</button>
@@ -685,6 +741,8 @@ export async function renderEnterprise(root) {
                 <option value="web_widget">🌐 Web Chat Widget (Nhúng 1 dòng &lt;script&gt;)</option>
                 <option value="zalo_oa">💬 Zalo OA Webhook (KetNoiZaloOA)</option>
                 <option value="telegram">✈️ Telegram Bot Webhook (KetNoiTelegram)</option>
+                <option value="slack">🟣 Slack Events API (HMAC-SHA256)</option>
+                <option value="teams">🟦 Microsoft Teams Webhook (HMAC-SHA256)</option>
               </select>
             </div>
           </div>
@@ -843,7 +901,14 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
               </div>
             </div>
             <div class="form-row">
-              <div><label>Target (Đường dẫn .db hoặc URL)</label><input type="text" id="mcp-target" placeholder="VD: data/auth/gateway_keys.db hoặc https://..." /></div>
+              <div><label>Target (Đường dẫn .db hoặc URL)</label><input type="text" id="mcp-target" placeholder="VD: data/sample.db hoặc https://..." /></div>
+              <div>
+                <label>HTTP Method (cho REST API)</label>
+                <select id="mcp-http-method">
+                  <option value="GET">GET</option>
+                  <option value="POST">POST</option>
+                </select>
+              </div>
               <div><label>Quyền Roles (dấu phẩy)</label><input type="text" id="mcp-roles" value="admin,developer" /></div>
             </div>
             <div class="form-row">
@@ -863,6 +928,38 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
               <button type="button" class="btn btn-sm" id="btn-mcp-call">▶️ Chạy</button>
             </div>
             <div class="console" id="mcp-call-out" style="margin-top:0.5rem;max-height:150px;">Kết quả thực thi MCP Tool sẽ xuất hiện tại đây...</div>
+          </div>
+          <div style="border-top:1px solid var(--border);padding-top:0.7rem;margin-top:0.75rem;">
+            <label>🤖 Agent Tool-Chat với MCP Hub (Tự tuân thủ RBAC &amp; DLP)</label>
+            <div class="form-row" style="grid-template-columns: 1fr auto;">
+              <input type="text" id="mcp-agent-msg" placeholder="Hỏi tác tử có quyền gọi công cụ MCP..." style="margin:0;" />
+              <button type="button" class="btn btn-sm btn-ok" id="btn-mcp-agent-run">🤖 Chạy Agent</button>
+            </div>
+          </div>
+
+          <div data-admin-only="1" style="border-top:1px solid var(--border);padding-top:0.75rem;margin-top:0.85rem;">
+            <h3 style="font-size:0.92rem;margin-bottom:0.45rem;">🔄 Data Connectors Đồng bộ Tăng dần (SHA-256 Delta → RAG)</h3>
+            <div class="form-row">
+              <div><label>Tên Connector</label><input type="text" id="dconn-name" placeholder="VD: Kho Hợp Đồng" /></div>
+              <div>
+                <label>Loại nguồn</label>
+                <select id="dconn-type">
+                  <option value="local_folder">📁 Thư mục cục bộ (Sandbox)</option>
+                  <option value="http_feed">🌐 HTTP / Confluence / SharePoint JSON</option>
+                  <option value="s3_minio">🪣 S3 / MinIO Bucket</option>
+                  <option value="postgres_readonly">🐘 PostgreSQL Read-Only</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-row">
+              <div><label>Đường dẫn / URI nguồn</label><input type="text" id="dconn-uri" placeholder="VD: outputs/kb_docs hoặc https://..." /></div>
+              <div><label>Tenant đích (trống = RAG chung)</label><input type="text" id="dconn-tid" placeholder="ten_xxxx" /></div>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm btn-ok" id="btn-dconn-create">➕ Thêm Data Connector</button>
+              <button type="button" class="btn btn-sm btn-outline" id="btn-dconn-refresh">🔄 Tải lại</button>
+            </div>
+            <div id="dconn-list" style="margin-top:0.55rem;display:flex;flex-direction:column;gap:0.4rem;max-height:150px;overflow:auto;"></div>
           </div>
         </div>
 
@@ -934,13 +1031,16 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
             </div>
           </div>
 
-          <!-- 1-Click Backup & Restore -->
+          <!-- 1-Click Backup & Restore (Supports AES-256-GCM .evobak) -->
           <div class="card" style="margin-bottom:0;">
-            <h3>💾 Sao lưu &amp; Khôi phục Toàn bộ Dữ liệu Enterprise (1-Click .tar.gz)</h3>
-            <p class="subtitle" style="margin-bottom:0.65rem;">Đóng gói an toàn kèm chữ ký toàn vẹn SHA-256 cho Users, API Keys, DLP Policy, Audit Logs, Tenants <code>.vaidb</code>, Bots, Prompts &amp; MCP.</p>
+            <h3>💾 Sao lưu &amp; Khôi phục Toàn bộ Dữ liệu Enterprise (AES-256-GCM / .tar.gz)</h3>
+            <p class="subtitle" style="margin-bottom:0.55rem;">Đóng gói an toàn kèm SHA-256 manifest. Nhập mật khẩu bên dưới để mã hóa bản sao lưu bằng <strong>AES-256-GCM (<code>.evobak</code>)</strong>.</p>
+            <div class="field" style="margin-bottom:0.5rem;">
+              <input type="password" id="ent-backup-passphrase" placeholder="Mật khẩu mã hóa / giải mã backup (để trống = .tar.gz thường)..." style="margin:0;" />
+            </div>
             <div style="display:flex;gap:0.55rem;align-items:center;flex-wrap:wrap;">
-              <button type="button" class="btn btn-sm btn-ok" id="btn-ent-backup-dl">⬇️ Tải bản Backup (.tar.gz)</button>
-              <input type="file" id="ent-restore-file" accept=".tar.gz,.tgz" style="width:auto;margin:0;flex:1;" />
+              <button type="button" class="btn btn-sm btn-ok" id="btn-ent-backup-dl">⬇️ Tải bản Backup</button>
+              <input type="file" id="ent-restore-file" accept=".tar.gz,.tgz,.evobak" style="width:auto;margin:0;flex:1;" />
               <button type="button" class="btn btn-sm btn-danger" id="btn-ent-restore-go">♻️ Khôi phục Backup</button>
             </div>
             <div id="ent-backup-out" class="subtitle" style="margin-top:0.45rem;"></div>
@@ -1416,10 +1516,40 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
       };
     });
 
+    const openMaskedPasswordResetModal = (targetUser) =>
+      new Promise((resolve) => {
+        const backdrop = document.createElement("div");
+        backdrop.className = "modal-backdrop";
+        backdrop.innerHTML = `
+          <div class="modal-card">
+            <h3 style="margin-top:0;">🔑 Đặt lại mật khẩu</h3>
+            <p class="subtitle">Nhập mật khẩu mới cho <strong>${esc(targetUser)}</strong> (tối thiểu 8 ký tự). Mật khẩu được che ký tự để đảm bảo an toàn.</p>
+            <input type="password" id="tmp-reset-pw-in" autocomplete="new-password" placeholder="Mật khẩu mới (>= 8 ký tự)..." style="width:100%;margin-bottom:0.75rem;" />
+            <div class="btn-row" style="justify-content:flex-end;">
+              <button type="button" class="btn btn-sm btn-outline" id="tmp-reset-pw-cancel">Hủy</button>
+              <button type="button" class="btn btn-sm btn-ok" id="tmp-reset-pw-ok">Xác nhận</button>
+            </div>
+          </div>
+        `;
+        document.body.appendChild(backdrop);
+        const inp = backdrop.querySelector("#tmp-reset-pw-in");
+        const done = (val) => {
+          backdrop.remove();
+          resolve(val);
+        };
+        backdrop.querySelector("#tmp-reset-pw-cancel").onclick = () => done(null);
+        backdrop.querySelector("#tmp-reset-pw-ok").onclick = () => done(inp.value);
+        inp.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter") done(inp.value);
+          if (ev.key === "Escape") done(null);
+        });
+        inp.focus();
+      });
+
     tbody.querySelectorAll(".btn-reset-pw-usr").forEach((b) => {
       b.onclick = async () => {
         const u = b.dataset.u;
-        const newPw = prompt(`Nhập mật khẩu mới cho '${u}' (tối thiểu 8 ký tự):`);
+        const newPw = await openMaskedPasswordResetModal(u);
         if (newPw === null) return;
         if (newPw.length < 8) return toast("Mật khẩu mới phải có tối thiểu 8 ký tự!", "warn");
         try {
@@ -1645,6 +1775,8 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
       if (maskChk) maskChk.checked = rt.enforce_mask_upstream !== false;
       const fbChk = root.querySelector("#ent-rt-fallback");
       if (fbChk) fbChk.checked = rt.fallback_to_local !== false;
+      const cacheChk = root.querySelector("#ent-rt-cache");
+      if (cacheChk) cacheChk.checked = Boolean(rt.semantic_cache_enabled);
       const keyInp = root.querySelector("#ent-rt-key");
       if (keyInp) {
         keyInp.value = "";
@@ -2061,18 +2193,92 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
   // SSO session actions
   root.querySelector("#btn-ent-login").onclick = async () => {
     try {
+      const totpVal = (root.querySelector("#ent-totp")?.value || "").trim();
       const r = await apiPost("/api/sso/login", {
         username: root.querySelector("#ent-user").value.trim(),
         password: root.querySelector("#ent-pass").value,
+        set_cookie: true,
+        ...(totpVal ? { totp_code: totpVal } : {}),
       });
       setEntToken(r.access_token);
       root.querySelector("#ent-pass").value = "";
+      if (root.querySelector("#ent-totp")) root.querySelector("#ent-totp").value = "";
       root.querySelector("#ent-switch-user-box").open = false;
       toast(`Đăng nhập thành công: ${r.username} (${r.role})`, "ok");
       if (window.evoApp && window.evoApp.syncSession) await window.evoApp.syncSession();
       await loadAuthorizedEnterpriseData();
     } catch (e) {
       toast(`SSO Login thất bại: ${e.message}`, "error");
+    }
+  };
+
+  // Phase P4: 2FA/TOTP Management & Cryptographic Self-Audit
+  const refreshMfaStatus = async () => {
+    const chip = root.querySelector("#ent-mfa-chip");
+    if (!chip || !getEntToken()) return;
+    try {
+      const st = await apiGet("/api/sso/mfa/status");
+      chip.className = `chip ${st.mfa_enabled ? "chip-ok" : "chip-warn"}`;
+      chip.textContent = st.mfa_enabled
+        ? `✅ 2FA Đang bật (${st.recovery_codes_remaining || 0} mã khôi phục)`
+        : st.pending_setup
+        ? "⏳ Chờ nhập mã 6 số để hoàn tất bật 2FA"
+        : "⚠️ Chưa bật 2FA";
+    } catch (_) {}
+  };
+  root.querySelector("#btn-mfa-setup").onclick = async () => {
+    const out = root.querySelector("#ent-mfa-out");
+    out.style.display = "block";
+    try {
+      const r = await apiPost("/api/sso/mfa/setup", {});
+      out.textContent = `Secret Base32: ${r.secret}\nURI (QR): ${r.otpauth_uri}\nMã khôi phục 1 lần: ${(r.recovery_codes || []).join(", ")}\n\nNhập mã 6 số từ Google Authenticator vào ô trên rồi bấm 'Kích hoạt 2FA'.`;
+      toast("Đã tạo khóa 2FA mới! Hãy nhập mã 6 số để kích hoạt.", "info");
+      await refreshMfaStatus();
+    } catch (e) {
+      out.textContent = `Lỗi tạo 2FA: ${e.message}`;
+      toast(e.message, "error");
+    }
+  };
+  root.querySelector("#btn-mfa-verify").onclick = async () => {
+    const code = (root.querySelector("#mfa-verify-code")?.value || "").trim();
+    if (!code) return toast("Nhập mã 6 số từ ứng dụng Authenticator!", "warn");
+    try {
+      await apiPost("/api/sso/mfa/verify", { code });
+      root.querySelector("#mfa-verify-code").value = "";
+      toast("✅ Đã kích hoạt bảo mật 2 lớp (2FA TOTP)!", "ok");
+      await Promise.all([refreshMfaStatus(), loadAudit()]);
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  };
+  root.querySelector("#btn-mfa-disable").onclick = async () => {
+    const code = (root.querySelector("#mfa-verify-code")?.value || "").trim();
+    if (!confirm("Xác nhận tắt 2FA TOTP cho tài khoản hiện tại?")) return;
+    try {
+      await apiPost("/api/sso/mfa/disable", { code: code || null });
+      root.querySelector("#mfa-verify-code").value = "";
+      toast("Đã tắt 2FA TOTP.", "info");
+      await Promise.all([refreshMfaStatus(), loadAudit()]);
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  };
+  root.querySelector("#btn-ent-crypto-audit").onclick = async () => {
+    const out = root.querySelector("#ent-crypto-audit-out");
+    out.style.display = "block";
+    out.textContent = "Đang chạy tự kiểm toán mật mã RFC 5114, AES-256-GCM Vault & HMAC Audit Chain...";
+    try {
+      const r = await apiGet("/api/enterprise/security/crypto-audit");
+      out.textContent = JSON.stringify(r, null, 2);
+      toast(
+        r.all_passed
+          ? "✅ Tự kiểm toán mật mã ĐẠT 100% (RFC 5114 + AES-256-GCM + HMAC Chain)!"
+          : "⚠️ Phát hiện cảnh báo trong kiểm toán mật mã!",
+        r.all_passed ? "ok" : "error"
+      );
+    } catch (e) {
+      out.textContent = `Lỗi kiểm toán: ${e.message}`;
+      toast(e.message, "error");
     }
   };
   root.querySelector("#btn-ent-me").onclick = async () => {
@@ -2084,6 +2290,8 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
       if (getEntToken()) await apiPost("/api/sso/logout", {});
     } catch (_) {}
     setEntToken("");
+    root.innerHTML = `<div class="loading-box">Đã đăng xuất khỏi phiên Enterprise...</div>`;
+    if (window.evoBus) window.evoBus.emit("auth:changed", { authenticated: false });
     toast("Đã đăng xuất & thu hồi token phiên.", "info");
     if (window.evoApp && window.evoApp.syncSession) await window.evoApp.syncSession();
   };
@@ -2093,9 +2301,11 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
     if (!old_password || new_password.length < 8) return toast("Vui lòng nhập mật khẩu hiện tại và mật khẩu mới (tối thiểu 8 ký tự).", "warn");
     try {
       const r = await apiPost("/api/sso/change-password", { old_password, new_password });
-      toast(`Đã đổi mật khẩu cho ${r.username}! Vui lòng đăng nhập lại bằng mật khẩu mới.`, "ok");
+      setEntToken("");
+      toast(`Đã đổi mật khẩu cho ${r.username}! Phiên cũ đã được thu hồi — vui lòng đăng nhập lại bằng mật khẩu mới.`, "ok");
       root.querySelector("#ent-old-pw").value = "";
       root.querySelector("#ent-new-pw").value = "";
+      if (window.evoApp && window.evoApp.syncSession) await window.evoApp.syncSession();
     } catch (e) {
       toast(e.message, "error");
     }
@@ -2239,6 +2449,7 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
         default_system_prompt: root.querySelector("#ent-rt-sysprompt").value.trim(),
         enforce_mask_upstream: root.querySelector("#ent-rt-enforce-mask").checked,
         fallback_to_local: root.querySelector("#ent-rt-fallback").checked,
+        semantic_cache_enabled: Boolean(root.querySelector("#ent-rt-cache")?.checked),
       };
       const rawKey = root.querySelector("#ent-rt-key").value.trim();
       if (rawKey) body.api_key = rawKey;
@@ -2246,6 +2457,73 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
       toast("✅ Đã lưu cấu hình Enterprise AI Privacy Proxy!", "ok");
       await Promise.all([loadGatewayRouter(), loadAudit()]);
     } catch (e) {
+      toast(e.message, "error");
+    }
+  };
+  root.querySelector("#btn-ent-finops-report").onclick = async () => {
+    const out = root.querySelector("#ent-rt-out");
+    out.style.display = "block";
+    out.textContent = "Đang tải báo cáo FinOps & Semantic Cache...";
+    try {
+      const r = await apiGet("/api/enterprise/finops/report?days=30");
+      out.textContent = JSON.stringify(r, null, 2);
+      toast(`FinOps 30 ngày: $${Number(r.total_cost_usd || 0).toFixed(4)} • Cache hit ${r.cache_hit_rate_pct || 0}%`, "ok");
+    } catch (e) {
+      out.textContent = `Lỗi FinOps: ${e.message}`;
+      toast(e.message, "error");
+    }
+  };
+  root.querySelector("#btn-ent-finops-clear-cache").onclick = async () => {
+    try {
+      const r = await apiPost("/api/enterprise/finops/cache/clear", {});
+      toast(`Đã xóa ${r.cleared_entries || 0} mục Semantic Cache!`, "info");
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  };
+  root.querySelector("#btn-finops-bud-save").onclick = async () => {
+    const tid = (root.querySelector("#finops-bud-tid")?.value || "").trim();
+    const usd = Number(root.querySelector("#finops-bud-usd")?.value || 0);
+    const hard = Boolean(root.querySelector("#finops-bud-hard")?.checked);
+    if (!tid) return toast("Nhập Tenant ID để đặt trần ngân sách!", "warn");
+    try {
+      const r = await apiPut(`/api/enterprise/finops/budgets/${encodeURIComponent(tid)}`, {
+        monthly_limit_usd: usd,
+        hard_block: hard,
+      });
+      toast(`✅ Đã đặt ngân sách ${tid}: $${r.monthly_limit_usd}/tháng (${r.hard_block ? "chặn cứng" : "cảnh báo"})!`, "ok");
+      await loadAudit();
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  };
+  root.querySelector("#btn-ten-mem-add").onclick = async () => {
+    const tid = selectedTenantId || (root.querySelector("#ten-rag-id")?.value || "").trim();
+    const txt = (root.querySelector("#ten-mem-input")?.value || "").trim();
+    if (!tid || !txt) return toast("Chọn Tenant và nhập nội dung bộ nhớ!", "warn");
+    try {
+      await apiPost(`/api/enterprise/tenants/${encodeURIComponent(tid)}/memory`, { content: txt });
+      root.querySelector("#ten-mem-input").value = "";
+      toast("💾 Đã lưu bộ nhớ tác tử cho Tenant!", "ok");
+      root.querySelector("#btn-ten-graph-view").click();
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  };
+  root.querySelector("#btn-ten-graph-view").onclick = async () => {
+    const tid = selectedTenantId || (root.querySelector("#ten-rag-id")?.value || "").trim();
+    if (!tid) return toast("Hãy chọn một Tenant trước!", "warn");
+    const out = root.querySelector("#ent-ten-graph-out");
+    out.style.display = "block";
+    out.textContent = "Đang tải GraphRAG & Bộ nhớ tác tử cô lập...";
+    try {
+      const [g, m] = await Promise.all([
+        apiGet(`/api/enterprise/tenants/${encodeURIComponent(tid)}/graph?limit=40`),
+        apiGet(`/api/enterprise/tenants/${encodeURIComponent(tid)}/memory?top_k=10`),
+      ]);
+      out.textContent = JSON.stringify({ graph: { nodes: g.node_count, edges: g.edge_count, sample_edges: (g.edges || []).slice(0, 8) }, memories: m.memories || [] }, null, 2);
+    } catch (e) {
+      out.textContent = `Lỗi: ${e.message}`;
       toast(e.message, "error");
     }
   };
@@ -2363,6 +2641,21 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
 
   // Audit Log Refresh & Export
   root.querySelector("#btn-ent-audit-refresh").onclick = loadAudit;
+  const auditVerifyBtn = root.querySelector("#btn-ent-audit-verify");
+  if (auditVerifyBtn) {
+    auditVerifyBtn.onclick = async () => {
+      try {
+        const res = await apiGet("/api/enterprise/audit/verify");
+        if (res.valid) {
+          toast(`✅ Chuỗi kiểm toán SHA-256 toàn vẹn (${res.entries} bản ghi).`, "ok");
+        } else {
+          toast(`🚨 PHÁT HIỆN CAN THIỆP NHẬT KÝ tại dòng #${res.tampered_at_seq}: ${res.reason || ""}`, "error");
+        }
+      } catch (e) {
+        toast(e.message, "error");
+      }
+    };
+  }
   root.querySelector("#btn-ent-audit-csv").onclick = async () => {
     try {
       await downloadAuthUrl("/api/enterprise/audit/export?format=csv&limit=1000", "evonet_audit.csv");
@@ -2499,6 +2792,10 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
               ? `<span class="chip chip-ok">🌐 Web Widget</span>`
               : b.channel === "zalo_oa"
               ? `<span class="chip chip-info">💬 Zalo OA</span>`
+              : b.channel === "slack"
+              ? `<span class="chip chip-info">🟣 Slack</span>`
+              : b.channel === "teams"
+              ? `<span class="chip chip-info">🟦 MS Teams</span>`
               : `<span class="chip chip-warn">✈️ Telegram</span>`;
           const copyBtnLabel = b.channel === "web_widget" ? "📋 Copy <script>" : "📋 Copy Webhook";
           return `<div class="ent-bot-card" style="${b.enabled ? "" : "opacity:0.65;"}">
@@ -2527,6 +2824,10 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
             copyText(`<script src="${shareBaseUrl}/api/widget/${bid}/embed.js" async></script>`, "Mã nhúng Web Widget");
           } else if (ch === "telegram") {
             copyText(`${shareBaseUrl}/api/webhooks/telegram/${bid}`, "Telegram Webhook URL");
+          } else if (ch === "slack") {
+            copyText(`${shareBaseUrl}/api/webhooks/slack/${bid}`, "Slack Events Webhook URL");
+          } else if (ch === "teams") {
+            copyText(`${shareBaseUrl}/api/webhooks/teams/${bid}`, "Microsoft Teams Webhook URL");
           } else {
             copyText(`${shareBaseUrl}/api/webhooks/zalo/${bid}`, "Zalo OA Webhook URL");
           }
@@ -2759,6 +3060,8 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
   // ------------------------------------------------------------------
   // 9. MCP Hub + Alerting Webhooks + Enterprise OIDC SSO + 1-Click Backup/Restore
   // ------------------------------------------------------------------
+  let mcpConnectorsById = {};
+
   const loadMcpAndOps = async () => {
     try {
       const mcpR = await apiGet("/api/enterprise/mcp/connectors");
@@ -2766,11 +3069,30 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
 
       // MCP Connectors (available to all authorized RBAC roles!)
       const conns = mcpR.connectors || [];
+      mcpConnectorsById = {};
+      conns.forEach((c) => {
+        mcpConnectorsById[c.connector_id] = c;
+      });
       const mcpList = root.querySelector("#mcp-list");
       const mcpSel = root.querySelector("#mcp-call-select");
       mcpSel.innerHTML =
         `<option value="">-- Chọn Connector --</option>` +
         conns.map((c) => `<option value="${esc(c.connector_id)}">${esc(c.name)} (${esc(c.connector_type)})</option>`).join("");
+      mcpSel.onchange = () => {
+        const c = mcpConnectorsById[mcpSel.value];
+        const qInp = root.querySelector("#mcp-call-query");
+        if (!c || !qInp) return;
+        if (c.connector_type === "http_api") {
+          qInp.placeholder = "VD: /v1/orders hoặc JSON {\"path\":\"/v1/orders\",\"body\":{...}}";
+          if (qInp.value.startsWith("SELECT ")) qInp.value = "";
+        } else if (c.connector_type === "mcp_remote") {
+          qInp.placeholder = "VD: tools/list hoặc JSON {\"rpc_method\":\"tools/call\",\"rpc_params\":{...}}";
+          if (qInp.value.startsWith("SELECT ")) qInp.value = "tools/list";
+        } else {
+          qInp.placeholder = "VD: SELECT name FROM sqlite_master WHERE type='table'";
+          if (!qInp.value) qInp.value = "SELECT name FROM sqlite_master WHERE type='table'";
+        }
+      };
       mcpList.innerHTML = conns.length
         ? conns
             .map(
@@ -2847,6 +3169,7 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
       await apiPost("/api/enterprise/mcp/connectors", {
         name,
         connector_type: root.querySelector("#mcp-type").value,
+        http_method: root.querySelector("#mcp-http-method")?.value || "GET",
         target,
         allowed_roles: root.querySelector("#mcp-roles").value,
         tenant_id: root.querySelector("#mcp-tenant").value.trim(),
@@ -2866,10 +3189,35 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
     if (!cid) return toast("Chọn 1 MCP Connector trước!", "warn");
     const out = root.querySelector("#mcp-call-out");
     out.textContent = "Đang thực thi MCP Tool (có bảo vệ RBAC & DLP)...";
+    const conn = mcpConnectorsById[cid] || {};
+    const rawIn = root.querySelector("#mcp-call-query").value.trim();
+    // H17: map user input to the exact params schema expected by each MCP connector type
+    let params = { query: rawIn };
+    if (conn.connector_type === "http_api") {
+      if (rawIn.startsWith("{")) {
+        try {
+          params = JSON.parse(rawIn);
+        } catch (_) {
+          params = { path: rawIn };
+        }
+      } else {
+        params = { path: rawIn };
+      }
+    } else if (conn.connector_type === "mcp_remote") {
+      if (rawIn.startsWith("{")) {
+        try {
+          params = JSON.parse(rawIn);
+        } catch (_) {
+          params = { rpc_method: rawIn || "tools/list" };
+        }
+      } else {
+        params = { rpc_method: rawIn || "tools/list" };
+      }
+    }
     try {
       const r = await apiPost("/api/enterprise/mcp/call", {
         connector_id: cid,
-        params: { query: root.querySelector("#mcp-call-query").value.trim() },
+        params,
       });
       out.textContent = JSON.stringify(r, null, 2);
       toast(`MCP thực thi thành công (DLP: ${r.dlp_action || "allow"})!`, "ok");
@@ -2904,7 +3252,14 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
   root.querySelector("#btn-al-test").onclick = async () => {
     try {
       const r = await apiPost("/api/enterprise/alerts/test", {});
-      toast("Đã gửi cảnh báo kiểm thử!", "ok");
+      const results = Array.isArray(r.results) ? r.results : [];
+      const anyOk = results.some((x) => x && x.ok);
+      const anyErr = results.find((x) => x && !x.ok);
+      if (!r.dispatched || (results.length > 0 && !anyOk)) {
+        toast(`Gửi cảnh báo thất bại: ${anyErr?.error || r.reason || "Chưa cấu hình kênh Telegram/Webhook hợp lệ."}`, "warn");
+      } else {
+        toast("Đã gửi cảnh báo kiểm thử thành công!", "ok");
+      }
       await loadMcpAndOps();
     } catch (e) {
       toast(e.message, "error");
@@ -2936,23 +3291,119 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
     copyText(`${shareBaseUrl}/api/sso/oidc/callback`, "OIDC Callback URL");
   };
 
+  root.querySelector("#btn-mcp-agent-run").onclick = async () => {
+    const msg = (root.querySelector("#mcp-agent-msg")?.value || "").trim();
+    if (!msg) return toast("Nhập câu hỏi cho MCP Agent!", "warn");
+    const out = root.querySelector("#mcp-call-out");
+    out.textContent = "🤖 Agent đang phân tích với các công cụ MCP được cấp quyền...";
+    try {
+      const r = await apiPost("/api/enterprise/agents/tool-chat", {
+        message: msg,
+        tenant_id: selectedTenantId || null,
+      });
+      out.textContent = JSON.stringify(r, null, 2);
+      toast(`Agent hoàn tất (${r.tools_available || 0} công cụ khả dụng)!`, "ok");
+    } catch (e) {
+      out.textContent = `Lỗi Agent Tool-Chat: ${e.message}`;
+      toast(e.message, "error");
+    }
+  };
+
+  const loadDataConnectors = async () => {
+    if (currentRole !== "admin") return;
+    const listEl = root.querySelector("#dconn-list");
+    if (!listEl) return;
+    try {
+      const r = await apiGet("/api/enterprise/connectors");
+      const items = r.connectors || [];
+      if (!items.length) {
+        listEl.innerHTML = `<div class="subtitle">Chưa có Data Connector đồng bộ tăng dần nào.</div>`;
+        return;
+      }
+      listEl.innerHTML = items
+        .map(
+          (c) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;padding:0.45rem 0.6rem;border:1px solid var(--border);border-radius:8px;background:rgba(15,23,42,.5);">
+            <div style="min-width:0;">
+              <strong style="font-size:0.83rem;color:#fff;">${esc(c.name)}</strong>
+              <span class="chip chip-info">${esc(c.connector_type)}</span>
+              ${c.tenant_id ? `<span class="chip chip-ok">🏢 ${esc(c.tenant_id)}</span>` : ""}
+              <div class="subtitle" style="font-size:0.72rem;">Indexed: ${esc(c.indexed_count)} • Sync: ${esc(c.last_synced_at ? c.last_synced_at.slice(0, 19) : "chưa chạy")}</div>
+            </div>
+            <div style="display:flex;gap:0.3rem;">
+              <button type="button" class="btn btn-sm btn-ok btn-dconn-sync" data-id="${esc(c.connector_id)}">🔄 Sync</button>
+              <button type="button" class="btn btn-sm btn-danger btn-dconn-del" data-id="${esc(c.connector_id)}">🗑️</button>
+            </div>
+          </div>`
+        )
+        .join("");
+      listEl.querySelectorAll(".btn-dconn-sync").forEach((b) => {
+        b.onclick = async () => {
+          try {
+            const s = await apiPost(`/api/enterprise/connectors/${encodeURIComponent(b.dataset.id)}/sync`, {});
+            toast(`✅ Sync xong: +${s.ingested} mới, ~${s.updated} sửa, =${s.skipped} giữ, -${s.deleted} xóa!`, "ok");
+            await Promise.all([loadDataConnectors(), loadAudit()]);
+          } catch (e) {
+            toast(e.message, "error");
+          }
+        };
+      });
+      listEl.querySelectorAll(".btn-dconn-del").forEach((b) => {
+        b.onclick = async () => {
+          if (!confirm("Xóa Data Connector này?")) return;
+          try {
+            await apiDelete(`/api/enterprise/connectors/${encodeURIComponent(b.dataset.id)}`);
+            toast("Đã xóa Data Connector.", "info");
+            await loadDataConnectors();
+          } catch (e) {
+            toast(e.message, "error");
+          }
+        };
+      });
+    } catch (_) {}
+  };
+  root.querySelector("#btn-dconn-create").onclick = async () => {
+    const name = (root.querySelector("#dconn-name")?.value || "").trim();
+    const source_uri = (root.querySelector("#dconn-uri")?.value || "").trim();
+    if (!name || !source_uri) return toast("Nhập tên và đường dẫn/URI nguồn!", "warn");
+    try {
+      await apiPost("/api/enterprise/connectors", {
+        name,
+        connector_type: root.querySelector("#dconn-type").value,
+        source_uri,
+        tenant_id: (root.querySelector("#dconn-tid")?.value || "").trim(),
+      });
+      root.querySelector("#dconn-name").value = "";
+      root.querySelector("#dconn-uri").value = "";
+      toast("✅ Đã tạo Data Connector đồng bộ tăng dần!", "ok");
+      await loadDataConnectors();
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  };
+  root.querySelector("#btn-dconn-refresh").onclick = loadDataConnectors;
+
   root.querySelector("#btn-ent-backup-dl").onclick = async () => {
     try {
+      const pw = (root.querySelector("#ent-backup-passphrase")?.value || "").trim();
+      const headers = getEntToken() ? { Authorization: `Bearer ${getEntToken()}`, "Content-Type": "application/json" } : { "Content-Type": "application/json" };
       const res = await fetch("/api/enterprise/backup", {
         method: "POST",
-        headers: getEntToken() ? { Authorization: `Bearer ${getEntToken()}` } : {},
+        headers,
+        body: JSON.stringify(pw ? { passphrase: pw } : {}),
       });
       if (!res.ok) throw new Error(`Backup lỗi HTTP ${res.status}`);
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = "evonet_enterprise_backup.tar.gz";
+      a.download = pw ? "evonet_enterprise_backup.evobak" : "evonet_enterprise_backup.tar.gz";
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      root.querySelector("#ent-backup-out").textContent = "✅ Đã tải xong tệp backup .tar.gz kèm SHA-256 manifest.";
+      root.querySelector("#ent-backup-out").textContent = pw
+        ? "✅ Đã tải xong tệp backup mã hóa AES-256-GCM (.evobak) kèm SHA-256 manifest."
+        : "✅ Đã tải xong tệp backup .tar.gz kèm SHA-256 manifest.";
       toast("Đã tạo & tải xuống Backup Enterprise!", "ok");
       await loadAudit();
     } catch (e) {
@@ -2961,13 +3412,15 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
   };
   root.querySelector("#btn-ent-restore-go").onclick = async () => {
     const f = root.querySelector("#ent-restore-file").files[0];
-    if (!f) return toast("Chọn tệp backup .tar.gz trước khi khôi phục!", "warn");
+    if (!f) return toast("Chọn tệp backup (.tar.gz hoặc .evobak) trước khi khôi phục!", "warn");
     if (!confirm("Khôi phục bản backup sẽ ghi đè dữ liệu cấu hình hiện tại. Bạn có chắc chắn muốn tiếp tục?")) return;
     const fd = new FormData();
     fd.append("file", f);
+    const pw = (root.querySelector("#ent-backup-passphrase")?.value || "").trim();
+    if (pw) fd.append("passphrase", pw);
     try {
       const r = await apiUpload("/api/enterprise/restore", fd);
-      root.querySelector("#ent-backup-out").textContent = `✅ Đã khôi phục ${r.restored_files} tệp (từ bản sao lưu ${r.backup_created_at || "-"}). Hãy khởi động lại app.py để nạp đầy đủ dữ liệu.`;
+      root.querySelector("#ent-backup-out").textContent = `✅ Đã khôi phục ${r.restored_files} tệp và tự động nạp lại toàn bộ trạng thái máy chủ (${r.backup_created_at || "-"}).`;
       toast(`Đã khôi phục ${r.restored_files} tệp thành công!`, "ok");
       await loadAudit();
     } catch (e) {
@@ -2979,7 +3432,7 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
     await loadProfile();
     await loadLicenseAndSecurity();
     if (!getEntToken()) return;
-    const tasks = [loadTenants(), loadMcpAndOps()];
+    const tasks = [loadTenants(), loadMcpAndOps(), refreshMfaStatus()];
     if (currentRole === "admin") {
       tasks.push(
         loadAnalytics(),
@@ -2988,7 +3441,8 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
         loadGatewayRouter(),
         loadAudit(),
         loadDlpPolicyAndViolations(),
-        loadBots()
+        loadBots(),
+        loadDataConnectors()
       );
     }
     await Promise.all(tasks);

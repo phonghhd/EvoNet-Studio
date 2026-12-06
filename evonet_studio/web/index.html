@@ -105,6 +105,10 @@
         <label>Mật khẩu</label>
         <input type="password" id="modal-ent-pass" autocomplete="current-password" placeholder="Mật khẩu Portal hoặc mật khẩu SSO cục bộ..." />
       </div>
+      <div class="field">
+        <label>Mã xác thực 2FA / TOTP (chỉ nhập nếu tài khoản đã bật 2FA)</label>
+        <input type="text" id="modal-ent-totp" inputmode="numeric" autocomplete="one-time-code" placeholder="6 chữ số Google Authenticator hoặc mã khôi phục..." />
+      </div>
       <div id="modal-ent-err" class="subtitle" style="color:#f87171;margin-bottom:0.6rem;"></div>
       <div class="btn-row">
         <button class="btn btn-ok" id="btn-modal-ent-login" style="width:100%;">🔓 Đăng nhập Enterprise SSO</button>

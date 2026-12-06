@@ -199,24 +199,32 @@ class StudioRuntimeSwitcher:
                     sso_payload = None
 
             if self._ent_app is not None and self._ent_app is not ent_app:
-                try:
-                    self._ent_app.state.tenant_manager.close_all()
-                except Exception:
-                    pass
+                self._teardown_ent_app(self._ent_app)
 
             self._ent_app = ent_app
             self._current_app = ent_app
             self._edition = "Enterprise"
             return {"edition": "Enterprise", "sso": sso_payload}
 
+    @staticmethod
+    def _teardown_ent_app(ent_app: FastAPI) -> None:
+        """Stop background Enterprise watchers (e.g. CRL sync thread) and close tenant RAG handles cleanly."""
+        callbacks = getattr(ent_app.state, "shutdown_callbacks", None) or []
+        for cb in callbacks:
+            try:
+                cb()
+            except Exception:
+                pass
+        try:
+            ent_app.state.tenant_manager.close_all()
+        except Exception:
+            pass
+
     def switch_to_oss(self) -> None:
         """Gracefully switch active ASGI application back to Open-Source while preserving all Studio data."""
         with self._lock:
             if self._ent_app is not None:
-                try:
-                    self._ent_app.state.tenant_manager.close_all()
-                except Exception:
-                    pass
+                self._teardown_ent_app(self._ent_app)
                 self._ent_app = None
             self._current_app = self._oss_app
             self._edition = "Open-Source"
@@ -224,10 +232,7 @@ class StudioRuntimeSwitcher:
     def close(self) -> None:
         with self._lock:
             if self._ent_app is not None:
-                try:
-                    self._ent_app.state.tenant_manager.close_all()
-                except Exception:
-                    pass
+                self._teardown_ent_app(self._ent_app)
                 self._ent_app = None
         try:
             self.engine.close()

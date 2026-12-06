@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -806,7 +807,8 @@ class TrainingService:
 
         def _run(ctx: JobContext) -> Dict[str, Any]:
             started = time.time()
-            use_offline = self.config.offline_mode if offline_mode is None else offline_mode
+            # Never allow per-request offline_mode=False to bypass server-wide Air-Gap (--offline) enforcement
+            use_offline = True if self.config.offline_mode else bool(offline_mode)
             task_norm = task.lower().strip()
             out_path = Path(output_dir)
             out_path.mkdir(parents=True, exist_ok=True)
@@ -873,6 +875,13 @@ class TrainingService:
                     "is_distributed": is_distributed,
                     "is_agent": is_agent,
                     "tool_format": tool_format if is_agent else "",
+                    "output_dir": str(out_path),
+                    "dataset_path": str(dataset_path or ""),
+                    "dataset_hash": (
+                        hashlib.sha256(Path(dataset_path).read_bytes()).hexdigest()
+                        if dataset_path and Path(dataset_path).is_file()
+                        else hashlib.sha256(json.dumps(records, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()
+                    ),
                 }
             )
 
@@ -961,10 +970,13 @@ class TrainingService:
                     except Exception as exc:
                         ctx.log(f"BitLoRA PyTorch patch skipped in Micro-Core mode: {exc}")
 
+                step_points_emitted = [0]
+
                 def _on_step(step: int, loss: float) -> None:
                     if ctx.is_cancelled:
                         raise InterruptedError("Training cancelled by user.")
                     loss_val = float(loss)
+                    step_points_emitted[0] += 1
                     ctx.update(
                         progress=min(95.0, (step / max(1, epochs * max(1, len(records)))) * 100.0),
                         metrics={"last_step": step, "last_loss": round(loss_val, 5)},
@@ -997,12 +1009,19 @@ class TrainingService:
 
                 hist_losses = (train_res.get("history") or {}).get("train_loss", [])
                 for idx, lv in enumerate(hist_losses, 1):
-                    ctx.update(loss_point={"step": idx, "loss": round(float(lv), 5)})
+                    # Avoid duplicating step points in loss chart when _on_step already emitted per-step points
+                    if step_points_emitted[0] == 0:
+                        ctx.update(loss_point={"step": idx, "loss": round(float(lv), 5)})
                     job_tracker.log_metric("epoch_loss", float(lv), step=idx)
 
                 saved_path = finetuner.luu(str(out_path))
                 # Persist real Micro-Core model tensors (when present) and full training_manifest.json for downstream Export/Eval
                 saved_dir = Path(saved_path)
+                ds_hash = (
+                    hashlib.sha256(Path(dataset_path).read_bytes()).hexdigest()
+                    if dataset_path and Path(dataset_path).is_file()
+                    else hashlib.sha256(json.dumps(records, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()
+                )
                 try:
                     base_mod = getattr(finetuner, "model", None)
                     weight_tensors: Dict[str, np.ndarray] = {}
@@ -1017,6 +1036,9 @@ class TrainingService:
                         "requested_task": task_norm,
                         "effective_task": effective_task,
                         "run_id": run_id,
+                        "output_dir": str(saved_path),
+                        "dataset_path": str(dataset_path or ""),
+                        "dataset_hash": ds_hash,
                         "chat_template": chat_template,
                         "train_on_responses_only": bool(train_on_responses_only),
                         "use_chunked_ce": bool(use_chunked_ce),
@@ -1047,6 +1069,7 @@ class TrainingService:
                     "effective_task": effective_task,
                     "run_id": run_id,
                     "output_dir": str(saved_path),
+                    "dataset_hash": ds_hash,
                     "lora_info": finetuner.lora_info,
                     "bitnet_applied": bitnet_applied,
                     "bitnet_replaced_layers": bitnet_replaced_layers,

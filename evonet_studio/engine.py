@@ -33,9 +33,9 @@ class StudioEngine:
         self.data = DataService(self.config, self.jobs)
         self.training = TrainingService(self.config, self.jobs, self.monitor)
         self.rag = RagService(self.config)
-        self.agents = AgentService(self.config, self.data, self.rag)
-        self.eval = EvalService(self.config, self.jobs, self.data, self.rag, agent_service=self.agents)
         self.deploy = DeployService(self.config, self.jobs)
+        self.agents = AgentService(self.config, self.data, self.rag, deploy_service=self.deploy)
+        self.eval = EvalService(self.config, self.jobs, self.data, self.rag, agent_service=self.agents, deploy_service=self.deploy)
 
     # ------------------------------------------------------------------
     # Backwards-compatible properties & logging

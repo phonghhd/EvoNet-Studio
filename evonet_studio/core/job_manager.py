@@ -14,6 +14,37 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Dict, Iterator, List, Optional, Tuple
 
 
+_SENSITIVE_JOB_KEYS = frozenset(
+    {
+        "sso",
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "handoff_code",
+        "password",
+        "admin_password",
+        "api_key",
+        "client_secret",
+        "bot_token",
+        "webhook_secret",
+        "portal_token",
+    }
+)
+
+
+def _strip_sensitive_fields(obj: Any) -> Any:
+    """Recursively strip credentials/tokens before persisting jobs to disk or exposing across users."""
+    if isinstance(obj, dict):
+        return {
+            k: _strip_sensitive_fields(v)
+            for k, v in obj.items()
+            if str(k).lower() not in _SENSITIVE_JOB_KEYS
+        }
+    if isinstance(obj, list):
+        return [_strip_sensitive_fields(v) for v in obj]
+    return obj
+
+
 @dataclass
 class JobRecord:
     """State snapshot for a background Studio task."""
@@ -34,8 +65,11 @@ class JobRecord:
     logs: List[str] = field(default_factory=list)
     log_offset: int = 0
     cancel_requested: bool = False
+    owner: Optional[str] = None
 
-    def to_dict(self, include_logs: bool = True) -> Dict[str, Any]:
+    def to_dict(self, include_logs: bool = True, sanitize_secrets: bool = True) -> Dict[str, Any]:
+        params_out = _strip_sensitive_fields(self.params) if sanitize_secrets else self.params
+        result_out = _strip_sensitive_fields(self.result) if sanitize_secrets else self.result
         payload: Dict[str, Any] = {
             "job_id": self.job_id,
             "job_type": self.job_type,
@@ -51,13 +85,15 @@ class JobRecord:
                 else 0.0,
                 2,
             ),
-            "params": self.params,
+            "params": params_out,
             "metrics": self.metrics,
             "loss_history": self.loss_history,
-            "result": self.result,
+            "result": result_out,
             "error": self.error,
             "log_count": self.log_offset + len(self.logs),
         }
+        if self.owner:
+            payload["owner"] = self.owner
         if include_logs:
             payload["logs"] = self.logs[-300:]
         return payload
@@ -97,6 +133,7 @@ class JobManager:
     _HEAVY_JOB_TYPES = frozenset({
         "training",
         "remote_gpu",
+        "merge",
         "merge_lora",
         "export_gguf",
         "export_gguf_matrix",
@@ -149,12 +186,13 @@ class JobManager:
                     created_at=float(item.get("created_at", time.time())),
                     started_at=item.get("started_at"),
                     finished_at=item.get("finished_at"),
-                    params=item.get("params") or {},
+                    params=_strip_sensitive_fields(item.get("params") or {}),
                     metrics=item.get("metrics") or {},
                     loss_history=item.get("loss_history") or [],
-                    result=item.get("result"),
+                    result=_strip_sensitive_fields(item.get("result")),
                     error=item.get("error"),
                     logs=list(item.get("logs") or [])[-300:],
+                    owner=item.get("owner"),
                 )
                 self._jobs[rec.job_id] = rec
                 self._order.append(rec.job_id)
@@ -167,13 +205,17 @@ class JobManager:
         try:
             with self._lock:
                 snapshot = [
-                    self._jobs[jid].to_dict(include_logs=True)
+                    self._jobs[jid].to_dict(include_logs=True, sanitize_secrets=True)
                     for jid in self._order[-self._max_jobs :]
                     if jid in self._jobs
                 ]
                 self._storage_path.parent.mkdir(parents=True, exist_ok=True)
                 tmp = self._storage_path.with_suffix(".tmp")
                 tmp.write_text(json.dumps(snapshot, ensure_ascii=False, default=str), encoding="utf-8")
+                try:
+                    os.chmod(tmp, 0o600)
+                except OSError:
+                    pass
                 tmp.replace(self._storage_path)
         except Exception:
             pass
@@ -184,6 +226,7 @@ class JobManager:
         name: str,
         fn: Callable[[JobContext], Any],
         params: Optional[Dict[str, Any]] = None,
+        owner: Optional[str] = None,
     ) -> JobRecord:
         job_id = f"{job_type}_{uuid.uuid4().hex[:10]}"
         record = JobRecord(
@@ -191,7 +234,8 @@ class JobManager:
             job_type=job_type,
             name=name,
             status="pending",
-            params=params or {},
+            params=_strip_sensitive_fields(params or {}),
+            owner=owner,
         )
         with self._lock:
             self._jobs[job_id] = record
@@ -320,7 +364,12 @@ class JobManager:
         with self._lock:
             return self._jobs.get(job_id)
 
-    def list_jobs(self, job_type: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+    def list_jobs(
+        self,
+        job_type: Optional[str] = None,
+        limit: int = 50,
+        exclude_job_types: Optional[set] = None,
+    ) -> List[Dict[str, Any]]:
         with self._lock:
             ids = list(reversed(self._order))
             out: List[Dict[str, Any]] = []
@@ -330,7 +379,9 @@ class JobManager:
                     continue
                 if job_type and job.job_type != job_type:
                     continue
-                out.append(job.to_dict(include_logs=False))
+                if exclude_job_types and job.job_type in exclude_job_types:
+                    continue
+                out.append(job.to_dict(include_logs=False, sanitize_secrets=True))
                 if len(out) >= limit:
                     break
             return out

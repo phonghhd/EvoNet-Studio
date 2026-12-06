@@ -7,11 +7,12 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from vietnamese_ai.agents.long_term_memory import HethongNhoMemGPT
 from vietnamese_ai.agents.swarm import HeThongSwarm, TacTuSwarm
@@ -58,10 +59,12 @@ class AgentService:
         config: StudioConfig,
         data_service: DataService,
         rag_service: RagService,
+        deploy_service: Optional[Any] = None,
     ) -> None:
         self.config = config
         self.data_service = data_service
         self.rag_service = rag_service
+        self.deploy_service = deploy_service
 
         self.edge_hub = QuanLyMoHinhEdge(thu_muc_luu=config.edge_models_dir)
         self.edge_engine: Optional[DongCoSuyLuanEdge] = None
@@ -80,8 +83,11 @@ class AgentService:
         self._chat_sessions_dir = self.config.data_dir / "chat_sessions"
         self._chat_configs_dir = self.config.data_dir / "chat_configs"
         self._prompt_library_file = self.config.data_dir / "prompt_library.json"
+        self._workflows_file = self.config.data_dir / "workflows.json"
+        self._agent_memory_dir = self.config.data_dir / "agent_memory"
         self._chat_sessions_dir.mkdir(parents=True, exist_ok=True)
         self._chat_configs_dir.mkdir(parents=True, exist_ok=True)
+        self._agent_memory_dir.mkdir(parents=True, exist_ok=True)
         self._ensure_default_prompts()
         self._memgpt_sessions["default"] = HethongNhoMemGPT(
             system_prompt="Bạn là trợ lý AI của EvoNet-Studio (vietnamese-ai v31.3.0).",
@@ -405,6 +411,117 @@ class AgentService:
             self._save_sessions_map(owner_key, sessions)
             return True
 
+    def rate_chat_message(
+        self,
+        owner_key: str,
+        chat_id: str,
+        message_index: int,
+        rating: str,
+        corrected_answer: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Record thumbs-up/thumbs-down feedback (and optional correction) on a Chat Studio message for DPO Flywheel export."""
+        r_norm = str(rating or "").strip().lower()
+        if r_norm not in ("up", "down", "tot", "xau", "positive", "negative"):
+            raise ValueError("rating must be one of: up, down, tot, xau, positive, negative.")
+        canonical = "up" if r_norm in ("up", "tot", "positive") else "down"
+        with self._session_lock:
+            sessions = self._load_sessions_map(owner_key)
+            rec = sessions.get(chat_id)
+            if not isinstance(rec, dict):
+                raise KeyError(f"Chat session '{chat_id}' not found.")
+            msgs = rec.get("messages")
+            if not isinstance(msgs, list) or message_index < 0 or message_index >= len(msgs):
+                raise IndexError(f"Message index {message_index} out of range.")
+            target = msgs[message_index]
+            if target.get("role") != "assistant":
+                raise ValueError("Feedback can only be recorded on assistant messages.")
+            target["rating"] = canonical
+            if corrected_answer is not None and str(corrected_answer).strip():
+                target["corrected_answer"] = str(corrected_answer).strip()
+            target["rated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            rec["updated_at"] = target["rated_at"]
+            self._save_sessions_map(owner_key, sessions)
+            return {"status": "rated", "chat_id": chat_id, "message_index": message_index, "rating": canonical}
+
+    def collect_chat_dpo_pairs(self, owner_key: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Collect rated (prompt, chosen, rejected) DPO preference pairs from persisted Chat Studio sessions."""
+        pairs: List[Dict[str, Any]] = []
+        with self._session_lock:
+            files = (
+                [self._chat_sessions_file(owner_key)]
+                if owner_key
+                else sorted(self._chat_sessions_dir.glob("*.json"))
+            )
+            for fp in files:
+                if not fp.is_file():
+                    continue
+                try:
+                    sessions = json.loads(fp.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                if not isinstance(sessions, dict):
+                    continue
+                for cid, sess in sessions.items():
+                    if not isinstance(sess, dict):
+                        continue
+                    msgs = sess.get("messages")
+                    if not isinstance(msgs, list):
+                        continue
+                    for idx, m in enumerate(msgs):
+                        if not isinstance(m, dict) or m.get("role") != "assistant":
+                            continue
+                        rating = str(m.get("rating") or "")
+                        corr = str(m.get("corrected_answer") or "").strip()
+                        if rating != "down" or not corr:
+                            continue
+                        # Find preceding user message as prompt
+                        prompt = ""
+                        for prev in reversed(msgs[:idx]):
+                            if isinstance(prev, dict) and prev.get("role") == "user" and str(prev.get("content") or "").strip():
+                                prompt = str(prev["content"]).strip()
+                                break
+                        rejected = str(m.get("content") or "").strip()
+                        if prompt and rejected and corr != rejected:
+                            pairs.append(
+                                {
+                                    "prompt": prompt,
+                                    "chosen": corr,
+                                    "rejected": rejected,
+                                    "source": f"chat_studio:{cid}",
+                                }
+                            )
+        return pairs
+
+    def purge_owner_data(self, owner_key: str) -> Dict[str, int]:
+        """Delete persisted chat configs/sessions and evict all in-memory session wrappers for a deleted user."""
+        clean = (owner_key or "").strip()
+        if not clean:
+            return {"files_removed": 0, "sessions_evicted": 0}
+        files_removed = 0
+        sessions_evicted = 0
+        with self._session_lock:
+            for fp in (self._chat_sessions_file(clean), self._chat_config_file(clean)):
+                if fp.exists():
+                    try:
+                        fp.unlink()
+                        files_removed += 1
+                    except OSError:
+                        pass
+            prefix = f"{clean}:"
+            for store in (self._session_wrappers, self._session_model_info, self._session_provider_specs, self._memgpt_sessions):
+                for k in [key for key in list(store.keys()) if key == clean or key.startswith(prefix)]:
+                    store.pop(k, None)
+                    sessions_evicted += 1
+        return {"files_removed": files_removed, "sessions_evicted": sessions_evicted}
+
+    def reload_from_disk(self) -> None:
+        """Clear in-memory per-session caches after a backup restore so disk chat configs/sessions take effect immediately."""
+        with self._session_lock:
+            self._session_wrappers.clear()
+            self._session_model_info.clear()
+            self._session_provider_specs.clear()
+            self._memgpt_sessions.clear()
+
     # ------------------------------------------------------------------
     # Shared Real HTTP Streaming Engine (Ollama / OpenAI / vLLM / Gemini)
     # ------------------------------------------------------------------
@@ -574,6 +691,11 @@ class AgentService:
     ) -> str:
         backend_norm = backend.lower().strip()
         key = (session_key or "default").strip() or "default"
+        resolved_alias_meta: Optional[Dict[str, Any]] = None
+        if self.deploy_service is not None and "@" in str(model_path or ""):
+            resolved_path, resolved_alias_meta = self.deploy_service.resolve_model_alias(model_path)
+            if resolved_alias_meta:
+                model_path = resolved_path
         try:
             if backend_norm in ("gemini", "openai", "ollama", "vllm") or provider:
                 prov = (provider or backend_norm).strip().lower()
@@ -647,6 +769,8 @@ class AgentService:
                         "backend": "vietnamese_ai.DongCoSuyLuanEdge",
                         "model": str(p) if (p and p.exists()) else "micro-core-edge",
                     }
+                    if resolved_alias_meta:
+                        self.loaded_model_info["resolved_alias"] = resolved_alias_meta
                 if save_config:
                     upd = {"backend": "edge", "model_path": model_path or "micro-core-edge", "base_url": ""}
                     if system_prompt is not None:
@@ -673,10 +797,25 @@ class AgentService:
                     kwargs["load_in_4bit"] = True
             self.loaded_chat_tokenizer = AutoTokenizer.from_pretrained(model_path)
             self.loaded_chat_model = AutoModelForCausalLM.from_pretrained(model_path, **kwargs)
-            self.edge_engine = None
-            self.api_llm_wrapper = None
-            self._session_provider_specs.pop(key, None)
-            self.loaded_model_info = {"backend": "transformers", "model": model_path}
+            with self._session_lock:
+                self.edge_engine = None
+                if key == "default":
+                    self.api_llm_wrapper = None
+                    self._session_provider_specs.pop("default", None)
+                else:
+                    self._session_wrappers.pop(key, None)
+                    self._session_model_info.pop(key, None)
+                    self._session_provider_specs.pop(key, None)
+                self.loaded_model_info = {"backend": "transformers", "model": model_path}
+            if save_config:
+                upd = {"backend": "transformers", "model_path": model_path, "base_url": ""}
+                if system_prompt is not None:
+                    upd["system_prompt"] = system_prompt
+                if temperature is not None:
+                    upd["temperature"] = temperature
+                if max_tokens is not None:
+                    upd["max_tokens"] = max_tokens
+                self.save_chat_config(key, upd)
             return f"Loaded HuggingFace model '{model_path}' successfully!"
         except Exception as exc:
             return f"Failed to load '{model_path}': {exc}"
@@ -863,7 +1002,44 @@ class AgentService:
 
         try:
             if rag_context_override:
-                reply = rag_context_override
+                has_real_edge_llm = (
+                    getattr(self.edge_engine, "_bpe_gguf", None) is not None
+                    or (
+                        getattr(self.edge_engine, "_cau_noi_native_c", None) is not None
+                        and self.edge_engine._cau_noi_native_c.co_thu_vien_c()
+                    )
+                )
+                if has_real_edge_llm:
+                    acc = ""
+                    tokens = 0
+                    for tok in self.edge_engine.sinh_stream(full_prompt):
+                        acc += str(tok)
+                        tokens += 1
+                        yield acc
+                    reply = acc
+                    if enable_memgpt and session_memgpt is not None:
+                        session_memgpt.them_tin_nhan("assistant", reply)
+                    if show_speed and tokens > 0:
+                        elapsed = max(1e-4, time.time() - start_time)
+                        yield reply + f"\n\n*(Speed: {tokens / elapsed:.2f} tokens/sec — Edge RAG)*"
+                    return
+                # Zero-GPU micro-core-edge fallback: strip internal LLM prompt template header & synthesize clean grounded response
+                cleaned_ctx = str(rag_context_override).strip()
+                lines = cleaned_ctx.splitlines()
+                if lines and (
+                    lines[0].startswith("Ngữ cảnh nội bộ Tenant")
+                    or lines[0].startswith("[Ngữ cảnh Tenant")
+                    or lines[0].startswith("[Ngữ cảnh nội bộ")
+                ):
+                    if len(lines) > 1:
+                        cleaned_ctx = "\n".join(lines[1:]).strip()
+                    elif "]:" in lines[0]:
+                        cleaned_ctx = lines[0].split("]:", 1)[1].strip()
+                reply = (
+                    f"Dựa trên tài liệu nội bộ tìm thấy cho câu hỏi của bạn:\n\n{cleaned_ctx}"
+                    if cleaned_ctx
+                    else "Không tìm thấy thông tin phù hợp trong kho tài liệu hiện tại."
+                )
             elif enable_rag:
                 rag_ans = self.rag_service.query(message, top_k=3, evaluate_ragas=False)
                 reply = str(rag_ans.get("answer", ""))
@@ -937,16 +1113,266 @@ class AgentService:
         )
 
     # ------------------------------------------------------------------
-    # Multi-Agent Swarm (Fixed real vietnamese-ai signatures!)
+    # Per-Tenant Isolated Agent Memory & Real MCP Tool-Calling (Phase P3)
     # ------------------------------------------------------------------
-    def run_swarm(self, task: str, model_path: str = "") -> Dict[str, Any]:
+    def _tenant_memory_path(self, tenant_id: str) -> Path:
+        clean = re.sub(r"[^A-Za-z0-9_-]+", "", (tenant_id or "").strip())[:64]
+        if not clean:
+            raise ValueError("Invalid tenant_id for agent memory.")
+        p = (self._agent_memory_dir / f"{clean}.jsonl").resolve()
+        if self._agent_memory_dir.resolve() not in p.parents:
+            raise ValueError("Agent memory path escapes sandbox.")
+        return p
+
+    def remember_tenant_fact(
+        self,
+        tenant_id: str,
+        content: str,
+        *,
+        actor: str = "system",
+        tags: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Persist a short factual memory entry strictly scoped to `tenant_id`."""
+        txt = (content or "").strip()[:1500]
+        if not txt:
+            raise ValueError("Memory content cannot be empty.")
+        rec = {
+            "id": f"mem_{uuid.uuid4().hex[:8]}",
+            "tenant_id": tenant_id,
+            "actor": str(actor or "system")[:80],
+            "content": txt,
+            "tags": [str(t)[:32] for t in (tags or [])][:8],
+            "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }
+        mem_file = self._tenant_memory_path(tenant_id)
+        with self._session_lock:
+            mem_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(mem_file, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        return rec
+
+    def recall_tenant_facts(self, tenant_id: str, query: str = "", top_k: int = 5) -> List[Dict[str, Any]]:
+        """Recall the most relevant persisted memory facts for `tenant_id` without leaking across tenants."""
+        mem_file = self._tenant_memory_path(tenant_id)
+        if not mem_file.is_file():
+            return []
+        entries: List[Dict[str, Any]] = []
+        with self._session_lock:
+            try:
+                for line in mem_file.read_text(encoding="utf-8").splitlines():
+                    s = line.strip()
+                    if not s:
+                        continue
+                    try:
+                        obj = json.loads(s)
+                        if isinstance(obj, dict) and obj.get("content"):
+                            entries.append(obj)
+                    except json.JSONDecodeError:
+                        continue
+            except OSError:
+                return []
+        if not entries:
+            return []
+        q_tokens = {w.strip(".,:;!?()[]{}\"'") for w in (query or "").lower().split() if len(w.strip(".,:;!?()[]{}\"'")) >= 2}
+        scored: List[Tuple[float, int, Dict[str, Any]]] = []
+        for idx, item in enumerate(entries):
+            c_low = str(item.get("content") or "").lower()
+            if q_tokens:
+                hits = sum(1 for tok in q_tokens if tok in c_low)
+                score = hits / max(1, len(q_tokens))
+            else:
+                score = 0.0
+            scored.append((score, idx, item))
+        scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        return [item for _s, _i, item in scored[: max(1, min(int(top_k), 20))]]
+
+    def clear_tenant_memory(self, tenant_id: str) -> bool:
+        """Delete persisted agent memory for a tenant (used on tenant deletion cascade)."""
+        try:
+            mem_file = self._tenant_memory_path(tenant_id)
+        except ValueError:
+            return False
+        with self._session_lock:
+            if mem_file.is_file():
+                try:
+                    mem_file.unlink()
+                    return True
+                except OSError:
+                    return False
+        return False
+
+    def run_tool_calling_chat(
+        self,
+        message: str,
+        *,
+        available_tools: Optional[List[Dict[str, Any]]] = None,
+        tool_executor: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]] = None,
+        explicit_tool_calls: Optional[List[Dict[str, Any]]] = None,
+        tenant_id: Optional[str] = None,
+        remember_fact: Optional[str] = None,
+        session_key: str = "default",
+        actor: str = "local",
+        max_steps: int = 3,
+    ) -> Dict[str, Any]:
+        """
+        Execute an Agentic Tool-Calling turn wired to MCP Hub tools (with RBAC/DLP enforced by `tool_executor`)
+        and optional per-tenant agent memory.
+        """
+        tools = list(available_tools or [])
+        recalled_memory: List[Dict[str, Any]] = []
+        if tenant_id:
+            if remember_fact and remember_fact.strip():
+                self.remember_tenant_fact(tenant_id, remember_fact.strip(), actor=actor)
+            recalled_memory = self.recall_tenant_facts(tenant_id, query=message, top_k=5)
+
+        tool_results: List[Dict[str, Any]] = []
+        # 1. Execute explicit tool calls if supplied directly by caller/client
+        pending_calls = list(explicit_tool_calls or [])
+
+        # Also extract inline <tool_call>{...}</tool_call> tags directly from message if provided
+        for m in re.finditer(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", message or "", re.DOTALL):
+            try:
+                obj = json.loads(m.group(1))
+                if isinstance(obj, dict) and obj.get("name"):
+                    pending_calls.append(
+                        {
+                            "name": str(obj["name"]).strip(),
+                            "arguments": obj.get("arguments") if isinstance(obj.get("arguments"), dict) else {},
+                        }
+                    )
+            except json.JSONDecodeError:
+                continue
+
+        if tool_executor is not None and pending_calls:
+            for call in pending_calls[: max(1, min(int(max_steps), 6))]:
+                tname = str(call.get("name") or "").strip()
+                targs = call.get("arguments") if isinstance(call.get("arguments"), dict) else {}
+                if not tname:
+                    continue
+                res = tool_executor(tname, targs)
+                tool_results.append({"name": tname, "arguments": targs, "result": res})
+
+        # 2. Build augmented prompt with tool schemas, recalled tenant memory, and tool observations
+        prompt_sections: List[str] = []
+        if tools:
+            tool_desc = "\n".join(
+                f"- {t['function']['name']}: {t['function'].get('description', '')}"
+                for t in tools[:12]
+                if isinstance(t.get("function"), dict)
+            )
+            prompt_sections.append(
+                f"[Công cụ MCP được phép gọi]:\n{tool_desc}\n"
+                'Nếu cần gọi công cụ, trả lời kèm thẻ <tool_call>{"name": "...", "arguments": {...}}</tool_call>.'
+            )
+        if recalled_memory:
+            mem_lines = "\n".join(f"- {m['content']}" for m in recalled_memory)
+            prompt_sections.append(f"[Bộ nhớ tác tử Tenant {tenant_id}]:\n{mem_lines}")
+        if tool_results:
+            obs_lines = "\n".join(
+                f"- {tr['name']} => {json.dumps(tr['result'].get('output'), ensure_ascii=False, default=str)[:800]}"
+                for tr in tool_results
+            )
+            prompt_sections.append(f"[Kết quả thực thi công cụ MCP]:\n{obs_lines}")
+
+        composed_prompt = ("\n\n".join(prompt_sections) + f"\n\nYêu cầu người dùng: {message}").strip()
+        reply = ""
+        for partial in self.chat_inference_stream(
+            composed_prompt,
+            enable_rag=False,
+            enable_memgpt=False,
+            show_speed=False,
+            session_key=session_key,
+        ):
+            reply = partial
+
+        # 3. Multi-step ReAct follow-up if the model itself emitted <tool_call> tags
+        if tool_executor is not None and not tool_results:
+            model_calls: List[Dict[str, Any]] = []
+            for m in re.finditer(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", reply or "", re.DOTALL):
+                try:
+                    obj = json.loads(m.group(1))
+                    if isinstance(obj, dict) and obj.get("name"):
+                        model_calls.append(
+                            {
+                                "name": str(obj["name"]).strip(),
+                                "arguments": obj.get("arguments") if isinstance(obj.get("arguments"), dict) else {},
+                            }
+                        )
+                except json.JSONDecodeError:
+                    continue
+            if model_calls:
+                for call in model_calls[: max(1, min(int(max_steps), 6))]:
+                    res = tool_executor(call["name"], call["arguments"])
+                    tool_results.append({"name": call["name"], "arguments": call["arguments"], "result": res})
+                obs_text = "\n".join(
+                    f"- {tr['name']} => {json.dumps(tr['result'].get('output'), ensure_ascii=False, default=str)[:800]}"
+                    for tr in tool_results
+                )
+                followup = f"{composed_prompt}\n\n[Kết quả công cụ]:\n{obs_text}\n\nHãy tổng hợp câu trả lời cuối cùng rõ ràng."
+                for partial in self.chat_inference_stream(
+                    followup,
+                    enable_rag=False,
+                    enable_memgpt=False,
+                    show_speed=False,
+                    session_key=session_key,
+                ):
+                    reply = partial
+
+        return {
+            "answer": reply,
+            "tools_available": len(tools),
+            "tool_calls_executed": tool_results,
+            "tenant_id": tenant_id,
+            "memory_recalled": recalled_memory,
+        }
+
+    # ------------------------------------------------------------------
+    # Multi-Agent Swarm (Fixed real vietnamese-ai signatures + MCP Tools!)
+    # ------------------------------------------------------------------
+    def run_swarm(
+        self,
+        task: str,
+        model_path: str = "",
+        *,
+        available_tools: Optional[List[Dict[str, Any]]] = None,
+        tool_executor: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]] = None,
+        explicit_tool_calls: Optional[List[Dict[str, Any]]] = None,
+        tenant_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         llm = _StudioLocalAgentLLM(self)
+        tool_trace: List[Dict[str, Any]] = []
+        enriched_task = task
+        if tenant_id:
+            mems = self.recall_tenant_facts(tenant_id, query=task, top_k=4)
+            if mems:
+                enriched_task = "[Bộ nhớ Tenant]: " + " | ".join(m["content"] for m in mems) + "\n" + enriched_task
+
+        if tool_executor is not None and explicit_tool_calls:
+            for tc in explicit_tool_calls[:4]:
+                tname = str(tc.get("name") or "").strip()
+                targs = tc.get("arguments") if isinstance(tc.get("arguments"), dict) else {}
+                if tname:
+                    res = tool_executor(tname, targs)
+                    tool_trace.append({"name": tname, "arguments": targs, "result": res})
+            if tool_trace:
+                obs = "; ".join(
+                    f"{t['name']}={json.dumps(t['result'].get('output'), ensure_ascii=False, default=str)[:400]}"
+                    for t in tool_trace
+                )
+                enriched_task = f"{enriched_task}\n[Dữ liệu MCP Tool]: {obs}"
+
+        tool_hint = ""
+        if available_tools:
+            names = [t["function"]["name"] for t in available_tools if isinstance(t.get("function"), dict)]
+            if names:
+                tool_hint = f" Công cụ MCP sẵn có: {', '.join(names[:8])}."
+
         planner = TacTuSwarm(
             ten="Planner",
             vai_tro="Chuyên gia phân tích và lập kế hoạch",
             llm=llm,
             max_iterations=2,
-            huong_dan="Phân rã nhiệm vụ thành các bước khả thi và bàn giao cho Executor.",
+            huong_dan="Phân rã nhiệm vụ thành các bước khả thi và bàn giao cho Executor." + tool_hint,
         )
         executor = TacTuSwarm(
             ten="Executor",
@@ -967,18 +1393,188 @@ class AgentService:
         swarm.tao_lien_ket(planner, executor, ly_do="Triển khai kế hoạch chi tiết")
         swarm.tao_lien_ket(executor, reviewer, ly_do="Kiểm định chất lượng & an toàn đầu ra")
 
-        ket_qua = swarm.chay(task)
+        ket_qua = swarm.chay(enriched_task)
         return {
             "task": task,
             "model": model_path or self.loaded_model_info.get("model") or "micro-core-edge",
             "message": ket_qua.tin_nhan,
             "handoff_history": (ket_qua.du_lieu_bo_sung or {}).get("lich_su_handoff", []),
             "agents": ["Planner", "Executor", "Reviewer"],
+            "tool_calls_executed": tool_trace,
+            "tenant_id": tenant_id,
         }
 
     # ------------------------------------------------------------------
-    # LLMOps DAG Workflow Engine (DongChayDAG + StudioKeoTha)
+    # LLMOps DAG Workflow Engine v2 (Branching, Retry, Persistent Saved DAGs)
     # ------------------------------------------------------------------
+    def _load_workflows_store(self) -> Dict[str, Any]:
+        if not self._workflows_file.is_file():
+            return {"workflows": [], "runs": []}
+        try:
+            data = json.loads(self._workflows_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {
+                    "workflows": list(data.get("workflows") or []),
+                    "runs": list(data.get("runs") or [])[-100:],
+                }
+        except Exception:
+            pass
+        return {"workflows": [], "runs": []}
+
+    def _save_workflows_store(self, store: Dict[str, Any]) -> None:
+        self._workflows_file.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "workflows": list(store.get("workflows") or []),
+            "runs": list(store.get("runs") or [])[-100:],
+        }
+        tmp = self._workflows_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        os.replace(tmp, self._workflows_file)
+
+    def list_saved_workflows(self, tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._session_lock:
+            items = self._load_workflows_store()["workflows"]
+        clean_tid = (tenant_id or "").strip()
+        if clean_tid:
+            items = [w for w in items if str(w.get("tenant_id") or "") in ("", clean_tid)]
+        items.sort(key=lambda x: str(x.get("updated_at") or x.get("created_at") or ""), reverse=True)
+        return items
+
+    def get_saved_workflow(self, workflow_id: str) -> Optional[Dict[str, Any]]:
+        wid = (workflow_id or "").strip()
+        if not wid:
+            return None
+        with self._session_lock:
+            for wf in self._load_workflows_store()["workflows"]:
+                if str(wf.get("workflow_id") or "") == wid:
+                    return dict(wf)
+        return None
+
+    def save_workflow(
+        self,
+        name: str,
+        nodes: List[Dict[str, Any]],
+        *,
+        description: str = "",
+        schedule_cron: str = "",
+        tenant_id: str = "",
+        owner: str = "local",
+        workflow_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        clean_name = (name or "").strip()[:100]
+        if not clean_name:
+            raise ValueError("Workflow name is required.")
+        if not isinstance(nodes, list) or not nodes:
+            raise ValueError("Workflow must contain at least one node.")
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        with self._session_lock:
+            store = self._load_workflows_store()
+            wfs = store["workflows"]
+            target_id = (workflow_id or "").strip() or f"wf_{uuid.uuid4().hex[:8]}"
+            existing_idx = next((i for i, w in enumerate(wfs) if w.get("workflow_id") == target_id), None)
+            rec = {
+                "workflow_id": target_id,
+                "name": clean_name,
+                "description": str(description or "")[:400],
+                "schedule_cron": str(schedule_cron or "").strip()[:64],
+                "tenant_id": str(tenant_id or "").strip()[:64],
+                "owner": str(owner or "local")[:80],
+                "nodes": nodes[:30],
+                "created_at": wfs[existing_idx]["created_at"] if existing_idx is not None else now,
+                "updated_at": now,
+            }
+            if existing_idx is not None:
+                wfs[existing_idx] = rec
+            else:
+                wfs.append(rec)
+            self._save_workflows_store(store)
+        return rec
+
+    def delete_workflow(self, workflow_id: str) -> bool:
+        wid = (workflow_id or "").strip()
+        if not wid:
+            return False
+        with self._session_lock:
+            store = self._load_workflows_store()
+            before = len(store["workflows"])
+            store["workflows"] = [w for w in store["workflows"] if w.get("workflow_id") != wid]
+            if len(store["workflows"]) < before:
+                self._save_workflows_store(store)
+                return True
+        return False
+
+    def get_workflow_runs(self, tenant_id: Optional[str] = None, limit: int = 30) -> List[Dict[str, Any]]:
+        with self._session_lock:
+            runs = list(reversed(self._load_workflows_store()["runs"]))
+        clean_tid = (tenant_id or "").strip()
+        if clean_tid:
+            runs = [r for r in runs if str(r.get("tenant_id") or "") == clean_tid]
+        return runs[: max(1, min(int(limit), 100))]
+
+    @staticmethod
+    def _eval_dag_condition(condition: str, upstream_outputs: Dict[str, Any]) -> Tuple[bool, str]:
+        """Safely evaluate declarative DAG v2 branch conditions without eval()."""
+        cond = (condition or "").strip()
+        if not cond or cond.lower() in ("always", "true"):
+            return True, "always"
+
+        # Aggregate key metrics from upstream outputs
+        all_statuses = [
+            str(v.get("status", ""))
+            for v in upstream_outputs.values()
+            if isinstance(v, dict)
+        ]
+        if any(s == "skipped" for s in all_statuses):
+            return False, "upstream_skipped"
+
+        eval_score: Optional[float] = None
+        defense_clean: Optional[bool] = None
+        for val in upstream_outputs.values():
+            if not isinstance(val, dict):
+                continue
+            eg = val.get("eval_gate")
+            if isinstance(eg, dict):
+                if isinstance(eg.get("diem_tong"), (int, float)):
+                    eval_score = float(eg["diem_tong"])
+                else:
+                    nums = [float(x) for x in eg.values() if isinstance(x, (int, float)) and not isinstance(x, bool) and 0.0 <= float(x) <= 1.0]
+                    if nums:
+                        eval_score = sum(nums) / len(nums)
+            df = val.get("defense")
+            if isinstance(df, dict):
+                # Clean when poisoned/malicious count == 0
+                bad = int(df.get("poisoned_count", df.get("blocked", df.get("flagged", 0))) or 0)
+                defense_clean = bad == 0
+
+        m_cmp = re.match(r"^(eval_score)\s*(>=|<=|>|<|==)\s*([0-9]+(?:\.[0-9]+)?)$", cond, re.IGNORECASE)
+        if m_cmp:
+            op, rhs = m_cmp.group(2), float(m_cmp.group(3))
+            lhs = 0.0 if eval_score is None else eval_score
+            ok = (
+                (lhs >= rhs) if op == ">=" else
+                (lhs <= rhs) if op == "<=" else
+                (lhs > rhs) if op == ">" else
+                (lhs < rhs) if op == "<" else
+                (abs(lhs - rhs) < 1e-6)
+            )
+            return ok, f"eval_score={lhs:.4f} {op} {rhs}"
+
+        m_bool = re.match(r"^(defense_clean)\s*(==|!=)\s*(true|false)$", cond, re.IGNORECASE)
+        if m_bool:
+            op = m_bool.group(2)
+            rhs_b = m_bool.group(3).lower() == "true"
+            lhs_b = True if defense_clean is None else defense_clean
+            ok = (lhs_b == rhs_b) if op == "==" else (lhs_b != rhs_b)
+            return ok, f"defense_clean={lhs_b} {op} {rhs_b}"
+
+        m_stat = re.match(r"^status\s*==\s*([a-z_]+)$", cond, re.IGNORECASE)
+        if m_stat:
+            wanted = m_stat.group(1).lower()
+            ok = all(s.lower() == wanted for s in all_statuses) if all_statuses else True
+            return ok, f"upstream_statuses={all_statuses} == {wanted}"
+
+        return True, f"unrecognized_default_pass:{cond}"
+
     def get_workflow_catalog(self) -> Dict[str, Any]:
         return {
             "llmops_node_types": [
@@ -986,146 +1582,246 @@ class AgentService:
                 {"type": "data_defense", "label": "Quét Data Defense & PII", "color": "#f59e0b"},
                 {"type": "rag_index", "label": "Nạp & Xây HNSW .vaidb", "color": "#06b6d4"},
                 {"type": "eval_gate", "label": "Cổng Kiểm Định Eval Gate 4 Trục", "color": "#8b5cf6"},
+                {"type": "condition_gate", "label": "Nhánh Điều Kiện (Branching Gate)", "color": "#eab308"},
+                {"type": "mcp_tool", "label": "Gọi Công Cụ MCP Hub", "color": "#3b82f6"},
                 {"type": "swarm_review", "label": "Phân Tích Multi-Agent Swarm", "color": "#ec4899"},
             ],
             "classic_ml_node_types": self.classic_studio.danh_sach_loai_node(),
             "classic_ml_templates": self.classic_studio.lay_templates(),
             "current_dag": self.dag_nodes_config,
+            "saved_workflows": self.list_saved_workflows(),
+            "recent_runs": self.get_workflow_runs(limit=10),
             "classic_canvas": self.classic_studio.lay_canvas(),
         }
 
-    def execute_llmops_dag(self, nodes: List[Dict[str, Any]], dataset_sample: str = "") -> Dict[str, Any]:
-        """Build and execute a real topological DAG using vietnamese_ai.workflow.DongChayDAG."""
+    def execute_llmops_dag(
+        self,
+        nodes: List[Dict[str, Any]],
+        dataset_sample: str = "",
+        *,
+        tenant_id: Optional[str] = None,
+        tenant_rag: Optional[RagService] = None,
+        tool_executor: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]] = None,
+        workflow_id: Optional[str] = None,
+        actor: str = "local",
+    ) -> Dict[str, Any]:
+        """Build and execute a real topological DAG v2 (branching conditions, retries, MCP tools, tenant scoping)."""
+        t0 = time.monotonic()
         dag = DongChayDAG()
-        prev_output_key: Optional[str] = None
-        ordered_specs = nodes or self.dag_nodes_config
+        ordered_specs = list(nodes or self.dag_nodes_config)
+        active_rag = tenant_rag or self.rag_service
 
-        def _make_handler(spec: Dict[str, Any], in_key: Optional[str], out_key: str):
-            ntype = spec.get("type", "data_ingest")
+        # Build ID -> out_key map for explicit multi-parent `depends_on` edges (or sequential fallback)
+        node_ids: List[str] = [str(spec.get("id") or f"step_{idx}") for idx, spec in enumerate(ordered_specs)]
+        id_to_out = {nid: f"out_{nid}" for nid in node_ids}
+        node_telemetry: Dict[str, Dict[str, Any]] = {}
+
+        def _make_handler(spec: Dict[str, Any], parent_out_keys: List[str], out_key: str, nid: str):
+            ntype = str(spec.get("type") or "data_ingest")
+            condition = str(spec.get("condition") or "").strip()
+            max_retries = max(0, min(int(spec.get("max_retries", 0) or 0), 3))
+            retry_delay = max(0.0, min(float(spec.get("retry_delay_sec", 0.05) or 0.0), 2.0))
+            node_cfg = spec.get("config") if isinstance(spec.get("config"), dict) else {}
 
             def _fn(**ctx: Any) -> Dict[str, Any]:
-                prev = ctx.get(in_key, {}) if in_key else {}
-                if not isinstance(prev, dict):
-                    prev = {}
+                upstream_map = {k: ctx.get(k) for k in parent_out_keys if k in ctx}
+                prev = {}
+                for k in parent_out_keys:
+                    v = ctx.get(k)
+                    if isinstance(v, dict):
+                        prev = v
+                cond_ok, cond_reason = self._eval_dag_condition(condition, upstream_map)
+                if not cond_ok:
+                    node_telemetry[nid] = {"status": "skipped", "attempts": 0, "reason": cond_reason, "duration_ms": 0.0}
+                    return {out_key: {"status": "skipped", "reason": cond_reason, "type": ntype}}
 
-                if ntype == "data_ingest":
-                    raw = ctx.get("dataset_sample") or (
-                        '{"instruction": "Chính sách bảo mật là gì?", "output": "Tuân thủ Nghị định 13/2023/NĐ-CP."}\n'
-                        '{"instruction": "Thời giờ làm việc?", "output": "Không quá 8 giờ/ngày và 48 giờ/tuần."}'
-                    )
-                    return {out_key: {"status": "ok", "lines": len(raw.splitlines()), "raw": raw}}
+                nt0 = time.monotonic()
+                last_err: Optional[str] = None
+                for attempt in range(1, max_retries + 2):
+                    try:
+                        if ntype == "data_ingest":
+                            raw = ctx.get("dataset_sample") or (
+                                '{"instruction": "Chính sách bảo mật là gì?", "output": "Tuân thủ Nghị định 13/2023/NĐ-CP."}\n'
+                                '{"instruction": "Thời giờ làm việc?", "output": "Không quá 8 giờ/ngày và 48 giờ/tuần."}'
+                            )
+                            payload = {"status": "ok", "lines": len(raw.splitlines()), "raw": raw}
 
-                if ntype == "data_defense":
-                    raw = str(prev.get("raw") or ctx.get("dataset_sample") or '{"text": "Mẫu dữ liệu sạch tiếng Việt"}')
-                    report = self.data_service.scan_dataset_content(raw, fmt="jsonl")
-                    # Extract clean textual content for downstream RAG indexing
-                    clean_chunks: List[str] = []
-                    for line in raw.splitlines():
-                        line = line.strip()
-                        if not line:
+                        elif ntype == "data_defense":
+                            raw = str(prev.get("raw") or ctx.get("dataset_sample") or '{"text": "Mẫu dữ liệu sạch tiếng Việt"}')
+                            report = self.data_service.scan_dataset_content(raw, fmt="jsonl")
+                            clean_chunks: List[str] = []
+                            for line in raw.splitlines():
+                                line = line.strip()
+                                if not line:
+                                    continue
+                                try:
+                                    obj = json.loads(line)
+                                    if isinstance(obj, dict):
+                                        parts = [
+                                            str(obj.get(k, "")).strip()
+                                            for k in ("instruction", "input", "output", "prompt", "chosen", "text")
+                                            if obj.get(k)
+                                        ]
+                                        if parts:
+                                            clean_chunks.append(" — ".join(parts))
+                                        continue
+                                except json.JSONDecodeError:
+                                    pass
+                                clean_chunks.append(line)
+                            cleaned_text = "\n".join(clean_chunks) if clean_chunks else raw
+                            payload = {"status": "ok", "defense": report, "raw": raw, "cleaned_text": cleaned_text}
+
+                        elif ntype == "rag_index":
+                            upstream_text = str(
+                                prev.get("cleaned_text")
+                                or prev.get("raw")
+                                or ctx.get("dataset_sample")
+                                or ""
+                            ).strip()
+                            if not upstream_text:
+                                upstream_text = "EvoNet-Studio tích hợp KhoTriThucVAIDB và HNSW cho RAG tốc độ cao."
+                            res = active_rag.ingest_text(
+                                doc_id=f"dag_{nid}",
+                                text=upstream_text,
+                            )
+                            payload = {
+                                "status": "ok",
+                                "ingested_chars": len(upstream_text),
+                                "rag": res,
+                                "cleaned_text": upstream_text,
+                                "tenant_id": tenant_id,
+                            }
+
+                        elif ntype == "eval_gate":
+                            from vietnamese_ai.fine_tuning.eval_gate import CongKiemDinhMoHinh
+
+                            gate = CongKiemDinhMoHinh()
+
+                            def _studio_model_fn(question: str) -> Dict[str, Any]:
+                                rag_res = active_rag.query(question, top_k=3, evaluate_ragas=False)
+                                ans = str(rag_res.get("answer") or "").strip()
+                                if not ans:
+                                    for partial in self.chat_inference_stream(
+                                        question, enable_rag=False, enable_memgpt=False, show_speed=False
+                                    ):
+                                        ans = partial
+                                return {"tra_loi": ans, "nguon": rag_res.get("sources", [])}
+
+                            metrics = gate.danh_gia_mot_mo_hinh(_studio_model_fn, gioi_han_mau=4)
+                            payload = {"status": "ok", "eval_gate": metrics, "upstream": prev.get("status")}
+
+                        elif ntype == "condition_gate":
+                            expr = str(node_cfg.get("expression") or condition or "always")
+                            passed, reason = self._eval_dag_condition(expr, upstream_map)
+                            payload = {
+                                "status": "ok" if passed else "skipped",
+                                "branch_passed": passed,
+                                "reason": reason,
+                            }
+
+                        elif ntype == "mcp_tool":
+                            tname = str(node_cfg.get("tool_name") or spec.get("tool_name") or "").strip()
+                            targs = node_cfg.get("arguments") if isinstance(node_cfg.get("arguments"), dict) else {}
+                            if tool_executor is None:
+                                raise RuntimeError("MCP tool execution requires an authorized Enterprise tool_executor.")
+                            if not tname:
+                                raise ValueError("mcp_tool node requires config.tool_name.")
+                            tres = tool_executor(tname, targs)
+                            payload = {"status": "ok", "tool_name": tname, "tool_result": tres}
+
+                        elif ntype == "swarm_review":
+                            upstream_summary = json.dumps(
+                                {k: v for k, v in prev.items() if k != "raw"},
+                                ensure_ascii=False,
+                                default=str,
+                            )[:400]
+                            task_prompt = (
+                                f"Đánh giá kết quả bước trước trong LLMOps DAG: {upstream_summary}"
+                                if upstream_summary and upstream_summary != "{}"
+                                else "Đánh giá quy trình LLMOps DAG"
+                            )
+                            sw = self.run_swarm(task_prompt, tenant_id=tenant_id)
+                            payload = {"status": "ok", "swarm": sw["message"][:240], "reviewed_input": task_prompt[:160]}
+
+                        else:
+                            payload = {"status": "ok", "type": ntype}
+
+                        node_telemetry[nid] = {
+                            "status": payload.get("status", "ok"),
+                            "attempts": attempt,
+                            "condition": cond_reason,
+                            "duration_ms": round((time.monotonic() - nt0) * 1000.0, 2),
+                        }
+                        return {out_key: payload}
+                    except Exception as exc:
+                        last_err = str(exc)
+                        if attempt <= max_retries:
+                            if retry_delay > 0:
+                                time.sleep(retry_delay)
                             continue
-                        try:
-                            obj = json.loads(line)
-                            if isinstance(obj, dict):
-                                parts = [
-                                    str(obj.get(k, "")).strip()
-                                    for k in ("instruction", "input", "output", "prompt", "chosen", "text")
-                                    if obj.get(k)
-                                ]
-                                if parts:
-                                    clean_chunks.append(" — ".join(parts))
-                                continue
-                        except json.JSONDecodeError:
-                            pass
-                        clean_chunks.append(line)
-                    cleaned_text = "\n".join(clean_chunks) if clean_chunks else raw
-                    return {
-                        out_key: {
-                            "status": "ok",
-                            "defense": report,
-                            "raw": raw,
-                            "cleaned_text": cleaned_text,
+                        node_telemetry[nid] = {
+                            "status": "failed",
+                            "attempts": attempt,
+                            "error": last_err,
+                            "duration_ms": round((time.monotonic() - nt0) * 1000.0, 2),
                         }
-                    }
+                        raise
 
-                if ntype == "rag_index":
-                    upstream_text = str(
-                        prev.get("cleaned_text")
-                        or prev.get("raw")
-                        or ctx.get("dataset_sample")
-                        or ""
-                    ).strip()
-                    if not upstream_text:
-                        upstream_text = "EvoNet-Studio tích hợp KhoTriThucVAIDB và HNSW cho RAG tốc độ cao."
-                    res = self.rag_service.ingest_text(
-                        doc_id=f"dag_{spec.get('id', 'doc')}",
-                        text=upstream_text,
-                    )
-                    return {
-                        out_key: {
-                            "status": "ok",
-                            "ingested_chars": len(upstream_text),
-                            "rag": res,
-                            "cleaned_text": upstream_text,
-                        }
-                    }
-
-                if ntype == "eval_gate":
-                    from vietnamese_ai.fine_tuning.eval_gate import CongKiemDinhMoHinh
-
-                    gate = CongKiemDinhMoHinh()
-
-                    def _studio_model_fn(question: str) -> Dict[str, Any]:
-                        rag_res = self.rag_service.query(question, top_k=3, evaluate_ragas=False)
-                        ans = str(rag_res.get("answer") or "").strip()
-                        if not ans:
-                            for partial in self.chat_inference_stream(
-                                question, enable_rag=False, enable_memgpt=False, show_speed=False
-                            ):
-                                ans = partial
-                        return {"tra_loi": ans, "nguon": rag_res.get("sources", [])}
-
-                    metrics = gate.danh_gia_mot_mo_hinh(_studio_model_fn, gioi_han_mau=4)
-                    return {out_key: {"status": "ok", "eval_gate": metrics, "upstream": prev.get("status")}}
-
-                if ntype == "swarm_review":
-                    upstream_summary = json.dumps(
-                        {k: v for k, v in prev.items() if k != "raw"},
-                        ensure_ascii=False,
-                        default=str,
-                    )[:400]
-                    task_prompt = (
-                        f"Đánh giá kết quả bước trước trong LLMOps DAG: {upstream_summary}"
-                        if upstream_summary and upstream_summary != "{}"
-                        else "Đánh giá quy trình LLMOps DAG"
-                    )
-                    sw = self.run_swarm(task_prompt)
-                    return {out_key: {"status": "ok", "swarm": sw["message"][:240], "reviewed_input": task_prompt[:160]}}
-
-                return {out_key: {"status": "ok", "type": ntype}}
+                raise RuntimeError(last_err or f"Node '{nid}' failed.")
 
             return _fn
 
+        prev_out: Optional[str] = None
         for idx, spec in enumerate(ordered_specs):
-            node_id = str(spec.get("id") or f"step_{idx}")
-            out_key = f"out_{node_id}"
-            dau_vao = [prev_output_key] if prev_output_key else ["dataset_sample"]
+            nid = node_ids[idx]
+            out_key = id_to_out[nid]
+            deps_raw = spec.get("depends_on")
+            if isinstance(deps_raw, list) and deps_raw:
+                parent_outs = [id_to_out[str(d)] for d in deps_raw if str(d) in id_to_out]
+                dau_vao = parent_outs or ["dataset_sample"]
+            else:
+                parent_outs = [prev_out] if prev_out else []
+                dau_vao = parent_outs or ["dataset_sample"]
             dag.them_nut(
                 NutCongViec(
-                    id_nut=node_id,
-                    ham_xu_ly=_make_handler(spec, prev_output_key, out_key),
+                    id_nut=nid,
+                    ham_xu_ly=_make_handler(spec, parent_outs, out_key, nid),
                     dau_vao=dau_vao,
                     dau_ra=[out_key],
                 )
             )
-            prev_output_key = out_key
+            prev_out = out_key
 
         execution_order = dag.sap_xep_topo()
         outputs = dag.thuc_thi(du_lieu_khoi_tao={"dataset_sample": dataset_sample})
         self.dag_nodes_config = ordered_specs
-        return {
+        run_id = f"run_{uuid.uuid4().hex[:8]}"
+        total_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        run_summary = {
+            "run_id": run_id,
+            "workflow_id": workflow_id,
+            "tenant_id": tenant_id or "",
+            "actor": actor,
             "status": "completed",
             "execution_order": execution_order,
+            "telemetry": node_telemetry,
+            "duration_ms": total_ms,
+            "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }
+        try:
+            with self._session_lock:
+                store = self._load_workflows_store()
+                store["runs"].append(run_summary)
+                self._save_workflows_store(store)
+        except Exception:
+            pass
+        return {
+            "run_id": run_id,
+            "status": "completed",
+            "tenant_id": tenant_id,
+            "execution_order": execution_order,
+            "telemetry": node_telemetry,
+            "duration_ms": total_ms,
             "outputs": {k: v for k, v in outputs.items() if k != "dataset_sample"},
         }
 

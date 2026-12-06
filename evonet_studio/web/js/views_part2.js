@@ -271,6 +271,14 @@ export async function renderRag(root) {
       root.querySelector("#rag-answer").textContent = JSON.stringify(res, null, 2);
 
       const ragas = res.ragas || {};
+      const cv = res.citation_verification || null;
+      const gCtx = Array.isArray(res.graph_context) ? res.graph_context : [];
+      const cvBadge = cv
+        ? `<span class="chip ${cv.citation_status === "verified" ? "chip-ok" : cv.citation_status === "partial" ? "chip-warn" : "chip-danger"}">🔍 Kiểm chứng trích dẫn: ${esc(cv.citation_status)} (${Math.round((cv.grounded_ratio || 0) * 100)}%)</span>`
+        : "";
+      const graphBadge = gCtx.length
+        ? `<span class="chip chip-info">🕸️ GraphRAG: ${gCtx.length} bộ ba tri thức</span>`
+        : "";
       const citations = Array.isArray(res.citations) && res.citations.length
         ? res.citations
         : (res.sources || []).map((s, idx) => ({
@@ -282,6 +290,7 @@ export async function renderRag(root) {
       const vis = root.querySelector("#rag-visual");
       vis.innerHTML = `
         <div class="card" style="background:rgba(15,23,42,.65);margin-bottom:0.75rem;padding:0.9rem;">
+          ${(cvBadge || graphBadge) ? `<div style="display:flex;gap:0.4rem;flex-wrap:wrap;margin-bottom:0.55rem;">${cvBadge}${graphBadge}</div>` : ""}
           ${renderMarkdown(res.answer || "Không có phản hồi.")}
         </div>
         <div class="metric-grid">
@@ -441,19 +450,24 @@ export async function renderRag(root) {
     toast("Đã tạo phiên chat bền vững mới!", "ok");
   });
   const sendWsMsg = async () => {
+    const inpEl = root.querySelector("#ws-msg-in");
     let sid = root.querySelector("#ws-sess-select").value;
-    const msg = root.querySelector("#ws-msg-in").value.trim();
+    const msg = inpEl.value.trim();
     if (!msg) return;
-    if (!sid) {
-      const wid = root.querySelector("#ws-select").value || "mac_dinh";
-      const created = await apiPost("/api/workspaces/sessions", { workspace_id: wid, title: "Phiên nhanh" });
-      sid = created.ma_phien || created.id;
-      await refreshSessions();
-      root.querySelector("#ws-sess-select").value = sid;
+    try {
+      if (!sid) {
+        const wid = root.querySelector("#ws-select").value || "mac_dinh";
+        const created = await apiPost("/api/workspaces/sessions", { workspace_id: wid, title: "Phiên nhanh" });
+        sid = created.ma_phien || created.id;
+        await refreshSessions();
+        root.querySelector("#ws-sess-select").value = sid;
+      }
+      await apiPost("/api/workspaces/messages", { session_id: sid, message: msg });
+      inpEl.value = "";
+      await renderWsMessages(sid);
+    } catch (e) {
+      toast(e.message, "error");
     }
-    root.querySelector("#ws-msg-in").value = "";
-    await apiPost("/api/workspaces/messages", { session_id: sid, message: msg });
-    await renderWsMessages(sid);
   };
   root.querySelector("#btn-ws-send").onclick = sendWsMsg;
   root.querySelector("#ws-msg-in").addEventListener("keydown", (e) => {
@@ -878,26 +892,76 @@ export async function renderAgents(root) {
   });
   loadPromptLibrary();
 
-  // Chat (Persistent Sessions + Saved Provider Config + Markdown + Tenant RAG + Citations)
+  // Chat (Persistent Sessions + Saved Provider Config + Markdown + Tenant RAG + Citations + DPO Feedback)
   let history = [];
   let activeChatId = "";
+  let chatInFlight = false;
+  let chatAbortController = null;
 
-  const appendRenderedBotBubble = (box, text, citations = [], metaLabel = "") => {
+  const appendRenderedBotBubble = (box, text, citations = [], metaLabel = "", msgIndex = -1, existingRating = "") => {
     const botDiv = document.createElement("div");
     botDiv.className = "msg msg-bot";
     const copyB64 = btoa(unescape(encodeURIComponent(String(text || ""))));
+    const rateHtml =
+      activeChatId && msgIndex >= 0
+        ? `<button type="button" class="btn btn-sm btn-outline btn-ch-rate" data-rate="up" ${existingRating === "up" ? 'style="border-color:var(--ok);color:var(--ok);"' : ""}>👍 Tốt</button>
+           <button type="button" class="btn btn-sm btn-outline btn-ch-rate" data-rate="down" ${existingRating === "down" ? 'style="border-color:var(--danger);color:var(--danger);"' : ""}>👎 Sửa (DPO)</button>`
+        : "";
     botDiv.innerHTML = `
       ${renderMarkdown(text || "")}
       ${renderCitationsHtml(citations)}
       <div class="msg-actions" style="margin-top:0.45rem;">
         <button type="button" class="btn btn-sm btn-outline btn-copy-bot-msg" data-b64="${copyB64}">📋 Copy</button>
+        ${rateHtml}
         ${metaLabel ? `<span class="subtitle" style="font-size:0.72rem;">${esc(metaLabel)}</span>` : ""}
+      </div>
+      <div class="ch-dpo-fix-wrap" style="display:none;margin-top:0.4rem;">
+        <textarea class="ch-dpo-fix-in" rows="2" placeholder="Nhập câu trả lời chuẩn để nạp cặp DPO vào Flywheel..."></textarea>
+        <button type="button" class="btn btn-sm btn-ok btn-ch-dpo-save" style="margin-top:0.3rem;">💾 Lưu sửa vào DPO</button>
       </div>
     `;
     bindMarkdownCopyButtons(botDiv);
     const cpBtn = botDiv.querySelector(".btn-copy-bot-msg");
     if (cpBtn) {
       cpBtn.onclick = () => copyText(decodeURIComponent(escape(atob(cpBtn.dataset.b64 || ""))), "Phản hồi AI");
+    }
+    const fixWrap = botDiv.querySelector(".ch-dpo-fix-wrap");
+    botDiv.querySelectorAll(".btn-ch-rate").forEach((rb) => {
+      rb.onclick = async () => {
+        if (!activeChatId || msgIndex < 0) return;
+        const rate = rb.dataset.rate;
+        if (rate === "down" && fixWrap) {
+          fixWrap.style.display = fixWrap.style.display === "none" ? "block" : "none";
+          return;
+        }
+        try {
+          await apiPost(`/api/chat/sessions/${encodeURIComponent(activeChatId)}/feedback`, {
+            message_index: msgIndex,
+            rating: rate,
+          });
+          toast("Đã ghi nhận đánh giá 👍 vào phiên Chat!", "ok");
+        } catch (e) {
+          toast(e.message, "error");
+        }
+      };
+    });
+    const saveFixBtn = botDiv.querySelector(".btn-ch-dpo-save");
+    if (saveFixBtn && fixWrap) {
+      saveFixBtn.onclick = async () => {
+        const corr = (fixWrap.querySelector(".ch-dpo-fix-in")?.value || "").trim();
+        if (!corr) return toast("Nhập câu trả lời chuẩn trước khi lưu DPO!", "warn");
+        try {
+          await apiPost(`/api/chat/sessions/${encodeURIComponent(activeChatId)}/feedback`, {
+            message_index: msgIndex,
+            rating: "down",
+            corrected_answer: corr,
+          });
+          fixWrap.style.display = "none";
+          toast("✅ Đã lưu cặp sửa DPO (xuất được từ mục Workspaces → Export DPO)!", "ok");
+        } catch (e) {
+          toast(e.message, "error");
+        }
+      };
     }
     box.appendChild(botDiv);
     return botDiv;
@@ -910,14 +974,14 @@ export async function renderAgents(root) {
       return;
     }
     box.innerHTML = "";
-    msgs.forEach((m) => {
+    msgs.forEach((m, idx) => {
       if (m.role === "user") {
         const uDiv = document.createElement("div");
         uDiv.className = "msg msg-user";
         uDiv.textContent = m.content || "";
         box.appendChild(uDiv);
       } else {
-        appendRenderedBotBubble(box, m.content || "", m.citations || [], m.model || "");
+        appendRenderedBotBubble(box, m.content || "", m.citations || [], m.model || "", idx, m.rating || "");
       }
     });
     box.scrollTop = box.scrollHeight;
@@ -954,9 +1018,12 @@ export async function renderAgents(root) {
             const sess = sr.session || {};
             activeChatId = cid;
             history = (sess.messages || []).map((m) => ({ role: m.role, content: m.content }));
-            if (sess.system_prompt) root.querySelector("#ch-sysprompt").value = sess.system_prompt;
+            root.querySelector("#ch-sysprompt").value = sess.system_prompt || "";
             const tenSel = root.querySelector("#ch-tenant-select");
-            if (tenSel && sess.tenant_id !== undefined) tenSel.value = sess.tenant_id || "";
+            if (tenSel && sess.tenant_id !== undefined) {
+              tenSel.value = sess.tenant_id || "";
+              tenSel.dataset.prevTenant = tenSel.value;
+            }
             renderChatMessagesBox(sess.messages || []);
             await loadChatSessionsList();
           } catch (e) {
@@ -1003,24 +1070,23 @@ export async function renderAgents(root) {
     toast("Đã tạo cuộc trò chuyện mới!", "ok");
   });
 
-  // Load saved Chat Provider Config & Enterprise Tenants (when in Enterprise Edition)
-  apiGet("/api/chat/config")
-    .then((r) => {
-      const cfg = r.config || {};
-      if (cfg.backend) root.querySelector("#ch-backend").value = cfg.backend;
-      if (cfg.model_path) root.querySelector("#ch-model").value = cfg.model_path;
-      if (cfg.base_url) root.querySelector("#ch-baseurl").value = cfg.base_url;
-      if (cfg.system_prompt) root.querySelector("#ch-sysprompt").value = cfg.system_prompt;
-      if (cfg.temperature != null) root.querySelector("#ch-temp").value = cfg.temperature;
-      if (cfg.max_tokens != null) root.querySelector("#ch-maxtok").value = cfg.max_tokens;
-      if (cfg.has_api_key) {
-        root.querySelector("#ch-key").placeholder = `Đã lưu (${cfg.api_key_masked || "****"}) — để trống để giữ nguyên`;
-      }
-      if (r.loaded && r.loaded.backend && r.loaded.backend !== "none") {
-        root.querySelector("#ch-loaded-badge").textContent = `Đang dùng: ${r.loaded.backend} (${r.loaded.model || "edge"})`;
-      }
-    })
-    .catch(() => {});
+  // Load saved Chat Provider Config & Enterprise Tenants before returning so afterRender deep-links never race!
+  try {
+    const r = await apiGet("/api/chat/config");
+    const cfg = r.config || {};
+    if (cfg.backend) root.querySelector("#ch-backend").value = cfg.backend;
+    if (cfg.model_path) root.querySelector("#ch-model").value = cfg.model_path;
+    if (cfg.base_url) root.querySelector("#ch-baseurl").value = cfg.base_url;
+    if (cfg.system_prompt) root.querySelector("#ch-sysprompt").value = cfg.system_prompt;
+    if (cfg.temperature != null) root.querySelector("#ch-temp").value = cfg.temperature;
+    if (cfg.max_tokens != null) root.querySelector("#ch-maxtok").value = cfg.max_tokens;
+    if (cfg.has_api_key) {
+      root.querySelector("#ch-key").placeholder = `Đã lưu (${cfg.api_key_masked || "****"}) — để trống để giữ nguyên`;
+    }
+    if (r.loaded && r.loaded.backend && r.loaded.backend !== "none") {
+      root.querySelector("#ch-loaded-badge").textContent = `Đang dùng: ${r.loaded.backend} (${r.loaded.model || "edge"})`;
+    }
+  } catch (_) {}
 
   if (window.evoEdition === "Enterprise") {
     apiGet("/api/enterprise/my-tenants")
@@ -1033,6 +1099,19 @@ export async function renderAgents(root) {
           sel.innerHTML =
             `<option value="">-- Không dùng Tenant RAG --</option>` +
             list.map((t) => `<option value="${esc(t.tenant_id)}">🏢 ${esc(t.name)} (${esc(t.tenant_id)})</option>`).join("");
+          sel.dataset.prevTenant = sel.value || "";
+          // Prevent cross-tenant conversation history leakage when switching Tenant RAG mid-thread (H19)
+          sel.onchange = () => {
+            const nextTenant = sel.value || "";
+            const prevTenant = sel.dataset.prevTenant || "";
+            if (nextTenant !== prevTenant && history.length > 0) {
+              history = [];
+              activeChatId = "";
+              renderChatMessagesBox([]);
+              toast("Đã chuyển Tenant RAG — tự động mở luồng trò chuyện mới để tránh rò rỉ ngữ cảnh liên Tenant.", "info");
+            }
+            sel.dataset.prevTenant = nextTenant;
+          };
         }
       })
       .catch(() => {});
@@ -1068,11 +1147,22 @@ export async function renderAgents(root) {
     toast("Đã lưu System Prompt & tham số suy luận!", "ok");
   });
 
+  const sendBtn = root.querySelector("#btn-ch-send");
   const sendChat = async () => {
+    if (chatInFlight) {
+      if (chatAbortController) {
+        chatAbortController.abort();
+        toast("Đã dừng luồng suy luận!", "info");
+      }
+      return;
+    }
     const input = root.querySelector("#ch-input");
     const text = input.value.trim();
     if (!text) return;
     input.value = "";
+    chatInFlight = true;
+    chatAbortController = new AbortController();
+    if (sendBtn) sendBtn.textContent = "⏹️ Dừng";
 
     if (!activeChatId) {
       try {
@@ -1129,18 +1219,28 @@ export async function renderAgents(root) {
               finalModelLabel = `${finalModelLabel} • DLP: ${String(data.dlp_action).toUpperCase()}`.trim();
             }
           }
-        }
+        },
+        { signal: chatAbortController.signal }
       );
+      const nextAssistantIdx = history.length + 1;
       botDiv.remove();
-      appendRenderedBotBubble(box, finalReply, finalCitations, finalModelLabel);
+      appendRenderedBotBubble(box, finalReply, finalCitations, finalModelLabel, nextAssistantIdx);
       box.scrollTop = box.scrollHeight;
       history.push({ role: "user", content: text }, { role: "assistant", content: finalReply });
       await loadChatSessionsList();
     } catch (e) {
-      botDiv.textContent = `Lỗi: ${e.message}`;
+      if (e?.name === "AbortError") {
+        botDiv.innerHTML = renderMarkdown(finalReply || "(Đã dừng bởi người dùng)");
+      } else {
+        botDiv.textContent = `Lỗi: ${e.message}`;
+      }
+    } finally {
+      chatInFlight = false;
+      chatAbortController = null;
+      if (sendBtn) sendBtn.textContent = "📤 Gửi";
     }
   };
-  root.querySelector("#btn-ch-send").onclick = sendChat;
+  sendBtn.onclick = sendChat;
   root.querySelector("#ch-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -1225,6 +1325,17 @@ export async function renderAgents(root) {
       .join("");
   };
   drawDag();
+  // Wire live DAG v2 catalog from backend (/api/workflow/catalog)
+  apiGet("/api/workflow/catalog")
+    .then((cat) => {
+      const sel = root.querySelector("#dag-node-type");
+      if (sel && Array.isArray(cat.llmops_node_types) && cat.llmops_node_types.length) {
+        sel.innerHTML = cat.llmops_node_types
+          .map((nt) => `<option value="${esc(nt.type)}">${esc(nt.label)}</option>`)
+          .join("");
+      }
+    })
+    .catch(() => {});
   root.querySelector("#btn-dag-add").onclick = () => {
     const sel = root.querySelector("#dag-node-type");
     const id = `${sel.value}_${dagNodes.length + 1}`;
@@ -1247,11 +1358,28 @@ export async function renderAgents(root) {
       toast(e.message, "error");
     }
   };
-  root.querySelector("#btn-dag-save").onclick = () => {
+  root.querySelector("#btn-dag-save").onclick = async () => {
     localStorage.setItem("evonet_saved_dag", JSON.stringify(dagNodes));
-    toast(`Đã lưu DAG template (${dagNodes.length} nodes) vào trình duyệt!`, "ok");
+    try {
+      const r = await apiPost("/api/workflow/saved", {
+        name: `Studio DAG (${dagNodes.length} nodes)`,
+        nodes: dagNodes,
+      });
+      toast(`Đã lưu DAG v2 lên máy chủ (${r.workflow?.workflow_id || "saved"})!`, "ok");
+    } catch (_) {
+      toast(`Đã lưu DAG template (${dagNodes.length} nodes) vào trình duyệt!`, "ok");
+    }
   };
-  root.querySelector("#btn-dag-load").onclick = () => {
+  root.querySelector("#btn-dag-load").onclick = async () => {
+    try {
+      const srv = await apiGet("/api/workflow/saved");
+      if (Array.isArray(srv.workflows) && srv.workflows.length && Array.isArray(srv.workflows[0].nodes)) {
+        dagNodes = srv.workflows[0].nodes;
+        drawDag();
+        toast(`Đã nạp DAG từ máy chủ (${srv.workflows[0].name})!`, "ok");
+        return;
+      }
+    } catch (_) {}
     const raw = localStorage.getItem("evonet_saved_dag");
     if (!raw) return toast("Chưa có DAG template nào được lưu.", "error");
     try {
@@ -2016,15 +2144,17 @@ export async function renderDeploy(root) {
 
   root.querySelector("#btn-edge-refresh").onclick = refreshEdgeHub;
   root.querySelector("#btn-reg-refresh").onclick = refreshReg;
-  root.querySelector("#btn-reg-add").onclick = async () => {
+  root.querySelector("#btn-reg-add").onclick = withToastError(async () => {
+    const expPath = (root.querySelector("#exp-path")?.value || "").trim();
     const r = await apiPost("/api/registry/register", {
       name: root.querySelector("#reg-name").value.trim(),
       version: root.querySelector("#reg-ver").value.trim() || null,
-      metrics: { eval_gate: 0.92 },
+      artifact_path: expPath || "",
+      metrics: {},
     });
-    toast(`Đã đăng ký ${r.name} v${r.version}!`, "ok");
+    toast(`Đã đăng ký ${r.name} v${r.version}${r.linked_real_artifact ? " (đã liên kết artifact thật)" : ""}!`, "ok");
     await refreshReg();
-  };
+  });
   root.querySelector("#btn-reg-promote").onclick = async () => {
     try {
       const r = await apiPost("/api/registry/promote", {
@@ -2040,11 +2170,13 @@ export async function renderDeploy(root) {
   };
   root.querySelector("#btn-reg-rollback").onclick = async () => {
     try {
+      const targetVer = root.querySelector("#reg-ver").value.trim() || null;
       const r = await apiPost("/api/registry/rollback", {
         name: root.querySelector("#reg-name").value.trim(),
+        target_version: targetVer,
         alias: root.querySelector("#reg-alias").value,
       });
-      toast(`Rollback hoàn tất cho ${r.name}`, "ok");
+      toast(`Rollback hoàn tất cho ${r.name}${targetVer ? ` -> v${targetVer}` : ""}`, "ok");
       await refreshReg();
     } catch (e) {
       toast(e.message, "error");
@@ -2169,8 +2301,13 @@ export async function renderDeploy(root) {
     }
   };
   root.querySelector("#btn-exp-ollama").onclick = withToastError(async () => {
+    // H18: prefer concrete .gguf file path (auto-use latest exported .gguf if #exp-path points to a directory)
+    let targetGguf = root.querySelector("#exp-path").value.trim();
+    if (!targetGguf.toLowerCase().endsWith(".gguf") && lastExportedPath.toLowerCase().endsWith(".gguf")) {
+      targetGguf = lastExportedPath;
+    }
     const j = await apiPost("/api/export/push-ollama", {
-      gguf_path: root.querySelector("#exp-path").value.trim(),
+      gguf_path: targetGguf,
       model_name: root.querySelector("#exp-ollama-name").value.trim(),
     });
     attachJobConsole(j.job_id, expConsole, "Push Ollama");

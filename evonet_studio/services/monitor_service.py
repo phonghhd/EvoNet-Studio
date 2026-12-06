@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import datetime
+import json
+import os
 import platform
+import threading
 import time
 from typing import Any, Dict, List
 
@@ -16,10 +20,12 @@ from evonet_studio.core.config import StudioConfig
 
 
 class MonitorService:
-    """Zero-dependency hardware, GPU, cost, and framework capability monitor."""
+    """Zero-dependency hardware, GPU, cost, and framework capability monitor with persistent GPU cost telemetry."""
 
     def __init__(self, config: StudioConfig) -> None:
         self.config = config
+        self._lock = threading.RLock()
+        self._usage_file = config.data_dir / "monitor_usage.json"
         self.sys_monitor = TheoDoiHeThong()
         self.gpu_monitor = TheoDoiGPU()
         # MayTinhTien operates in VND; we track both VND (electric + rental) and USD GPU estimates.
@@ -29,7 +35,44 @@ class MonitorService:
         )
         self.total_gpu_cost_usd: float = 0.0
         self.training_hours: float = 0.0
+        self._cost_sessions: List[Dict[str, Any]] = []
         self._started_at = time.time()
+        self._load_usage()
+
+    def _load_usage(self) -> None:
+        if not self._usage_file.is_file():
+            return
+        try:
+            data = json.loads(self._usage_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                self.total_gpu_cost_usd = max(0.0, float(data.get("total_gpu_cost_usd", 0.0) or 0.0))
+                self.training_hours = max(0.0, float(data.get("training_hours", 0.0) or 0.0))
+                sess = data.get("sessions")
+                self._cost_sessions = list(sess[-200:]) if isinstance(sess, list) else []
+        except Exception:
+            pass
+
+    def _save_usage(self) -> None:
+        try:
+            self._usage_file.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "total_gpu_cost_usd": round(self.total_gpu_cost_usd, 6),
+                "training_hours": round(self.training_hours, 6),
+                "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "sessions": self._cost_sessions[-200:],
+            }
+            tmp = self._usage_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, self._usage_file)
+        except Exception:
+            pass
+
+    def reload_from_disk(self) -> None:
+        with self._lock:
+            self.total_gpu_cost_usd = 0.0
+            self.training_hours = 0.0
+            self._cost_sessions = []
+            self._load_usage()
 
     def get_system_stats(self) -> Dict[str, Any]:
         sys_info = self.sys_monitor.lay_thong_tin()
@@ -90,27 +133,50 @@ class MonitorService:
             "uptime_seconds": round(time.time() - self._started_at, 1),
         }
 
-    def record_training_cost(self, elapsed_hours: float, hourly_rate_usd: float | None = None) -> float:
+    def record_training_cost(
+        self,
+        elapsed_hours: float,
+        hourly_rate_usd: float | None = None,
+        *,
+        label: str = "training",
+    ) -> float:
         rate = self.config.gpu_hourly_rate_usd if hourly_rate_usd is None else float(hourly_rate_usd)
-        cost = max(0.0, elapsed_hours) * max(0.0, rate)
-        self.training_hours += max(0.0, elapsed_hours)
-        self.total_gpu_cost_usd += cost
+        hrs = max(0.0, float(elapsed_hours))
+        cost = hrs * max(0.0, rate)
+        with self._lock:
+            self.training_hours += hrs
+            self.total_gpu_cost_usd += cost
+            self._cost_sessions.append(
+                {
+                    "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                    "label": str(label or "training")[:80],
+                    "hours": round(hrs, 6),
+                    "rate_usd": round(max(0.0, rate), 4),
+                    "cost_usd": round(cost, 6),
+                }
+            )
+            if len(self._cost_sessions) > 200:
+                self._cost_sessions = self._cost_sessions[-200:]
+            self._save_usage()
         return cost
 
     def get_gpu_cost_display(self) -> str:
-        return f"${self.total_gpu_cost_usd:.2f}"
+        with self._lock:
+            return f"${self.total_gpu_cost_usd:.2f}"
 
     def get_cost_report(self) -> Dict[str, Any]:
         engine_report = self.cost_engine.lay_bao_cao_chi_phi()
-        return {
-            "estimated_gpu_usd": round(self.total_gpu_cost_usd, 4),
-            "estimated_gpu_usd_display": self.get_gpu_cost_display(),
-            "training_hours": round(self.training_hours, 4),
-            "power_kwh": engine_report.get("tong_kwh", 0.0),
-            "electricity_vnd": engine_report.get("chi_phi_dien_vnd", 0.0),
-            "rental_vnd": engine_report.get("chi_phi_thue_vnd", 0.0),
-            "total_vnd": engine_report.get("tong_chi_phi_vnd", 0.0),
-        }
+        with self._lock:
+            return {
+                "estimated_gpu_usd": round(self.total_gpu_cost_usd, 4),
+                "estimated_gpu_usd_display": self.get_gpu_cost_display(),
+                "training_hours": round(self.training_hours, 4),
+                "recorded_sessions": len(self._cost_sessions),
+                "power_kwh": engine_report.get("tong_kwh", 0.0),
+                "electricity_vnd": engine_report.get("chi_phi_dien_vnd", 0.0),
+                "rental_vnd": engine_report.get("chi_phi_thue_vnd", 0.0),
+                "total_vnd": engine_report.get("tong_chi_phi_vnd", 0.0),
+            }
 
     def get_status_map(self) -> Dict[str, Any]:
         return bao_cao_ranh_gioi_he_thong()

@@ -199,6 +199,70 @@ class DeployService:
         self.registry.promote(name, version, alias)
         return {"status": "promoted", "name": name, "version": version, "alias": alias}
 
+    def resolve_production_model(
+        self,
+        model_name: Optional[str] = None,
+        alias: str = "production",
+    ) -> Optional[Dict[str, Any]]:
+        """Resolve a promoted Registry alias (e.g. 'production' or 'staging') to its real version & artifact_path."""
+        meta = getattr(self.registry, "_metadata", None)
+        if not isinstance(meta, dict):
+            return None
+        clean_alias = (alias or "production").strip().lstrip("@")
+        target_name = (model_name or "").strip()
+
+        candidates: List[Tuple[str, str, Dict[str, Any]]] = []
+        for m_name, m_info in meta.items():
+            if target_name and m_name != target_name:
+                continue
+            if not isinstance(m_info, dict):
+                continue
+            aliases = m_info.get("aliases") or {}
+            ver = aliases.get(clean_alias)
+            if not ver:
+                continue
+            ver_info = (m_info.get("versions") or {}).get(ver)
+            if isinstance(ver_info, dict):
+                candidates.append((m_name, str(ver), ver_info))
+
+        if not candidates:
+            return None
+        # Pick newest created version if multiple models carry the alias and no model_name was specified
+        candidates.sort(key=lambda item: str(item[2].get("thoi_gian_tao") or ""), reverse=True)
+        m_name, ver, ver_info = candidates[0]
+        params = ver_info.get("params") if isinstance(ver_info.get("params"), dict) else {}
+        art = params.get("artifact") if isinstance(params.get("artifact"), dict) else {}
+        artifact_path = str(art.get("artifact_path") or "").strip()
+        return {
+            "name": m_name,
+            "version": ver,
+            "alias": clean_alias,
+            "artifact_path": artifact_path,
+            "artifact_exists": bool(artifact_path and os.path.exists(artifact_path)),
+            "sha256": str(art.get("sha256") or ""),
+            "metrics": dict(ver_info.get("metrics") or {}),
+            "registry_file": str(ver_info.get("duong_dan") or ""),
+            "created_at": str(ver_info.get("thoi_gian_tao") or ""),
+        }
+
+    def resolve_model_alias(self, model_spec: str) -> Tuple[str, Optional[Dict[str, Any]]]:
+        """
+        Resolve '@production' or '<model_name>@<alias>' to its underlying real artifact_path.
+        Non-alias model paths/IDs are returned unchanged.
+        """
+        raw = str(model_spec or "").strip()
+        if not raw or "@" not in raw:
+            return raw, None
+        prefix, alias = raw.rsplit("@", 1)
+        alias_clean = alias.strip()
+        if not alias_clean or "/" in alias_clean or "\\" in alias_clean:
+            return raw, None
+        resolved = self.resolve_production_model(model_name=prefix.strip() or None, alias=alias_clean)
+        if not resolved:
+            return raw, None
+        effective = resolved["artifact_path"] or resolved["name"]
+        return effective, resolved
+
     def rollback_model(self, name: str, target_version: Optional[str] = None, alias: str = "production") -> Dict[str, Any]:
         res = self.registry.rollback(name, target_version=target_version, alias_muc_tieu=alias)
         return {
@@ -433,14 +497,16 @@ class DeployService:
                     for k, v in tensors.items()
                 },
             }
-            Path(out_file).write_text(json.dumps(graph, ensure_ascii=False, indent=2), encoding="utf-8")
+            manifest_out = Path(out_file).with_suffix(".onnx.manifest.json")
+            manifest_out.write_text(json.dumps(graph, ensure_ascii=False, indent=2), encoding="utf-8")
             return {
-                "status": "ok",
-                "backend": "vietnamese_ai.XuatONNX (checkpoint)",
-                "onnx_path": out_file,
+                "status": "manifest_exported",
+                "backend": "vietnamese_ai.XuatONNX (checkpoint manifest)",
+                "onnx_path": str(manifest_out),
                 "loaded_from_checkpoint": True,
                 "weights_source": weights_source,
                 "tensor_count": len(tensors),
+                "note": "Exported structured ONNX checkpoint manifest (.onnx.manifest.json) because binary ONNX protobuf export requires PyTorch + onnx.",
                 "detail": graph,
             }
 
@@ -524,6 +590,16 @@ class DeployService:
         safe_gguf = str(gguf_path or "").strip()
         if not safe_gguf or any(ch in safe_gguf for ch in ("\r", "\n", "\x00")):
             raise ValueError("Invalid GGUF path.")
+        # H18 safety net: if caller passes a checkpoint directory instead of a .gguf file, auto-locate newest matching .gguf
+        cand_p = Path(safe_gguf)
+        if cand_p.is_dir():
+            ggufs = sorted(cand_p.glob("*.gguf"), key=lambda p: p.stat().st_mtime, reverse=True)
+            if not ggufs and cand_p.parent.exists():
+                ggufs = sorted(cand_p.parent.glob(f"{cand_p.name}-*.gguf"), key=lambda p: p.stat().st_mtime, reverse=True)
+            if ggufs:
+                safe_gguf = str(ggufs[0])
+            else:
+                raise ValueError(f"No .gguf file found in '{safe_gguf}'. Export GGUF first before pushing to Ollama.")
         safe_name = str(model_name or "").strip()
         if not safe_name or safe_name.startswith("-") or ".." in safe_name or "/" in safe_name or "\\" in safe_name:
             raise ValueError("Invalid Ollama model name.")
@@ -652,13 +728,18 @@ class DeployService:
             if self.server_process is not None and self.server_process.poll() is None:
                 return {"status": "already_running", "pid": self.server_process.pid, "port": port}
 
+            effective_model, resolved_alias = self.resolve_model_alias(model_path or "micro-core-edge")
             self.server_logs = [f"Starting EvoNetGateway API Server ({engine_type}) on port {port}..."]
+            if resolved_alias:
+                self.server_logs.append(
+                    f"Resolved Registry alias '{model_path}' -> {resolved_alias['name']} v{resolved_alias['version']} ({effective_model})"
+                )
             cmd = [
                 sys.executable,
                 "-m",
                 "evonet_studio.server",
                 "--model",
-                model_path or "micro-core-edge",
+                effective_model or "micro-core-edge",
                 "--engine",
                 engine_type,
                 "--port",

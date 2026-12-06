@@ -1,0 +1,86 @@
+replicaCount: 1
+
+edition: enterprise # "enterprise" or "oss"
+
+image:
+  repository: ghcr.io/phonghhd/evonet-enterprise
+  pullPolicy: IfNotPresent
+  tag: "v2"
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+service:
+  type: ClusterIP
+  port: 8080
+  inferencePort: 8000
+
+ingress:
+  enabled: false
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+  hosts:
+    - host: studio.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+env:
+  EVONET_OFFLINE: "false"
+  EVONET_ENABLE_SWAGGER: "false"
+  EVONET_ENFORCE_MONOTONIC_CLOCK: "true"
+  EVONET_CRL_SYNC_INTERVAL_SEC: "21600"
+  EVONET_PORTAL_URL: "https://evonet-studio-portal.founder-27e.workers.dev"
+
+# Reference an existing Kubernetes Secret holding EVONET_ADMIN_PASSWORD, EVONET_MASTER_KEY, EVONET_AUDIT_HMAC_KEY, EVONET_METRICS_TOKEN, EVONET_LICENSE_PUBLIC_KEY
+existingSecret: ""
+
+persistence:
+  enabled: true
+  storageClass: ""
+  accessMode: ReadWriteOnce
+  dataSize: 20Gi
+  outputsSize: 50Gi
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 2Gi
+  limits:
+    cpu: 4000m
+    memory: 8Gi
+
+gpu:
+  enabled: false
+  count: 1
+
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 75
+
+metrics:
+  enabled: true
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    scrapeTimeout: 10s
+    bearerTokenSecret:
+      name: ""
+      key: EVONET_METRICS_TOKEN
+
+podSecurityContext:
+  fsGroup: 1000
+  runAsNonRoot: true
+  runAsUser: 1000
+
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL

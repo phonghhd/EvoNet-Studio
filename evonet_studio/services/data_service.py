@@ -692,31 +692,14 @@ class DataService:
     # ------------------------------------------------------------------
     @staticmethod
     def _extract_document_text(source_path: str) -> str:
+        """Delegate document extraction to RagService.extract_document_text (unified PDF/Office/CSV/OCR + XML safety)."""
         path = Path(source_path)
         if not path.exists():
             raise FileNotFoundError(f"Document not found: {source_path}")
-        suffix = path.suffix.lower()
-        if suffix == ".pdf":
-            try:
-                from pypdf import PdfReader
+        from evonet_studio.services.rag_service import RagService
 
-                reader = PdfReader(str(path))
-                return "\n\n".join((p.extract_text() or "").strip() for p in reader.pages if (p.extract_text() or "").strip())
-            except Exception:
-                try:
-                    from vietnamese_ai.rag.document_loaders import DocTaiLieu
-
-                    docs = DocTaiLieu().doc_file(str(path))
-                    return "\n\n".join(str(d.get("noi_dung", d)) if isinstance(d, dict) else str(d) for d in docs)
-                except Exception:
-                    return path.read_bytes().decode("utf-8", errors="ignore")
-        if suffix == ".csv":
-            lines: List[str] = []
-            with open(path, "r", encoding="utf-8", newline="") as f:
-                for row in csv.DictReader(f):
-                    lines.append(" | ".join(f"{k}: {v}" for k, v in row.items() if v))
-            return "\n".join(lines)
-        return path.read_text(encoding="utf-8", errors="ignore")
+        text, _fmt, _meta = RagService.extract_document_text(path)
+        return text
 
     @staticmethod
     def _chunk_text_semantic(text: str, chunk_size: int = 450, overlap: int = 60) -> List[str]:

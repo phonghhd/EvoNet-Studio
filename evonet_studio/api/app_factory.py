@@ -16,12 +16,13 @@ from urllib.parse import quote, urlparse
 import anyio
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from vietnamese_ai.api.fastapi_server import BoThuThapTelemetryAPI
 
 from evonet_studio.core.config import StudioConfig
+from evonet_studio.core.security_utils import validate_outbound_url
 from evonet_studio.core.edition import (
     DEFAULT_ENTERPRISE_DOCKER_IMAGE,
     detect_enterprise_runtime,
@@ -262,6 +263,13 @@ class ExportWorkspaceDpoReq(BaseModel):
     workspace_id: Optional[str] = None
     mask_pii: bool = True
     filter_noise: bool = True
+    include_chat_studio: bool = True
+
+
+class ChatMessageFeedbackReq(BaseModel):
+    message_index: int = Field(ge=0)
+    rating: str = "up"
+    corrected_answer: Optional[str] = None
 
 
 class LoadChatModelReq(BaseModel):
@@ -339,6 +347,22 @@ class SwarmReq(BaseModel):
 class WorkflowDagReq(BaseModel):
     nodes: List[Dict[str, Any]] = []
     dataset_sample: str = ""
+    workflow_id: Optional[str] = None
+    tenant_id: Optional[str] = None
+
+
+class WorkflowSaveReq(BaseModel):
+    name: str
+    nodes: List[Dict[str, Any]]
+    description: str = ""
+    schedule_cron: str = ""
+    tenant_id: str = ""
+    workflow_id: Optional[str] = None
+
+
+class EmbeddingsReq(BaseModel):
+    input: Any
+    model: str = "evonet-vn-embedding"
 
 
 class ClassicTemplateReq(BaseModel):
@@ -533,24 +557,15 @@ async def _read_upload_bounded(file: UploadFile, max_bytes: int) -> bytes:
     return b"".join(chunks)
 
 
-def _validate_external_base_url(raw_url: str) -> str:
-    """Validate optional LLM provider base_url to block non-HTTP schemes and cloud metadata SSRF."""
+def _validate_external_base_url(raw_url: str, *, allow_private: bool = True) -> str:
+    """Validate optional LLM provider base_url to block non-HTTP schemes, metadata SSRF, and unauthorized private hosts."""
     url = (raw_url or "").strip()
     if not url:
         return ""
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise HTTPException(status_code=400, detail="Invalid base_url: only http:// or https:// URLs are allowed.")
-    host = parsed.hostname.lower().strip(".")
-    if host in _BLOCKED_SSRF_HOSTS:
-        raise HTTPException(status_code=400, detail="Blocked base_url target host (SSRF protection).")
     try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
-            raise HTTPException(status_code=400, detail="Blocked base_url IP range (SSRF protection).")
-    except ValueError:
-        pass
-    return url
+        return validate_outbound_url(url, allow_private=allow_private, field_name="base_url")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 def _sse_frame(event: str, payload: Any) -> str:
@@ -583,6 +598,41 @@ def add_outer_security_middlewares(app: FastAPI, cors_origins: List[str]) -> Non
         allow_headers=["*"],
     )
 
+    @app.middleware("http")
+    async def widget_cors_middleware(request: Request, call_next):
+        """Dedicated cross-origin CORS for public embeddable /api/widget/{bot_id}/* honoring per-bot allowed_origins (H12)."""
+        path = request.url.path
+        if not path.startswith("/api/widget/"):
+            return await call_next(request)
+        origin = request.headers.get("Origin", "").strip()
+        parts = [p for p in path.split("/") if p]
+        bot_id = parts[2] if len(parts) >= 3 else ""
+        bot_mgr = getattr(app.state, "omnichannel_manager", None)
+        bot = bot_mgr.get_bot(bot_id, include_secrets=False) if (bot_mgr is not None and bot_id) else None
+        allowed = list(bot.get("allowed_origins") or ["*"]) if isinstance(bot, dict) else []
+        origin_ok = bool(bot and bot.get("enabled", True) and bot.get("channel") == "web_widget" and ("*" in allowed or (origin and origin in allowed)))
+
+        if request.method == "OPTIONS":
+            if not origin_ok:
+                return JSONResponse(status_code=403, content={"detail": "Widget origin is not allowed."})
+            acao = "*" if ("*" in allowed and not origin) else (origin or "*")
+            return Response(
+                status_code=204,
+                headers={
+                    "Access-Control-Allow-Origin": acao,
+                    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+                    "Access-Control-Max-Age": "600",
+                    "Vary": "Origin",
+                },
+            )
+
+        response = await call_next(request)
+        if origin_ok:
+            response.headers["Access-Control-Allow-Origin"] = "*" if ("*" in allowed and not origin) else (origin or "*")
+            response.headers["Vary"] = "Origin"
+        return response
+
 
 def create_studio_app(
     engine: Optional[StudioEngine] = None,
@@ -596,6 +646,7 @@ def create_studio_app(
     public_key_hex: Optional[str] = None,
     portal_http_request: Optional[Callable[..., Any]] = None,
     portal_callback_handler: Optional[Callable[[str, str], RedirectResponse]] = None,
+    enable_docs: bool = True,
 ) -> FastAPI:
     """Build the Pure Native FastAPI Studio application (Zero-Gradio)."""
     studio_engine = engine or StudioEngine(config=config, offline_mode=offline_mode)
@@ -617,11 +668,20 @@ def create_studio_app(
             except Exception:
                 pass
 
-    app = FastAPI(title=title, version="2.0.0", lifespan=_lifespan)
+    app = FastAPI(
+        title=title,
+        version="2.0.0",
+        lifespan=_lifespan,
+        docs_url="/docs" if enable_docs else None,
+        redoc_url="/redoc" if enable_docs else None,
+        openapi_url="/openapi.json" if enable_docs else None,
+    )
     app.state.engine = studio_engine
     app.state.telemetry = telemetry
     app.state.edition = edition
     app.state.shutdown_callbacks = shutdown_callbacks
+    app.state._install_handoff_codes = {}
+    app.state._portal_cb_states = {}
 
     def _guard_path(raw_path: Optional[str]) -> str:
         if not raw_path or not raw_path.strip():
@@ -657,6 +717,8 @@ def create_studio_app(
         if any(ch in val for ch in ("\x00", "\r", "\n", ",", ";", "`", "$", "|", "&")) or val.startswith("-"):
             raise HTTPException(status_code=400, detail=f"Invalid characters in model identifier '{val}'.")
         if val == "micro-core-edge":
+            return val
+        if re.fullmatch(r"(?:[A-Za-z0-9][A-Za-z0-9._-]{0,127})?@[A-Za-z0-9][A-Za-z0-9._-]{0,63}", val):
             return val
         looks_like_path = (
             val.startswith(("/", "./", "../", "~"))
@@ -779,31 +841,55 @@ def create_studio_app(
     # ------------------------------------------------------------------
     # Async Jobs & SSE Streaming
     # ------------------------------------------------------------------
+    _ADMIN_ONLY_JOB_TYPES = frozenset({"install_runtime"})
+
+    def _is_non_admin_enterprise(request: Request) -> bool:
+        ent_user = getattr(request.state, "user", None)
+        return isinstance(ent_user, dict) and str(ent_user.get("role") or "") != "admin"
+
     @app.get("/api/jobs")
-    def api_list_jobs(job_type: Optional[str] = None, limit: int = 50) -> Dict[str, Any]:
-        return {"jobs": studio_engine.jobs.list_jobs(job_type=job_type, limit=limit)}
+    def api_list_jobs(request: Request, job_type: Optional[str] = None, limit: int = 50) -> Dict[str, Any]:
+        excl = set(_ADMIN_ONLY_JOB_TYPES) if _is_non_admin_enterprise(request) else None
+        return {"jobs": studio_engine.jobs.list_jobs(job_type=job_type, limit=limit, exclude_job_types=excl)}
 
     @app.get("/api/jobs/{job_id}")
-    def api_get_job(job_id: str) -> Dict[str, Any]:
+    def api_get_job(job_id: str, request: Request) -> Dict[str, Any]:
         job = studio_engine.jobs.get(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
-        return job.to_dict(include_logs=True)
+        if _is_non_admin_enterprise(request) and job.job_type in _ADMIN_ONLY_JOB_TYPES:
+            raise HTTPException(status_code=403, detail="Admin role required to inspect this job.")
+        return job.to_dict(include_logs=True, sanitize_secrets=True)
 
     @app.post("/api/jobs/{job_id}/cancel")
-    def api_cancel_job(job_id: str) -> Dict[str, Any]:
+    def api_cancel_job(job_id: str, request: Request) -> Dict[str, Any]:
+        job = studio_engine.jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+        if _is_non_admin_enterprise(request) and job.job_type in _ADMIN_ONLY_JOB_TYPES:
+            raise HTTPException(status_code=403, detail="Admin role required to cancel this job.")
         ok = studio_engine.jobs.cancel(job_id)
         if not ok:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
         return {"status": "cancel_requested", "job_id": job_id}
 
     @app.get("/api/jobs/{job_id}/stream")
-    async def api_stream_job(job_id: str):
-        if studio_engine.jobs.get(job_id) is None:
+    async def api_stream_job(job_id: str, request: Request):
+        job = studio_engine.jobs.get(job_id)
+        if job is None:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+        if _is_non_admin_enterprise(request) and job.job_type in _ADMIN_ONLY_JOB_TYPES:
+            raise HTTPException(status_code=403, detail="Admin role required to stream this job.")
 
         async def _gen():
             async for event_name, payload in studio_engine.jobs.astream_events(job_id):
+                if event_name == "done" and isinstance(payload, dict):
+                    handoff_code = app.state._install_handoff_codes.pop(job_id, None)
+                    if handoff_code and isinstance(payload.get("result"), dict):
+                        payload = dict(payload)
+                        res_copy = dict(payload["result"])
+                        res_copy["handoff_code"] = handoff_code
+                        payload["result"] = res_copy
                 yield _sse_frame(event_name, payload)
 
         return StreamingResponse(_gen(), media_type="text/event-stream")
@@ -1122,11 +1208,25 @@ def create_studio_app(
         return studio_engine.rag.get_stats()
 
     @app.post("/api/rag/ingest-text")
-    def api_rag_ingest_text(req: RagIngestTextReq) -> Dict[str, Any]:
-        return studio_engine.rag.ingest_text(req.doc_id, req.text)
+    def api_rag_ingest_text(req: RagIngestTextReq, request: Request) -> Dict[str, Any]:
+        ingest_text = req.text
+        dlp_action = "allow"
+        rag_dlp_hook = getattr(app.state, "enterprise_rag_dlp_hook", None)
+        if callable(rag_dlp_hook):
+            dlp_res = rag_dlp_hook(request, ingest_text, f"global_rag_ingest:{req.doc_id}")
+            ingest_text = str(dlp_res.get("text", ingest_text))
+            dlp_action = str(dlp_res.get("dlp_action", "allow"))
+        res = studio_engine.rag.ingest_text(req.doc_id, ingest_text)
+        if isinstance(res, dict) and callable(rag_dlp_hook):
+            res = {**res, "dlp_action": dlp_action}
+        return res
 
     @app.post("/api/rag/upload")
-    async def api_rag_upload(file: UploadFile = File(...), chunk_size: int = Form(300, ge=50, le=10000)) -> Dict[str, Any]:
+    async def api_rag_upload(
+        request: Request,
+        file: UploadFile = File(...),
+        chunk_size: int = Form(300, ge=50, le=10000),
+    ) -> Dict[str, Any]:
         upload_dir = studio_engine.config.outputs_dir / "rag_docs"
         upload_dir.mkdir(parents=True, exist_ok=True)
         safe_name = StudioConfig.sanitize_filename(file.filename, default="doc.txt")
@@ -1134,11 +1234,45 @@ def create_studio_app(
         if upload_dir.resolve() not in dest.parents:
             raise HTTPException(status_code=400, detail="Invalid upload filename.")
         raw = await _read_upload_bounded(file, studio_engine.config.max_upload_bytes)
+        rag_dlp_hook = getattr(app.state, "enterprise_rag_dlp_hook", None)
+        dlp_action = "allow"
+        if callable(rag_dlp_hook):
+            ext = Path(safe_name).suffix.lower()
+            if ext in (".txt", ".md", ".json", ".csv", ".tsv", ".jsonl"):
+                extracted = raw.decode("utf-8", errors="replace")
+            else:
+                await anyio.to_thread.run_sync(dest.write_bytes, raw)
+                try:
+                    extracted, _, _ = await anyio.to_thread.run_sync(
+                        lambda: studio_engine.rag.extract_document_text(dest)
+                    )
+                except Exception as exc:
+                    dest.unlink(missing_ok=True)
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Unable to extract text for Enterprise DLP scanning: {exc}",
+                    )
+            if extracted:
+                dlp_res = rag_dlp_hook(request, extracted, f"global_rag_upload:{safe_name}")
+                dlp_action = str(dlp_res.get("dlp_action", "allow"))
+                if dlp_action == "mask":
+                    masked_txt = str(dlp_res.get("text", extracted))
+                    if ext in (".txt", ".md", ".json", ".csv", ".tsv", ".jsonl"):
+                        raw = masked_txt.encode("utf-8")
+                    else:
+                        dest.unlink(missing_ok=True)
+                        res = await anyio.to_thread.run_sync(
+                            lambda: studio_engine.rag.ingest_text(safe_name, masked_txt)
+                        )
+                        return {**res, "filename": safe_name, "dlp_action": "mask"}
         await anyio.to_thread.run_sync(dest.write_bytes, raw)
         try:
-            return await anyio.to_thread.run_sync(
+            res = await anyio.to_thread.run_sync(
                 lambda: studio_engine.rag.ingest_file(str(dest), chunk_size=chunk_size)
             )
+            if isinstance(res, dict) and callable(rag_dlp_hook):
+                res = {**res, "dlp_action": dlp_action}
+            return res
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
@@ -1160,46 +1294,102 @@ def create_studio_app(
     def api_rag_list_documents() -> Dict[str, Any]:
         return {"documents": studio_engine.rag.list_documents()}
 
-    @app.get("/api/rag/documents/{doc_id}/chunks")
+    @app.get("/api/rag/documents/{doc_id:path}/chunks")
     def api_rag_doc_chunks(doc_id: str, limit: int = 50) -> Dict[str, Any]:
         try:
             return studio_engine.rag.get_document_chunks(doc_id, limit=limit)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
-    @app.delete("/api/rag/documents/{doc_id}")
+    @app.delete("/api/rag/documents/{doc_id:path}")
     def api_rag_delete_document(doc_id: str) -> Dict[str, Any]:
         try:
             return studio_engine.rag.delete_document(doc_id)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
+    def _workspace_owner_accessible(ws: Dict[str, Any], ent_user: Optional[Dict[str, Any]]) -> bool:
+        if not isinstance(ent_user, dict):
+            return True
+        if str(ent_user.get("role") or "").lower() == "admin":
+            return True
+        ws_id = str(ws.get("ma_workspace") or "")
+        owner = str(ws.get("chu_so_huu") or "").strip().lower()
+        caller = str(ent_user.get("username") or "").strip().lower()
+        return ws_id == "mac_dinh" or (bool(caller) and owner == caller)
+
+    def _assert_workspace_access(request: Request, workspace_id: str) -> None:
+        ent_user = getattr(request.state, "user", None)
+        if not isinstance(ent_user, dict) or str(ent_user.get("role") or "").lower() == "admin":
+            return
+        ws = studio_engine.rag.get_workspace(workspace_id)
+        if ws is None:
+            raise HTTPException(status_code=404, detail=f"Workspace '{workspace_id}' not found.")
+        if not _workspace_owner_accessible(ws, ent_user):
+            raise HTTPException(status_code=403, detail=f"Access denied to workspace '{workspace_id}'.")
+
+    def _assert_session_access(request: Request, session_id: str) -> None:
+        ent_user = getattr(request.state, "user", None)
+        if not isinstance(ent_user, dict) or str(ent_user.get("role") or "").lower() == "admin":
+            return
+        sess = studio_engine.rag.get_session_info(session_id)
+        if sess is None:
+            raise HTTPException(status_code=404, detail=f"Workspace session '{session_id}' not found.")
+        _assert_workspace_access(request, str(sess.get("ma_workspace") or ""))
+
     @app.get("/api/workspaces")
-    def api_list_workspaces() -> Dict[str, Any]:
-        return {"workspaces": studio_engine.rag.list_workspaces()}
+    def api_list_workspaces(request: Request) -> Dict[str, Any]:
+        ent_user = getattr(request.state, "user", None)
+        all_ws = studio_engine.rag.list_workspaces()
+        if isinstance(ent_user, dict):
+            all_ws = [ws for ws in all_ws if _workspace_owner_accessible(ws, ent_user)]
+        return {"workspaces": all_ws}
 
     @app.post("/api/workspaces")
-    def api_create_workspace(req: WorkspaceCreateReq) -> Dict[str, Any]:
-        return studio_engine.rag.create_workspace(req.name, description=req.description, owner=req.owner)
+    def api_create_workspace(req: WorkspaceCreateReq, request: Request) -> Dict[str, Any]:
+        ent_user = getattr(request.state, "user", None)
+        eff_owner = str(ent_user["username"]).strip().lower() if isinstance(ent_user, dict) and ent_user.get("username") else req.owner
+        return studio_engine.rag.create_workspace(req.name, description=req.description, owner=eff_owner)
 
     @app.get("/api/workspaces/sessions")
-    def api_list_sessions(workspace_id: Optional[str] = None) -> Dict[str, Any]:
-        return {"sessions": studio_engine.rag.list_sessions(workspace_id=workspace_id)}
+    def api_list_sessions(request: Request, workspace_id: Optional[str] = None) -> Dict[str, Any]:
+        ent_user = getattr(request.state, "user", None)
+        if workspace_id:
+            _assert_workspace_access(request, workspace_id)
+            return {"sessions": studio_engine.rag.list_sessions(workspace_id=workspace_id)}
+        sessions = studio_engine.rag.list_sessions(workspace_id=None)
+        if isinstance(ent_user, dict) and str(ent_user.get("role") or "").lower() != "admin":
+            allowed_ws = {
+                str(ws.get("ma_workspace") or "")
+                for ws in studio_engine.rag.list_workspaces()
+                if _workspace_owner_accessible(ws, ent_user)
+            }
+            sessions = [s for s in sessions if str(s.get("ma_workspace") or "") in allowed_ws]
+        return {"sessions": sessions}
 
     @app.post("/api/workspaces/sessions")
-    def api_create_session(req: SessionCreateReq) -> Dict[str, Any]:
+    def api_create_session(req: SessionCreateReq, request: Request) -> Dict[str, Any]:
+        _assert_workspace_access(request, req.workspace_id)
         return studio_engine.rag.create_session(workspace_id=req.workspace_id, title=req.title)
 
     @app.get("/api/workspaces/messages")
-    def api_session_messages(session_id: str) -> Dict[str, Any]:
+    def api_session_messages(session_id: str, request: Request) -> Dict[str, Any]:
+        _assert_session_access(request, session_id)
         return {"messages": studio_engine.rag.get_session_history(session_id)}
 
     @app.post("/api/workspaces/messages")
-    def api_send_session_message(req: SessionMessageReq) -> Dict[str, Any]:
+    def api_send_session_message(req: SessionMessageReq, request: Request) -> Dict[str, Any]:
+        _assert_session_access(request, req.session_id)
         return studio_engine.rag.send_workspace_message(req.session_id, req.message)
 
     @app.post("/api/workspaces/feedback")
-    def api_session_feedback(req: SessionFeedbackReq) -> Dict[str, Any]:
+    def api_session_feedback(req: SessionFeedbackReq, request: Request) -> Dict[str, Any]:
+        ent_user = getattr(request.state, "user", None)
+        if isinstance(ent_user, dict) and str(ent_user.get("role") or "").lower() != "admin":
+            ws_id = studio_engine.rag.get_message_workspace_id(req.message_id)
+            if not ws_id:
+                raise HTTPException(status_code=404, detail="Workspace message not found.")
+            _assert_workspace_access(request, ws_id)
         return studio_engine.rag.rate_workspace_message(
             message_id=req.message_id,
             rating=req.rating,
@@ -1207,11 +1397,26 @@ def create_studio_app(
         )
 
     @app.post("/api/workspaces/export-dpo")
-    def api_export_workspace_dpo(req: ExportWorkspaceDpoReq) -> Dict[str, Any]:
+    def api_export_workspace_dpo(req: ExportWorkspaceDpoReq, request: Request) -> Dict[str, Any]:
+        ent_user = getattr(request.state, "user", None)
+        if req.workspace_id:
+            _assert_workspace_access(request, req.workspace_id)
+        elif isinstance(ent_user, dict) and str(ent_user.get("role") or "").lower() != "admin":
+            raise HTTPException(status_code=403, detail="Non-admin users must specify their own workspace_id to export DPO data.")
+        extra_pairs: List[Dict[str, Any]] = []
+        if req.include_chat_studio:
+            if isinstance(ent_user, dict) and str(ent_user.get("role") or "").lower() != "admin":
+                owner_filter: Optional[str] = f"user:{ent_user['username']}"
+            elif isinstance(ent_user, dict):
+                owner_filter = None
+            else:
+                owner_filter = "default"
+            extra_pairs = studio_engine.agents.collect_chat_dpo_pairs(owner_key=owner_filter)
         return studio_engine.rag.export_workspace_dpo(
             workspace_id=req.workspace_id,
             mask_pii=req.mask_pii,
             filter_noise=req.filter_noise,
+            extra_dpo_pairs=extra_pairs,
         )
 
     # ------------------------------------------------------------------
@@ -1248,7 +1453,9 @@ def create_studio_app(
         owner_key = _resolve_chat_owner_key(request)
         updates = req.model_dump(exclude_none=True)
         if updates.get("base_url"):
-            updates["base_url"] = _validate_external_base_url(updates["base_url"])
+            bk = str(updates.get("backend") or "").strip().lower()
+            allow_priv = bk not in ("openai", "gemini", "anthropic")
+            updates["base_url"] = _validate_external_base_url(updates["base_url"], allow_private=allow_priv)
         saved = studio_engine.agents.save_chat_config(owner_key, updates)
         return {"status": "saved", "config": saved}
 
@@ -1284,10 +1491,28 @@ def create_studio_app(
             raise HTTPException(status_code=404, detail="Chat session not found.")
         return {"status": "deleted", "chat_id": chat_id}
 
+    @app.post("/api/chat/sessions/{chat_id}/feedback")
+    def api_chat_session_feedback(chat_id: str, req: ChatMessageFeedbackReq, request: Request) -> Dict[str, Any]:
+        owner_key = _resolve_chat_owner_key(request)
+        try:
+            return studio_engine.agents.rate_chat_message(
+                owner_key=owner_key,
+                chat_id=chat_id,
+                message_index=req.message_index,
+                rating=req.rating,
+                corrected_answer=req.corrected_answer,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except (IndexError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
     @app.post("/api/chat/load")
     def api_chat_load(req: LoadChatModelReq, request: Request) -> Dict[str, Any]:
-        safe_base_url = _validate_external_base_url(req.base_url)
         backend_norm = (req.backend or "").lower().strip()
+        provider_norm = (req.provider or "").lower().strip()
+        allow_priv = (provider_norm or backend_norm) not in ("openai", "gemini", "anthropic")
+        safe_base_url = _validate_external_base_url(req.base_url, allow_private=allow_priv)
         if backend_norm in ("edge", "transformers", "auto") and not req.provider:
             safe_model = _guard_model_or_path(req.model_path)
         else:
@@ -1305,6 +1530,8 @@ def create_studio_app(
             temperature=req.temperature,
             max_tokens=req.max_tokens,
         )
+        if isinstance(msg, str) and msg.startswith("Failed to load"):
+            raise HTTPException(status_code=400, detail=msg)
         return {
             "status": msg,
             "loaded": studio_engine.agents.get_loaded_model_info(sess_key),
@@ -1324,20 +1551,24 @@ def create_studio_app(
         eff_max_tokens = req.max_tokens
 
         user_msg = req.message
+        safe_history: List[Dict[str, str]] = list(req.history or [])
         rag_context_override: Optional[str] = None
         citations: List[Dict[str, Any]] = []
         dlp_action = "allow"
         clean_tid = (req.tenant_id or "").strip()
 
-        # Enterprise Tenant RAG + DLP hook (installed by app_enterprise.py when Enterprise mode is active)
+        # Enterprise DLP + AI Firewall + Tenant RAG hook (runs for ALL Enterprise chats, both global and tenant-scoped!)
         ent_hook = getattr(app.state, "enterprise_chat_rag_hook", None)
-        if clean_tid and callable(ent_hook):
-            hook_res = ent_hook(request, clean_tid, user_msg)
+        if callable(ent_hook):
+            hook_res = ent_hook(request, clean_tid, user_msg, safe_history)
             user_msg = str(hook_res.get("message", user_msg))
+            if "history" in hook_res and isinstance(hook_res["history"], list):
+                safe_history = hook_res["history"]
             rag_context_override = hook_res.get("context_prefix") or None
             citations = list(hook_res.get("citations") or [])
             dlp_action = str(hook_res.get("dlp_action") or "allow")
-        elif req.enable_rag:
+
+        if not clean_tid and req.enable_rag:
             try:
                 hits = studio_engine.rag.search(user_msg, top_k=3)
                 citations = studio_engine.rag.build_citations(hits)
@@ -1346,20 +1577,23 @@ def create_studio_app(
 
         chat_id = (req.chat_id or "").strip()
         if chat_id:
+            # Always persist the DLP-sanitized user_msg (never raw unmasked PII!)
             studio_engine.agents.append_chat_message(
                 owner_key,
                 chat_id,
                 "user",
-                req.message,
+                user_msg,
                 tenant_id=clean_tid,
                 system_prompt=eff_system_prompt,
             )
+
+        egress_dlp_hook = getattr(app.state, "enterprise_egress_dlp_hook", None)
 
         def _gen():
             last_text = ""
             for partial in studio_engine.agents.chat_inference_stream(
                 message=user_msg,
-                history=req.history,
+                history=safe_history,
                 enable_memgpt=req.enable_memgpt,
                 enable_rag=req.enable_rag and not bool(clean_tid),
                 show_speed=req.show_speed,
@@ -1370,7 +1604,15 @@ def create_studio_app(
                 rag_context_override=rag_context_override,
             ):
                 last_text = partial
-                yield _sse_frame("token", {"text": partial})
+                if not callable(egress_dlp_hook):
+                    yield _sse_frame("token", {"text": partial})
+            if callable(egress_dlp_hook) and last_text:
+                eg_res = egress_dlp_hook(request, last_text, f"studio_chat_egress:{clean_tid or 'global'}")
+                last_text = str(eg_res.get("text", last_text))
+                if eg_res.get("dlp_action") in ("mask", "block"):
+                    nonlocal dlp_action
+                    dlp_action = str(eg_res["dlp_action"])
+                yield _sse_frame("token", {"text": last_text})
             model_info = studio_engine.agents.get_loaded_model_info(sess_key)
             if chat_id:
                 studio_engine.agents.append_chat_message(
@@ -1453,14 +1695,100 @@ def create_studio_app(
         safe_model = _guard_model_or_path(req.model_path, allow_empty=True)
         return studio_engine.agents.run_swarm(req.task, model_path=safe_model)
 
+    def _req_actor(request: Request) -> str:
+        ent_user = getattr(request.state, "user", None)
+        return str(ent_user.get("username") or "local") if isinstance(ent_user, dict) else "local"
+
+    def _req_role(request: Request) -> str:
+        ent_user = getattr(request.state, "user", None)
+        return str(ent_user.get("role") or "admin") if isinstance(ent_user, dict) else "admin"
+
     @app.get("/api/workflow/catalog")
     def api_workflow_catalog() -> Dict[str, Any]:
         return studio_engine.agents.get_workflow_catalog()
 
-    @app.post("/api/workflow/run-dag")
-    def api_workflow_run_dag(req: WorkflowDagReq) -> Dict[str, Any]:
+    @app.get("/api/workflow/saved")
+    def api_workflow_saved_list(tenant_id: Optional[str] = None) -> Dict[str, Any]:
+        return {"workflows": studio_engine.agents.list_saved_workflows(tenant_id=tenant_id)}
+
+    @app.post("/api/workflow/saved")
+    def api_workflow_saved_create(req: WorkflowSaveReq, request: Request) -> Dict[str, Any]:
         try:
-            return studio_engine.agents.execute_llmops_dag(req.nodes, dataset_sample=req.dataset_sample)
+            wf = studio_engine.agents.save_workflow(
+                name=req.name,
+                nodes=req.nodes,
+                description=req.description,
+                schedule_cron=req.schedule_cron,
+                tenant_id=req.tenant_id,
+                owner=_req_actor(request),
+                workflow_id=req.workflow_id,
+            )
+            return {"status": "saved", "workflow": wf}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.delete("/api/workflow/saved/{workflow_id}")
+    def api_workflow_saved_delete(workflow_id: str) -> Dict[str, Any]:
+        if not studio_engine.agents.delete_workflow(workflow_id):
+            raise HTTPException(status_code=404, detail="Workflow not found.")
+        return {"status": "deleted", "workflow_id": workflow_id}
+
+    @app.get("/api/workflow/runs")
+    def api_workflow_runs(tenant_id: Optional[str] = None, limit: int = 30) -> Dict[str, Any]:
+        return {"runs": studio_engine.agents.get_workflow_runs(tenant_id=tenant_id, limit=limit)}
+
+    @app.post("/api/workflow/run-dag")
+    def api_workflow_run_dag(req: WorkflowDagReq, request: Request) -> Dict[str, Any]:
+        nodes_to_run = list(req.nodes or [])
+        effective_tid = (req.tenant_id or "").strip() or None
+        if req.workflow_id and not nodes_to_run:
+            saved = studio_engine.agents.get_saved_workflow(req.workflow_id)
+            if not saved:
+                raise HTTPException(status_code=404, detail="Saved workflow not found.")
+            nodes_to_run = list(saved.get("nodes") or [])
+            if not effective_tid and saved.get("tenant_id"):
+                effective_tid = str(saved["tenant_id"]).strip() or None
+
+        tenant_rag = None
+        if effective_tid:
+            tmgr = getattr(app.state, "tenant_manager", None)
+            if tmgr is not None:
+                gw_ref = getattr(app.state, "enterprise_gateway", None)
+                actor_user = _req_actor(request)
+                actor_role = _req_role(request)
+                if gw_ref is not None and actor_role != "admin":
+                    if effective_tid not in set(gw_ref.list_user_tenants(actor_user)):
+                        raise HTTPException(status_code=403, detail=f"Not authorized to run DAG on tenant '{effective_tid}'.")
+                try:
+                    effective_tid = tmgr.sanitize_tenant_id(effective_tid)
+                    tenant_rag = tmgr.get_tenant_rag(effective_tid, create_if_missing=True)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc))
+
+        tool_exec = None
+        mcp_ref = getattr(app.state, "mcp_hub", None)
+        if mcp_ref is not None:
+            gw_ref = getattr(app.state, "enterprise_gateway", None)
+            pii_ref = getattr(app.state, "pii_masker", None)
+            actor_user = _req_actor(request)
+            actor_role = _req_role(request)
+            allowed_t = set(gw_ref.list_user_tenants(actor_user)) if (gw_ref is not None and actor_role != "admin") else None
+            tool_exec = lambda tname, targs: mcp_ref.dispatch_tool_call(
+                tname, targs, role=actor_role, allowed_tenants=allowed_t, pii_masker=pii_ref
+            )
+
+        try:
+            return studio_engine.agents.execute_llmops_dag(
+                nodes_to_run,
+                dataset_sample=req.dataset_sample,
+                tenant_id=effective_tid,
+                tenant_rag=tenant_rag,
+                tool_executor=tool_exec,
+                workflow_id=req.workflow_id,
+                actor=_req_actor(request),
+            )
+        except HTTPException:
+            raise
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
@@ -1470,6 +1798,51 @@ def create_studio_app(
             return studio_engine.agents.run_classic_ml_template(req.template_name)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+
+    if edition != "Enterprise":
+        @app.post("/api/v1/embeddings")
+        def api_oss_embeddings(req: EmbeddingsReq) -> Dict[str, Any]:
+            raw_in = req.input
+            texts = [str(x) for x in raw_in] if isinstance(raw_in, list) else [str(raw_in or "")]
+            if not texts or len(texts) > 64:
+                raise HTTPException(status_code=400, detail="input must contain between 1 and 64 strings.")
+            vecs = studio_engine.rag.embed_texts(texts)
+            prompt_toks = sum(max(1, len(t.split())) for t in texts)
+            return {
+                "object": "list",
+                "model": req.model or "evonet-vn-embedding",
+                "data": [
+                    {"object": "embedding", "index": i, "embedding": v}
+                    for i, v in enumerate(vecs)
+                ],
+                "usage": {"prompt_tokens": prompt_toks, "total_tokens": prompt_toks},
+            }
+
+        @app.get("/metrics", response_class=PlainTextResponse)
+        def api_oss_metrics() -> str:
+            sys_stats = studio_engine.monitor.get_system_stats()
+            jobs_list = studio_engine.jobs.list_jobs()
+            by_status: Dict[str, int] = {}
+            for j in jobs_list:
+                st = str(j.get("status") or "unknown")
+                by_status[st] = by_status.get(st, 0) + 1
+            rag_docs = len(studio_engine.rag.list_documents())
+            lines = [
+                "# HELP evonet_studio_uptime_seconds Studio process uptime in seconds",
+                "# TYPE evonet_studio_uptime_seconds gauge",
+                f'evonet_studio_uptime_seconds{{edition="oss"}} {sys_stats.get("uptime_seconds", 0.0)}',
+                "# HELP evonet_rag_documents_total Indexed RAG documents in .vaidb",
+                "# TYPE evonet_rag_documents_total gauge",
+                f"evonet_rag_documents_total {rag_docs}",
+                "# HELP evonet_gpu_cost_usd_total Cumulative recorded GPU training cost in USD",
+                "# TYPE evonet_gpu_cost_usd_total counter",
+                f"evonet_gpu_cost_usd_total {round(float(studio_engine.monitor.total_gpu_cost_usd), 6)}",
+                "# HELP evonet_jobs_total Studio background jobs grouped by status",
+                "# TYPE evonet_jobs_total gauge",
+            ]
+            for st, cnt in sorted(by_status.items()):
+                lines.append(f'evonet_jobs_total{{status="{st}"}} {cnt}')
+            return "\n".join(lines) + "\n"
 
     # ------------------------------------------------------------------
     # 6. Eval Gate, Firewall/Red-Team, Benchmarks, Arena & Flywheel
@@ -1579,6 +1952,14 @@ def create_studio_app(
     def api_registry_list(name: Optional[str] = None) -> Dict[str, Any]:
         safe_name = _guard_identifier(name, "model name") if name else None
         return studio_engine.deploy.list_registered_models(name=safe_name)
+
+    @app.get("/api/registry/resolve")
+    def api_registry_resolve(spec: str = "@production") -> Dict[str, Any]:
+        """Resolve '@production' or '<model_name>@<alias>' to its active registered artifact."""
+        effective, meta = studio_engine.deploy.resolve_model_alias(spec)
+        if meta is None:
+            raise HTTPException(status_code=404, detail=f"No registered model found for alias '{spec}'.")
+        return {"spec": spec, "effective_model": effective, "resolved": meta}
 
     @app.post("/api/registry/register")
     def api_registry_register(req: RegistryRegisterReq) -> Dict[str, Any]:
@@ -1826,12 +2207,22 @@ def create_studio_app(
                 )
             except Exception as exc:
                 lic_ok, lic_info = False, str(exc)
+        # Issue a short-lived CSRF callback state token for Studio -> Portal -> Studio handoff
+        cb_state = secrets.token_urlsafe(24)
+        now_m = time.monotonic()
+        app.state._portal_cb_states = {
+            k: exp for k, exp in app.state._portal_cb_states.items() if exp > now_m
+        }
+        if len(app.state._portal_cb_states) > 200:
+            app.state._portal_cb_states.clear()
+        app.state._portal_cb_states[cb_state] = now_m + 900.0
         return {
             "edition": edition,
             "machine_mac": mac,
             "portal_url": studio_engine.config.portal_url,
             "account_url": f"{studio_engine.config.portal_url}/account?mac={mac}",
             "upgrade_url": f"{studio_engine.config.portal_url}/?mac={mac}#checkout",
+            "callback_state": cb_state,
             "docker_image": DEFAULT_ENTERPRISE_DOCKER_IMAGE,
             "platform": get_platform_wheel_tags(),
             "runtime": rt,
@@ -2002,18 +2393,70 @@ def create_studio_app(
             admin_password=req.admin_password,
         )
 
+    def _verify_portal_callback_origin(request: Request, cb_state: str = "") -> Optional[str]:
+        """Validate Origin/Referer & optional cb_state on /api/account/portal-callback against CSRF attacks."""
+        allowed_origins = set()
+        for raw_u in (
+            getattr(app.state, "portal_url", "") or studio_engine.config.portal_url,
+            str(request.base_url),
+        ):
+            p = urlparse(str(raw_u or "").strip())
+            if p.scheme in ("http", "https") and p.netloc:
+                allowed_origins.add(f"{p.scheme.lower()}://{p.netloc.lower()}")
+        ops_m = getattr(app.state, "ops_manager", None)
+        if ops_m is not None and hasattr(ops_m, "get_network_config"):
+            try:
+                pub = str(ops_m.get_network_config().get("public_url") or "").strip()
+                if pub:
+                    pp = urlparse(pub)
+                    if pp.scheme in ("http", "https") and pp.netloc:
+                        allowed_origins.add(f"{pp.scheme.lower()}://{pp.netloc.lower()}")
+            except Exception:
+                pass
+
+        req_origin = (request.headers.get("Origin") or "").strip()
+        req_referer = (request.headers.get("Referer") or "").strip()
+        if req_origin:
+            if req_origin.lower() == "null" or req_origin.lower().rstrip("/") not in allowed_origins:
+                return "csrf_origin_blocked"
+        elif req_referer:
+            rp = urlparse(req_referer)
+            ref_orig = f"{rp.scheme.lower()}://{rp.netloc.lower()}" if rp.scheme and rp.netloc else ""
+            if not ref_orig or ref_orig not in allowed_origins:
+                return "csrf_origin_blocked"
+
+        clean_state = (cb_state or "").strip()
+        if clean_state:
+            exp = app.state._portal_cb_states.pop(clean_state, None)
+            if exp is None or time.monotonic() > exp:
+                return "csrf_state_invalid"
+        return None
+
     @app.post("/api/account/portal-callback", include_in_schema=False)
     def api_account_portal_callback(
+        request: Request,
         license_json: str = Form(...),
         customer_email: str = Form(""),
+        cb_state: str = Form(""),
     ):
+        csrf_err = _verify_portal_callback_origin(request, cb_state=cb_state)
+        if csrf_err:
+            return RedirectResponse(url=f"/?activate_error={csrf_err}", status_code=303)
         if portal_callback_handler is not None:
             return portal_callback_handler(license_json, customer_email)
         try:
+            # Never auto-issue an unauthenticated admin handoff if Enterprise users already existed on disk!
+            prior_users_exist = (studio_engine.config.auth_dir / "users.json").is_file()
             res = _save_and_maybe_upgrade(license_json, admin_email=customer_email)
             if res.get("status") == "upgraded":
                 sso = res.get("sso")
-                if isinstance(sso, dict) and sso.get("access_token") and runtime_controller is not None and hasattr(runtime_controller, "create_handoff_code"):
+                if (
+                    not prior_users_exist
+                    and isinstance(sso, dict)
+                    and sso.get("access_token")
+                    and runtime_controller is not None
+                    and hasattr(runtime_controller, "create_handoff_code")
+                ):
                     code = runtime_controller.create_handoff_code(sso)
                     return RedirectResponse(url=f"/?activated=enterprise&handoff={code}", status_code=303)
                 email_q = f"&email={quote(customer_email.strip().lower(), safe='')}" if customer_email.strip() else ""
@@ -2023,8 +2466,11 @@ def create_studio_app(
             return RedirectResponse(url="/?activate_error=invalid_license", status_code=303)
 
     @app.post("/api/account/install-runtime")
-    def api_account_install_runtime(req: AccountInstallRuntimeReq) -> Dict[str, Any]:
+    def api_account_install_runtime(req: AccountInstallRuntimeReq, request: Request) -> Dict[str, Any]:
         """Download, SHA-256 verify, and install the Cython Enterprise Runtime wheel (.whl) from Portal."""
+        ent_user = getattr(request.state, "user", None)
+        if isinstance(ent_user, dict) and str(ent_user.get("role") or "") != "admin":
+            raise HTTPException(status_code=403, detail="Admin role required for runtime installation.")
         mac = get_machine_mac()
         pub_key = _effective_pub_key()
         lic_path = find_existing_license_file(studio_engine.config.base_dir, studio_engine.config.data_dir)
@@ -2067,7 +2513,6 @@ def create_studio_app(
             )
             ctx.update(progress=85)
             upgraded = False
-            sso_info = None
             if res.get("runtime", {}).get("installed") and lic_path is not None and lic_text and runtime_controller is not None:
                 ctx.log("Đang chuyển nóng Studio sang chế độ Enterprise (không cần restart)...")
                 up = runtime_controller.activate_enterprise(
@@ -2078,16 +2523,22 @@ def create_studio_app(
                 )
                 upgraded = True
                 sso_info = up.get("sso")
+                # Never persist/store live SSO tokens inside JobRecord or jobs_history.json!
+                # Issue a 30s single-use in-memory handoff code delivered once to the SSE stream subscriber.
+                if isinstance(sso_info, dict) and sso_info.get("access_token") and hasattr(runtime_controller, "create_handoff_code"):
+                    app.state._install_handoff_codes[ctx.job_id] = runtime_controller.create_handoff_code(sso_info)
                 ctx.log("Chuyển đổi sang EvoNet-Studio Enterprise thành công!")
             ctx.update(progress=100)
-            return {**res, "upgraded": upgraded, "sso": sso_info}
+            return {**res, "upgraded": upgraded}
 
+        owner_name = str(ent_user.get("username")) if isinstance(ent_user, dict) and ent_user.get("username") else None
         job = studio_engine.jobs.submit(
             "install_runtime",
             "Cài đặt Enterprise Runtime (Cython .whl)",
             _install_job,
             params={"platform": get_platform_wheel_tags()},
+            owner=owner_name,
         )
-        return job.to_dict(include_logs=True)
+        return job.to_dict(include_logs=True, sanitize_secrets=True)
 
     return app

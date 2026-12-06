@@ -5,7 +5,8 @@ export function esc(str) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 export function toast(msg, kind = "info") {
@@ -29,16 +30,51 @@ export function setEntToken(token) {
   else sessionStorage.removeItem(ENT_TOKEN_KEY);
 }
 
+// Lightweight cross-view Event Bus (dataset:changed, model:trained, tenant:changed, auth:changed)
+const _busListeners = new Map();
+export const evoBus = {
+  on(event, fn) {
+    if (!event || typeof fn !== "function") return () => {};
+    if (!_busListeners.has(event)) _busListeners.set(event, new Set());
+    _busListeners.get(event).add(fn);
+    return () => evoBus.off(event, fn);
+  },
+  off(event, fn) {
+    const set = _busListeners.get(event);
+    if (set) set.delete(fn);
+  },
+  emit(event, detail = {}) {
+    const set = _busListeners.get(event);
+    if (!set) return;
+    for (const fn of Array.from(set)) {
+      try {
+        fn(detail);
+      } catch (_) {}
+    }
+  },
+};
+if (typeof window !== "undefined") {
+  window.evoBus = evoBus;
+}
+
+function isExplicitApiKeyHeaders(extra = {}) {
+  return Object.keys(extra || {}).some((k) => k.toLowerCase() === "x-api-key");
+}
+
 function mergeAuthHeaders(extra = {}) {
   const hdrs = { ...extra };
   const tok = getEntToken();
-  if (tok && !hdrs.Authorization && !hdrs["X-API-Key"]) {
+  const hasAuth = Object.keys(hdrs).some((k) => k.toLowerCase() === "authorization");
+  if (tok && !hasAuth && !isExplicitApiKeyHeaders(hdrs)) {
     hdrs.Authorization = `Bearer ${tok}`;
   }
   return hdrs;
 }
 
-function handleUnauthorized(status) {
+function handleUnauthorized(status, extraHeaders = {}) {
+  if (isExplicitApiKeyHeaders(extraHeaders)) {
+    return;
+  }
   if (status === 401 && window.evoEdition === "Enterprise" && window.evoApp && window.evoApp.requireLogin) {
     window.evoApp.requireLogin();
   }
@@ -95,7 +131,7 @@ async function extractApiError(res) {
 export async function apiGet(url, headers = {}) {
   const res = await fetch(url, { headers: mergeAuthHeaders(headers) });
   if (!res.ok) {
-    handleUnauthorized(res.status);
+    handleUnauthorized(res.status, headers);
     throw await extractApiError(res);
   }
   const ct = res.headers.get("content-type") || "";
@@ -109,7 +145,7 @@ export async function apiPost(url, body = {}, headers = {}) {
     body: JSON.stringify(body),
   });
   if (!res.ok) {
-    handleUnauthorized(res.status);
+    handleUnauthorized(res.status, headers);
     throw await extractApiError(res);
   }
   return await res.json();
@@ -122,7 +158,7 @@ export async function apiPut(url, body = {}, headers = {}) {
     body: JSON.stringify(body),
   });
   if (!res.ok) {
-    handleUnauthorized(res.status);
+    handleUnauthorized(res.status, headers);
     throw await extractApiError(res);
   }
   return await res.json();
@@ -155,7 +191,7 @@ export async function apiDelete(url, headers = {}) {
     headers: mergeAuthHeaders(headers),
   });
   if (!res.ok) {
-    handleUnauthorized(res.status);
+    handleUnauthorized(res.status, headers);
     throw await extractApiError(res);
   }
   return await res.json();
@@ -236,73 +272,140 @@ export function closeAllEventStreams() {
   _activeEventSources.clear();
 }
 
-export function streamJobSSE(jobId, handlers = {}) {
-  const tok = getEntToken();
-  const qs = tok ? `?token=${encodeURIComponent(tok)}` : "";
-  const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/stream${qs}`);
-  _activeEventSources.add(es);
-  const cleanup = () => {
-    _activeEventSources.delete(es);
-    try {
-      es.close();
-    } catch (_) {}
-  };
-  es.addEventListener("log", (ev) => {
-    if (handlers.onLog) handlers.onLog(JSON.parse(ev.data));
-  });
-  es.addEventListener("loss", (ev) => {
-    if (handlers.onLoss) handlers.onLoss(JSON.parse(ev.data));
-  });
-  es.addEventListener("status", (ev) => {
-    if (handlers.onStatus) handlers.onStatus(JSON.parse(ev.data));
-  });
-  es.addEventListener("done", (ev) => {
-    if (handlers.onDone) handlers.onDone(JSON.parse(ev.data));
-    cleanup();
-  });
-  es.onerror = () => {
-    cleanup();
-  };
-  return es;
+function _dispatchSseBlock(block, onEvent) {
+  let evName = "message";
+  const dataLines = [];
+  for (const line of block.split("\n")) {
+    if (line.startsWith("event:")) evName = line.slice(6).trim();
+    else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+  }
+  const dataStr = dataLines.join("\n");
+  if (!dataStr) return;
+  try {
+    onEvent(evName, JSON.parse(dataStr));
+  } catch (_) {
+    onEvent(evName, { raw: dataStr });
+  }
 }
 
-export async function streamPostSSE(url, body, onEvent) {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: mergeAuthHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify(body),
-  });
-  if (!res.ok || !res.body) {
-    handleUnauthorized(res.status);
-    throw await extractApiError(res);
-  }
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder("utf-8");
-  let buffer = "";
-  let currentEvent = "message";
+export function streamJobSSE(jobId, handlers = {}) {
+  const controller = new AbortController();
+  let closed = false;
+  const handle = {
+    close() {
+      if (closed) return;
+      closed = true;
+      _activeEventSources.delete(handle);
+      try {
+        controller.abort();
+      } catch (_) {}
+    },
+  };
+  _activeEventSources.add(handle);
 
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const chunks = buffer.split("\n\n");
-    buffer = chunks.pop() || "";
-    for (const block of chunks) {
-      let evName = "message";
-      let dataStr = "";
-      for (const line of block.split("\n")) {
-        if (line.startsWith("event:")) evName = line.slice(6).trim();
-        else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+  const onEvent = (evName, payload) => {
+    if (evName === "log" && handlers.onLog) handlers.onLog(payload);
+    else if (evName === "loss" && handlers.onLoss) handlers.onLoss(payload);
+    else if (evName === "status" && handlers.onStatus) handlers.onStatus(payload);
+    else if (evName === "done") {
+      if (handlers.onDone) handlers.onDone(payload);
+      handle.close();
+    } else if (evName === "error" && handlers.onError) {
+      handlers.onError(new Error(payload?.error || "Job stream error"));
+      handle.close();
+    }
+  };
+
+  (async () => {
+    try {
+      const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/stream`, {
+        method: "GET",
+        headers: mergeAuthHeaders({ Accept: "text/event-stream" }),
+        signal: controller.signal,
+      });
+      if (!res.ok || !res.body) {
+        handleUnauthorized(res.status);
+        const err = await extractApiError(res);
+        if (handlers.onError) handlers.onError(err);
+        handle.close();
+        return;
       }
-      if (dataStr) {
-        currentEvent = evName;
-        try {
-          onEvent(currentEvent, JSON.parse(dataStr));
-        } catch (_) {
-          onEvent(currentEvent, { raw: dataStr });
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+      while (!closed) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+        const chunks = buffer.split("\n\n");
+        buffer = chunks.pop() || "";
+        for (const block of chunks) {
+          if (block.trim()) _dispatchSseBlock(block, onEvent);
         }
       }
+      if (!closed && buffer.trim()) {
+        _dispatchSseBlock(buffer, onEvent);
+      }
+    } catch (err) {
+      if (!closed && err?.name !== "AbortError" && handlers.onError) {
+        handlers.onError(err);
+      }
+    } finally {
+      handle.close();
     }
+  })();
+
+  return handle;
+}
+
+export async function streamPostSSE(url, body, onEvent, options = {}) {
+  const controller = new AbortController();
+  const extSignal = options && options.signal ? options.signal : null;
+  const onExtAbort = () => controller.abort();
+  if (extSignal) {
+    if (extSignal.aborted) controller.abort();
+    else extSignal.addEventListener("abort", onExtAbort, { once: true });
+  }
+  const handle = {
+    close() {
+      _activeEventSources.delete(handle);
+      try {
+        controller.abort();
+      } catch (_) {}
+    },
+  };
+  _activeEventSources.add(handle);
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: mergeAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    if (!res.ok || !res.body) {
+      handleUnauthorized(res.status);
+      throw await extractApiError(res);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+      const chunks = buffer.split("\n\n");
+      buffer = chunks.pop() || "";
+      for (const block of chunks) {
+        if (block.trim()) _dispatchSseBlock(block, onEvent);
+      }
+    }
+    if (buffer.trim()) {
+      _dispatchSseBlock(buffer, onEvent);
+    }
+  } finally {
+    if (extSignal) extSignal.removeEventListener("abort", onExtAbort);
+    _activeEventSources.delete(handle);
   }
 }
 

@@ -176,9 +176,16 @@ async function syncHeaderStatus() {
 async function navigate(viewKey) {
   // Always close any lingering SSE EventSource connections before switching views
   closeAllEventStreams();
-  const meta = VIEWS[viewKey] || VIEWS.overview;
-  currentView = viewKey;
-  if (viewKey === "enterprise" && window.evoRole && window.evoRole !== "admin") {
+  const safeKey = VIEWS[viewKey] ? viewKey : "overview";
+  const meta = VIEWS[safeKey];
+  currentView = safeKey;
+  try {
+    const wantHash = `#${safeKey}`;
+    if (window.location.hash !== wantHash) {
+      window.history.replaceState({}, "", `${window.location.pathname}${window.location.search}${wantHash}`);
+    }
+  } catch (_) {}
+  if (safeKey === "enterprise" && window.evoRole && window.evoRole !== "admin") {
     document.getElementById("view-title").textContent = "Không gian Enterprise";
     document.getElementById("view-subtitle").textContent =
       "Hồ sơ RBAC SSO • Kho tri thức Tenant được cấp • Trợ lý Pháp lý & Trích xuất VN • MCP Tools";
@@ -243,12 +250,13 @@ async function refreshAccountModalStatus() {
     const mac = st.machine_mac || "";
     const portalBase = (st.portal_url || "https://evonet-studio-portal.founder-27e.workers.dev").replace(/\/+$/, "");
     const studioOrigin = window.location.origin;
-    const accHref = `${portalBase}/account?mac=${encodeURIComponent(mac)}&studio_url=${encodeURIComponent(studioOrigin)}`;
+    const cbState = st.callback_state ? `&cb_state=${encodeURIComponent(st.callback_state)}` : "";
+    const accHref = `${portalBase}/account?mac=${encodeURIComponent(mac)}&studio_url=${encodeURIComponent(studioOrigin)}${cbState}`;
 
     if (portalAccLink) portalAccLink.href = accHref;
     if (modalPortalAcc) modalPortalAcc.href = accHref;
     if (portalBuyLink) {
-      portalBuyLink.href = `${portalBase}/?mac=${encodeURIComponent(mac)}&studio_url=${encodeURIComponent(studioOrigin)}#plans`;
+      portalBuyLink.href = `${portalBase}/?mac=${encodeURIComponent(mac)}&studio_url=${encodeURIComponent(studioOrigin)}${cbState}#plans`;
     }
 
     if (statusBar) {
@@ -298,14 +306,23 @@ function closeAccountModal() {
 async function handleActivationResult(res) {
   if (!res) return;
   if (res.status === "upgraded" || res.upgraded) {
+    let generatedPwdNotice = Boolean(res.sso && res.sso.generated_password_notice);
     if (res.sso && res.sso.access_token) {
       setEntToken(res.sso.access_token);
+    } else if (res.handoff_code) {
+      try {
+        const ex = await apiPost("/api/sso/exchange-handoff", { code: res.handoff_code });
+        if (ex && ex.access_token) {
+          setEntToken(ex.access_token);
+          generatedPwdNotice = Boolean(ex.generated_password_notice);
+        }
+      } catch (_) {}
     }
     closeAccountModal();
     await syncHeaderStatus();
     const authed = await syncEnterpriseSession();
     toast("🎉 Đã kích hoạt & chuyển nóng sang EvoNet-Studio Enterprise!", "ok");
-    if (res.sso && res.sso.generated_password_notice) {
+    if (generatedPwdNotice) {
       toast("Lưu ý: Bạn đang đăng nhập tài khoản admin mặc định — hãy đổi mật khẩu trong tab Enterprise Admin.", "warn");
     }
     if (authed) {
@@ -442,9 +459,12 @@ document.addEventListener("DOMContentLoaded", async () => {
       const origLabel = modalLoginBtn.textContent;
       modalLoginBtn.textContent = "⏳ Đang xác thực...";
       try {
+        const totpVal = (document.getElementById("modal-ent-totp")?.value || "").trim();
         const r = await apiPost("/api/sso/login", {
           username: document.getElementById("modal-ent-user").value.trim(),
           password: document.getElementById("modal-ent-pass").value,
+          set_cookie: true,
+          ...(totpVal ? { totp_code: totpVal } : {}),
         });
         setEntToken(r.access_token);
         await syncEnterpriseSession();
@@ -484,7 +504,6 @@ document.addEventListener("DOMContentLoaded", async () => {
   if (activatedState || activateErr || handoffCode || hintEmail) {
     window.history.replaceState({}, document.title, window.location.pathname);
   }
-  if (window.evoApp) window.evoApp.navigate = navigate;
   await syncHeaderStatus();
   if (window.evoEdition === "Enterprise") {
     apiGet("/api/sso/oidc/status")
@@ -525,7 +544,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   }
   if (authed) {
-    let initialView = "overview";
+    const hashView = (window.location.hash || "").replace(/^#/, "").trim();
+    let initialView = VIEWS[hashView] ? hashView : "overview";
     if (window.evoEdition === "Enterprise") {
       try {
         const lic = await apiGet("/api/enterprise/license");
@@ -550,6 +570,12 @@ document.addEventListener("DOMContentLoaded", async () => {
       await openAccountModal("acc-upload");
     }
   }
+  window.addEventListener("hashchange", () => {
+    const next = (window.location.hash || "").replace(/^#/, "").trim();
+    if (VIEWS[next] && next !== currentView) {
+      navigate(next);
+    }
+  });
   window.addEventListener("beforeunload", closeAllEventStreams);
   window.addEventListener("unhandledrejection", (ev) => {
     const msg = (ev.reason && ev.reason.message) || String(ev.reason || "Unhandled async error");

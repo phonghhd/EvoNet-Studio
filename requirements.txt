@@ -1,6 +1,7 @@
 # EvoNet-Studio Core & Native Web Studio (Powered by vietnamese-ai v31.3.0)
 # Lightweight, CPU/Edge-ready, Zero-Gradio
 vietnamese-ai[api,llm]>=31.3.0
+cryptography>=42.0.0
 pypdf>=3.0.0
 networkx>=2.6
 pillow>=10.0.0

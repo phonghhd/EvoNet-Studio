@@ -1042,6 +1042,9 @@ Theo mình tính nhẩm thì khoảng 65 hoặc 75 gì đó.
     }
   );
 
+  let activeIsAgent = false;
+  let activeToolFormat = "chatml_tools";
+
   root.querySelector("#btn-preset-load").onclick = withToastError(async () => {
     const key = root.querySelector("#tr-preset").value;
     const p = loadedPresets[key];
@@ -1068,7 +1071,10 @@ Theo mình tính nhẩm thì khoảng 65 hoặc 75 gì đó.
     root.querySelector("#tr-dora").checked = Boolean(p.use_dora);
     root.querySelector("#tr-bitnet").checked = Boolean(p.is_bitnet);
     root.querySelector("#tr-vlm").checked = Boolean(p.is_vision);
-    toast(`Đã nạp preset '${p.label || key}'!`, "ok");
+    // Preserve Agent Tool-Calling preset fields (fixes H16 agent_tool_chatml)
+    activeIsAgent = Boolean(p.is_agent);
+    activeToolFormat = String(p.tool_format || "chatml_tools");
+    toast(`Đã nạp preset '${p.label || key}'${activeIsAgent ? ` (Agent Tool-Calling: ${activeToolFormat})` : ""}!`, "ok");
     await updateVram();
   });
 
@@ -1102,6 +1108,8 @@ Theo mình tính nhẩm thì khoảng 65 hoặc 75 gì đó.
           use_dora: root.querySelector("#tr-dora").checked,
           is_bitnet: root.querySelector("#tr-bitnet").checked,
           is_vision: root.querySelector("#tr-vlm").checked,
+          is_agent: activeIsAgent,
+          tool_format: activeToolFormat,
         },
       });
       toast(`Đã lưu preset '${name}'!`, "ok");
@@ -1208,6 +1216,8 @@ Theo mình tính nhẩm thì khoảng 65 hoặc 75 gì đó.
         use_chunked_ce: root.querySelector("#tr-chunked-ce").checked,
         use_sequence_packing: root.querySelector("#tr-packing").checked,
         use_galore: root.querySelector("#tr-galore").checked,
+        is_agent: activeIsAgent,
+        tool_format: activeToolFormat,
       });
       attachTrainingStream(job.job_id);
     } catch (e) {
