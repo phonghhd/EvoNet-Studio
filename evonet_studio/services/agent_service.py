@@ -1148,34 +1148,44 @@ class AgentService:
             if token_arg:
                 kwargs["token"] = token_arg
 
-            has_cuda = bool(torch.cuda.is_available())
+            has_cuda = bool(getattr(getattr(torch, "cuda", None), "is_available", lambda: False)())
+            dt_f32 = getattr(torch, "float32", None)
+            dt_f16 = getattr(torch, "float16", None)
+            dt_bf16 = getattr(torch, "bfloat16", None)
             if q_mode == "cpu" or not has_cuda:
-                kwargs["torch_dtype"] = torch.float32
+                if dt_f32 is not None:
+                    kwargs["torch_dtype"] = dt_f32
             else:
                 kwargs["device_map"] = "auto"
+                bf16_ok = bool(getattr(torch.cuda, "is_bf16_supported", lambda: False)())
                 if q_mode in ("auto", "4bit", "4bit-nf4"):
                     try:
                         from transformers import BitsAndBytesConfig
 
-                        kwargs["quantization_config"] = BitsAndBytesConfig(
-                            load_in_4bit=True,
-                            bnb_4bit_quant_type="nf4",
-                            bnb_4bit_use_double_quant=True,
-                            bnb_4bit_compute_dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16,
-                        )
+                        bnb_kw: Dict[str, Any] = {
+                            "load_in_4bit": True,
+                            "bnb_4bit_quant_type": "nf4",
+                            "bnb_4bit_use_double_quant": True,
+                        }
+                        comp_dt = dt_bf16 if (bf16_ok and dt_bf16 is not None) else dt_f16
+                        if comp_dt is not None:
+                            bnb_kw["bnb_4bit_compute_dtype"] = comp_dt
+                        kwargs["quantization_config"] = BitsAndBytesConfig(**bnb_kw)
                     except Exception:
-                        kwargs["torch_dtype"] = torch.float16
+                        if dt_f16 is not None:
+                            kwargs["torch_dtype"] = dt_f16
                 elif q_mode == "8bit":
                     try:
                         from transformers import BitsAndBytesConfig
 
                         kwargs["quantization_config"] = BitsAndBytesConfig(load_in_8bit=True)
                     except Exception:
-                        kwargs["torch_dtype"] = torch.float16
-                elif q_mode == "bf16":
-                    kwargs["torch_dtype"] = torch.bfloat16
-                elif q_mode == "fp16":
-                    kwargs["torch_dtype"] = torch.float16
+                        if dt_f16 is not None:
+                            kwargs["torch_dtype"] = dt_f16
+                elif q_mode == "bf16" and dt_bf16 is not None:
+                    kwargs["torch_dtype"] = dt_bf16
+                elif q_mode == "fp16" and dt_f16 is not None:
+                    kwargs["torch_dtype"] = dt_f16
 
             tok_kwargs: Dict[str, Any] = {}
             if token_arg:
