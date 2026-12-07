@@ -86,13 +86,23 @@ class EvalService:
             )
             return decision.to_dict()
 
-        scores = self.eval_gate.danh_gia_mot_mo_hinh(_candidate_fn, gioi_han_mau=max(2, int(sample_limit)))
+        raw_scores = self.eval_gate.danh_gia_mot_mo_hinh(_candidate_fn, gioi_han_mau=max(2, int(sample_limit)))
+        failed_cases: List[Dict[str, Any]] = []
+        if isinstance(raw_scores, tuple) and len(raw_scores) >= 2 and isinstance(raw_scores[0], dict):
+            scores_dict: Any = dict(raw_scores[0])
+            if isinstance(raw_scores[1], list):
+                failed_cases = raw_scores[1]
+        else:
+            scores_dict = raw_scores
+
         numeric_vals: List[float] = []
-        if isinstance(scores, dict):
-            if isinstance(scores.get("diem_tong"), (int, float)):
-                overall = float(scores["diem_tong"])
+        if isinstance(scores_dict, dict):
+            if isinstance(scores_dict.get("diem_tong_hop"), (int, float)):
+                overall = float(scores_dict["diem_tong_hop"])
+            elif isinstance(scores_dict.get("diem_tong"), (int, float)):
+                overall = float(scores_dict["diem_tong"])
             else:
-                for k, v in scores.items():
+                for _k, v in scores_dict.items():
                     if isinstance(v, (int, float)) and not isinstance(v, bool) and 0.0 <= float(v) <= 1.0:
                         numeric_vals.append(float(v))
                 overall = round(sum(numeric_vals) / len(numeric_vals), 4) if numeric_vals else 0.0
@@ -101,7 +111,9 @@ class EvalService:
         passed = bool(overall >= float(min_pass_score))
         return {
             "mode": "single_model",
-            "scores": scores,
+            "scores": scores_dict,
+            "failed_cases": failed_cases,
+            "failed_count": len(failed_cases),
             "overall_score": round(overall, 4),
             "min_pass_score": float(min_pass_score),
             "dat_chuan": passed,

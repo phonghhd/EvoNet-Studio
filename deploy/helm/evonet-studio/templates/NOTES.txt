@@ -1,0 +1,38 @@
+EvoNet-Studio ({{ .Values.edition }}) has been deployed!
+
+1. Check pod readiness:
+   kubectl get pods -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }}
+
+2. Access the Studio UI:
+{{- if .Values.ingress.enabled }}
+{{- range .Values.ingress.hosts }}
+   http{{ if $.Values.ingress.tls }}s{{ end }}://{{ .host }}
+{{- end }}
+{{- else }}
+   kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "evonet-studio.fullname" . }} 8080:{{ .Values.service.port }}
+   Open http://127.0.0.1:8080
+{{- end }}
+
+{{- if and (eq .Values.edition "enterprise") (not .Values.license.existingSecret) (not .Values.license.allowActivationBoot) }}
+
+WARNING: `edition=enterprise` is set without `license.existingSecret` or `license.allowActivationBoot=true`.
+Create a Kubernetes Secret containing your signed `license.key` and pass `--set license.existingSecret=<secret-name>`.
+{{- end }}
+
+{{- if and (or .Values.ha.enabled (gt (int .Values.replicaCount) 1)) .Values.persistence.enabled (eq .Values.persistence.accessMode "ReadWriteOnce") }}
+
+==============================================================================
+[WARNING — BETA HA / MULTI-REPLICA PVC CONFLICT]
+`ha.enabled=true` or `replicaCount > 1` is active together with
+`persistence.enabled=true` and `persistence.accessMode=ReadWriteOnce` (RWO).
+Multi-node pods CANNOT attach the same RWO PVC simultaneously (Multi-Attach error).
+For multi-replica HA (Beta), either:
+  1) Use a ReadWriteMany StorageClass (`--set persistence.accessMode=ReadWriteMany`), OR
+  2) Store state externally (Postgres + Redis + Qdrant + S3) and set `--set persistence.enabled=false`.
+==============================================================================
+{{- end }}
+{{- if eq .Values.ha.vectorBackend "pgvector" }}
+
+NOTE: `ha.vectorBackend=pgvector` is currently a planned backend (not yet production-implemented).
+Use `vaidb` (single-node GA) or `qdrant` (cluster-shared Beta) instead.
+{{- end }}

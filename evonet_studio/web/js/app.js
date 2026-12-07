@@ -4,12 +4,13 @@ import {
   bindSubtabs,
   closeAllEventStreams,
   copyText,
+  enhanceFormAccessibility,
   esc,
   getEntToken,
   setEntToken,
   streamJobSSE,
   toast,
-} from "./api.js?v=2.10";
+} from "./api.js?v=2.11";
 import {
   LANGUAGES,
   applyTranslations,
@@ -19,13 +20,13 @@ import {
   loadSavedLang,
   setLang,
   t,
-} from "./i18n.js?v=2.10";
-import { renderData, renderOverview, renderTraining } from "./views_part1.js?v=2.10";
-import { renderAgents, renderDeploy, renderPlayground, renderRag } from "./views_part2.js?v=2.10";
+} from "./i18n.js?v=2.11";
+import { renderData, renderOverview, renderTraining } from "./views_part1.js?v=2.11";
+import { renderAgents, renderDeploy, renderPlayground, renderRag } from "./views_part2.js?v=2.11";
 
-async function renderEnterpriseLazy(container) {
-  const mod = await import("./views_enterprise.js?v=2.10");
-  return mod.renderEnterprise(container);
+async function renderEnterpriseLazy(container, opts) {
+  const mod = await import("./views_enterprise.js?v=2.11");
+  return mod.renderEnterprise(container, opts);
 }
 
 const VIEWS = {
@@ -40,6 +41,8 @@ const VIEWS = {
 };
 
 let currentView = "overview";
+let navRenderSeq = 0;
+let navAbortController = null;
 
 function getViewMeta(viewKey) {
   const safeKey = VIEWS[viewKey] ? viewKey : "overview";
@@ -78,13 +81,7 @@ async function syncEnterpriseSession() {
     showLoginModal(false);
     return true;
   }
-  if (!getEntToken()) {
-    window.evoRole = "";
-    window.evoUser = "";
-    if (chip) chip.style.display = "none";
-    showLoginModal(true);
-    return false;
-  }
+  // Always probe /api/sso/me using HttpOnly SameSite=Strict cookie (works seamlessly across tabs without sessionStorage JWT!)
   try {
     const me = await apiGet("/api/sso/me");
     const p = me.profile || {};
@@ -179,8 +176,16 @@ async function syncHeaderStatus() {
 }
 
 async function navigate(viewKey) {
-  // Always close any lingering SSE EventSource connections before switching views
+  // Always close any lingering SSE EventSource connections and abort superseded view loads
   closeAllEventStreams();
+  const mySeq = ++navRenderSeq;
+  if (navAbortController) {
+    try {
+      navAbortController.abort();
+    } catch (_) {}
+  }
+  navAbortController = new AbortController();
+
   const safeKey = VIEWS[viewKey] ? viewKey : "overview";
   const meta = VIEWS[safeKey];
   currentView = safeKey;
@@ -198,14 +203,23 @@ async function navigate(viewKey) {
 
   const container = document.getElementById("view-container");
   const { title } = getViewMeta(safeKey);
-  container.innerHTML = `<div class="loading-box"><div class="skeleton-pulse" style="width:200px;height:13px;margin:0 auto 0.6rem;"></div><div>${esc(t("loading.view"))} ${esc(title)}...</div></div>`;
+  const stage = document.createElement("div");
+  stage.className = "view-stage";
+  stage.dataset.navSeq = String(mySeq);
+  stage.innerHTML = `<div class="loading-box"><div class="skeleton-pulse" style="width:200px;height:13px;margin:0 auto 0.6rem;"></div><div>${esc(t("loading.view"))} ${esc(title)}...</div></div>`;
+  container.replaceChildren(stage);
   try {
-    await meta.render(container);
-    applyTranslations(container);
+    await meta.render(stage, { signal: navAbortController.signal });
+    if (mySeq !== navRenderSeq || !stage.isConnected) return;
+    enhanceFormAccessibility(stage);
+    applyTranslations(stage);
   } catch (err) {
-    container.innerHTML = `<div class="card"><h3>⚠️ Error</h3><div class="console">${esc(err.message)}</div></div>`;
+    if (mySeq !== navRenderSeq || !stage.isConnected) return;
+    if (err && err.name === "AbortError") return;
+    stage.innerHTML = `<div class="card"><h3>⚠️ Error</h3><div class="console">${esc(err.message)}</div></div>`;
     toast(err.message, "error");
   }
+  if (mySeq !== navRenderSeq) return;
   await syncHeaderStatus();
 }
 
@@ -307,16 +321,17 @@ async function handleActivationResult(res) {
   if (!res) return;
   if (res.status === "upgraded" || res.upgraded) {
     let generatedPwdNotice = Boolean(res.sso && res.sso.generated_password_notice);
-    if (res.sso && res.sso.access_token) {
-      setEntToken(res.sso.access_token);
-    } else if (res.handoff_code) {
+    if (res.handoff_code) {
       try {
         const ex = await apiPost("/api/sso/exchange-handoff", { code: res.handoff_code });
-        if (ex && ex.access_token) {
-          setEntToken(ex.access_token);
+        if (ex) {
+          setEntToken("");
           generatedPwdNotice = Boolean(ex.generated_password_notice);
         }
       } catch (_) {}
+    } else if (res.sso && res.sso.access_token) {
+      // Fallback when activated via in-process response without handoff_code (kept in-memory only, never sessionStorage)
+      setEntToken(res.sso.access_token);
     }
     closeAccountModal();
     await syncHeaderStatus();
@@ -844,7 +859,8 @@ document.addEventListener("DOMContentLoaded", async () => {
           set_cookie: true,
           ...(totpVal ? { totp_code: totpVal } : {}),
         });
-        setEntToken(r.access_token);
+        // Session lives strictly in HttpOnly SameSite=Strict cookie; clear any stale JS token
+        setEntToken("");
         await syncEnterpriseSession();
         const syncNote = r.auth_source === "portal_owner_sync" ? " (đã đồng bộ từ EvoNet Portal)" : "";
         toast(`Chào mừng ${r.username} (${r.role})${syncNote}!`, "ok");
@@ -905,7 +921,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     try {
       const ex = await apiPost("/api/sso/exchange-handoff", { code: handoffCode });
       if (ex && ex.access_token) {
-        setEntToken(ex.access_token);
+        // Backend /api/sso/exchange-handoff attaches the HttpOnly evonet_session cookie directly
+        setEntToken("");
         if (ex.generated_password_notice) {
           toast("Đã tự đăng nhập Admin lần đầu — hãy đổi mật khẩu trong tab Enterprise Admin.", "warn");
         }

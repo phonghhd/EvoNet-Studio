@@ -55,6 +55,21 @@ DEFAULT_PRESETS: Dict[str, Dict[str, Any]] = {
         "use_dora": False,
         "is_bitnet": False,
     },
+    "balanced_dora_16gb": {
+        "label": "Balanced DoRA SFT (16GB+ VRAM)",
+        "task": "sft",
+        "epochs": 3,
+        "batch_size": 4,
+        "learning_rate": 1.5e-4,
+        "lora_rank": 32,
+        "lora_alpha": 64,
+        "warmup_steps": 20,
+        "max_seq_length": 2048,
+        "accel_mode": "auto",
+        "use_rslora": True,
+        "use_dora": True,
+        "is_bitnet": False,
+    },
     "simpo_low_vram": {
         "label": "SimPO Alignment (-50% VRAM)",
         "task": "simpo",
@@ -730,10 +745,45 @@ class TrainingService:
         rank: int,
         alpha: float,
         *,
+        bitlinear_cls: Optional[Any] = None,
         skip_names: Tuple[str, ...] = ("lm_head", "embed_tokens", "wte", "wpe"),
     ) -> int:
-        """Recursively replace nested linear projections inside transformer blocks with BitLoRALinear."""
+        """
+        Recursively replace nested linear projections inside transformer blocks with BitLoRALinear
+        while PRESERVING pretrained weights and bias from the original linear layers.
+        """
+        import inspect
+
         replaced = 0
+        try:
+            sig_params = list(inspect.signature(bitlora_cls.__init__).parameters.keys())
+        except (TypeError, ValueError):
+            sig_params = []
+        expects_bit_linear = "bit_linear" in sig_params
+        resolved_bitlinear = bitlinear_cls
+        if expects_bit_linear and resolved_bitlinear is None:
+            try:
+                from vietnamese_ai.compression.extreme import BitLinear as _BitLinear
+
+                resolved_bitlinear = _BitLinear
+            except Exception:
+                resolved_bitlinear = None
+
+        def _copy_pretrained_params(src_lin: Any, dst_lin: Any) -> None:
+            src_w = getattr(src_lin, "weight", None)
+            dst_w = getattr(dst_lin, "weight", None)
+            if src_w is not None and dst_w is not None and hasattr(dst_w, "data") and hasattr(src_w, "data"):
+                try:
+                    import torch
+
+                    with torch.no_grad():
+                        dst_w.data.copy_(src_w.data.to(device=dst_w.device, dtype=dst_w.dtype))
+                        src_b = getattr(src_lin, "bias", None)
+                        dst_b = getattr(dst_lin, "bias", None)
+                        if src_b is not None and dst_b is not None and hasattr(dst_b, "data") and hasattr(src_b, "data"):
+                            dst_b.data.copy_(src_b.data.to(device=dst_b.device, dtype=dst_b.dtype))
+                except Exception:
+                    pass
 
         def _walk(mod: Any) -> None:
             nonlocal replaced
@@ -741,16 +791,20 @@ class TrainingService:
                 if child_name in skip_names:
                     continue
                 if isinstance(child, linear_cls) and not isinstance(child, bitlora_cls):
-                    setattr(
-                        mod,
-                        child_name,
-                        bitlora_cls(
+                    if expects_bit_linear and resolved_bitlinear is not None:
+                        has_bias = getattr(child, "bias", None) is not None
+                        bl = resolved_bitlinear(child.in_features, child.out_features, bias=has_bias)
+                        _copy_pretrained_params(child, bl)
+                        wrapped = bitlora_cls(bl, r=int(rank), lora_alpha=int(alpha))
+                    else:
+                        wrapped = bitlora_cls(
                             child.in_features,
                             child.out_features,
                             rank=int(rank),
                             alpha=float(alpha),
-                        ),
-                    )
+                        )
+                        _copy_pretrained_params(child, getattr(wrapped, "base_layer", wrapped))
+                    setattr(mod, child_name, wrapped)
                     replaced += 1
                 else:
                     _walk(child)
@@ -1021,6 +1075,31 @@ class TrainingService:
                     job_tracker.log_metric("epoch_loss", float(lv), step=idx)
 
                 saved_path = finetuner.luu(str(out_path))
+                # Record honest backend capability notes when GPU-only flags ran on CPU Micro-Core
+                train_backend = str(train_res.get("backend", "vietnamese_ai.BoTinhChinhMoHinh"))
+                is_micro_core = getattr(finetuner, "_hf_wrapper", None) is None
+                option_warnings: List[str] = []
+                if task_norm in ("orpo", "kto"):
+                    option_warnings.append(
+                        f"Requested '{task_norm.upper()}' executed via native '{effective_task.upper()}' backend."
+                    )
+                if is_micro_core:
+                    gpu_only_requested = [
+                        flag
+                        for flag, enabled in (
+                            ("is_vision", is_vision),
+                            ("use_galore", use_galore),
+                            ("use_chunked_ce", use_chunked_ce),
+                            ("is_bitnet", is_bitnet and not bitnet_applied),
+                            ("deepspeed_zero3", bool(ds_config_path)),
+                        )
+                        if enabled
+                    ]
+                    if gpu_only_requested:
+                        option_warnings.append(
+                            "CPU Micro-Core mode active (no PyTorch/HF GPU model loaded); "
+                            f"GPU-only flags not applied at tensor level: {', '.join(gpu_only_requested)}."
+                        )
                 # Persist real Micro-Core model tensors (when present) and full training_manifest.json for downstream Export/Eval
                 saved_dir = Path(saved_path)
                 ds_hash = (
@@ -1039,6 +1118,8 @@ class TrainingService:
                         np.savez(str(saved_dir / "model_weights.npz"), **weight_tensors)
                     manifest = {
                         "model_name": model_name,
+                        "backend": train_backend,
+                        "micro_core_mode": is_micro_core,
                         "requested_task": task_norm,
                         "effective_task": effective_task,
                         "run_id": run_id,
@@ -1059,6 +1140,7 @@ class TrainingService:
                         "packed_sequences_count": len(packed_sequences),
                         "samples_trained": len(records),
                         "final_loss": float(hist_losses[-1]) if hist_losses else None,
+                        "option_warnings": option_warnings,
                     }
                     (saved_dir / "training_manifest.json").write_text(
                         json.dumps(manifest, ensure_ascii=False, indent=2, default=str),
@@ -1070,7 +1152,8 @@ class TrainingService:
                 ctx.log(f"✅ Model saved to {saved_path}")
 
                 return {
-                    "backend": train_res.get("backend", "vietnamese_ai.BoTinhChinhMoHinh"),
+                    "backend": train_backend,
+                    "micro_core_mode": is_micro_core,
                     "requested_task": task_norm,
                     "effective_task": effective_task,
                     "run_id": run_id,
@@ -1087,6 +1170,7 @@ class TrainingService:
                     "sequence_packing": packing_stats,
                     "packed_sequences_count": len(packed_sequences),
                     "galore_optimizer": bool(use_galore),
+                    "option_warnings": option_warnings,
                     "training_result": train_res,
                 }
             finally:

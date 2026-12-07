@@ -532,3 +532,44 @@ def estimate_token_count(text: str) -> int:
     if not s:
         return 0
     return max(1, len(s.split()), (len(s) + 5) // 6)
+
+
+def check_prompt_with_firewall(
+    firewall: Any,
+    text: str,
+    *,
+    max_chars: int = 200_000,
+    window_size: int = 7500,
+    overlap: int = 500,
+) -> Tuple[bool, str]:
+    """
+    Scan prompts of arbitrary length up to `max_chars` through `TuongLuaAI` using overlapping
+    sliding windows.
+
+    `vietnamese_ai.security.llm_firewall.TuongLuaAI.kiem_tra_prompt` enforces an internal
+    8,000-character limit per call. Using overlapping 7,500-char windows (500-char overlap)
+    unlocks long-context enterprise prompts (32k-128k tokens / RAG documents) while still
+    catching prompt-injection patterns anywhere in the payload, including across chunk boundaries.
+    """
+    s = str(text or "")
+    if not s:
+        return True, "An toàn."
+    if len(s) > max_chars:
+        return False, f"Prompt vượt quá giới hạn bảo vệ DoS tối đa ({max_chars} ký tự)."
+    safe_window = max(1000, min(7900, int(window_size)))
+    if len(s) <= safe_window:
+        return firewall.kiem_tra_prompt(s)
+
+    safe_overlap = max(0, min(int(overlap), safe_window - 1))
+    step = max(1, safe_window - safe_overlap)
+    n = len(s)
+    start = 0
+    while start < n:
+        chunk = s[start : start + safe_window]
+        ok, reason = firewall.kiem_tra_prompt(chunk)
+        if not ok:
+            return False, reason
+        if start + safe_window >= n:
+            break
+        start += step
+    return True, "An toàn."

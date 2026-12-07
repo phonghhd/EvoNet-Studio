@@ -4,7 +4,8 @@
     encode zstd gzip
 
     request_body {
-        max_size 50MB
+        # Accommodates full encrypted .evobak disaster-recovery restore archives (up to 100MB)
+        max_size 120MB
     }
 
     header {

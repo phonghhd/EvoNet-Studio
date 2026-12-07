@@ -25,6 +25,42 @@ from vietnamese_ai.edge.native_inference import DongCoSuyLuanEdge
 from vietnamese_ai.security.llm_firewall import TuongLuaAI
 from vietnamese_ai.security.watermark import TextWatermarker
 
+from evonet_studio.core.adapters import OpenAICompatFormatter
+from evonet_studio.core.security_utils import check_prompt_with_firewall
+
+
+class _SlidingWindowAISecurityMiddleware(AISecurityMiddleware):
+    """AISecurityMiddleware subclass that scans long-context user messages via sliding windows."""
+
+    async def dispatch(self, request: Request, call_next):
+        if request.url.path.endswith("/completions"):
+            try:
+                body = await request.body()
+                if body:
+                    data = json.loads(body.decode("utf-8"))
+                    messages = data.get("messages", [])
+                    if isinstance(messages, list):
+                        for msg in messages:
+                            if isinstance(msg, dict) and msg.get("role") == "user":
+                                noi_dung = msg.get("content", "")
+                                an_toan, ly_do = check_prompt_with_firewall(self.tuong_lua, str(noi_dung or ""))
+                                if not an_toan:
+                                    if self.ghi_log:
+                                        nguon = request.client.host if request.client else "unknown"
+                                        self.logger.warning(
+                                            f"BẢO MẬT: Đã chặn truy vấn độc hại. Lý do: {ly_do}. Nguồn: {nguon}"
+                                        )
+                                    return JSONResponse(
+                                        status_code=400,
+                                        content={
+                                            "error": "SecurityViolation",
+                                            "message": f"Yêu cầu đã bị Tường lửa AI chặn. Lý do: {ly_do}",
+                                        },
+                                    )
+            except Exception:
+                pass
+        return await call_next(request)
+
 
 class FeedbackRequest(BaseModel):
     log_id: str
@@ -101,6 +137,58 @@ class _LoadedTransformerRuntime:
 
         return self.tokenizer.decode(outputs[0][inputs.input_ids.shape[1] :], skip_special_tokens=True)
 
+    def sinh_van_ban_stream(self, prompt: str, nhiet_do: float = 0.7, do_dai: int = 256):
+        """True incremental token streaming via HuggingFace TextIteratorStreamer."""
+        import torch
+        from transformers import TextIteratorStreamer
+
+        active_expert: Optional[str] = None
+        if self.lora_experts:
+            prompt_lower = prompt.lower()
+            for expert_name in self.lora_experts:
+                if expert_name.lower() in prompt_lower:
+                    active_expert = expert_name
+                    break
+
+        streamer = TextIteratorStreamer(self.tokenizer, skip_prompt=True, skip_special_tokens=True)
+        err_holder: List[Optional[Exception]] = [None]
+
+        def _worker() -> None:
+            with self._lock:
+                inputs = self.tokenizer(prompt, return_tensors="pt").to(self.model.device)
+                try:
+                    if active_expert:
+                        self.model.enable_adapter_layers()
+                        self.model.set_adapter(active_expert)
+                    elif self.lora_experts:
+                        self.model.disable_adapter_layers()
+                    with torch.no_grad():
+                        self.model.generate(
+                            **inputs,
+                            max_new_tokens=int(do_dai),
+                            temperature=max(0.05, float(nhiet_do)),
+                            do_sample=float(nhiet_do) > 0.05,
+                            streamer=streamer,
+                        )
+                except Exception as exc:
+                    err_holder[0] = exc
+                    try:
+                        streamer.end()
+                    except Exception:
+                        pass
+                finally:
+                    if self.lora_experts:
+                        self.model.disable_adapter_layers()
+
+        t = threading.Thread(target=_worker, daemon=True)
+        t.start()
+        for piece in streamer:
+            if piece:
+                yield str(piece)
+        t.join(timeout=5.0)
+        if err_holder[0] is not None:
+            raise err_holder[0]
+
 
 def _create_backend(model_path: str, engine: str, loras_json: str = "") -> Any:
     if engine == "edge":
@@ -136,7 +224,7 @@ def build_inference_app(
     firewall = TuongLuaAI(ngat_ket_noi_khi_phat_hien=True, use_aho_corasick=True)
 
     app = FastAPI(title="EvoNet-Studio Native API (vietnamese-ai v31.3.0)")
-    app.add_middleware(AISecurityMiddleware, ghi_log=True)
+    app.add_middleware(_SlidingWindowAISecurityMiddleware, ghi_log=True)
 
     if expected_api_key:
         @app.middleware("http")
@@ -208,7 +296,7 @@ def build_inference_app(
             prompt += f"{str(msg.get('role', 'user')).capitalize()}: {msg.get('content', '')}\n"
         prompt += "Assistant: "
 
-        is_safe, reason = firewall.kiem_tra_prompt(prompt)
+        is_safe, reason = check_prompt_with_firewall(firewall, prompt)
         if not is_safe:
             telemetry.ghi_nhan(time.time() - started, co_loi=True)
             return JSONResponse(status_code=400, content={"error": "Blocked by AI Firewall", "reason": reason})
@@ -234,6 +322,136 @@ def build_inference_app(
                 )
 
         try:
+            def _append_log_sync(line_text: str) -> None:
+                log_file = resolved_outputs_dir / "production_logs.jsonl"
+                with log_lock:
+                    resolved_outputs_dir.mkdir(parents=True, exist_ok=True)
+                    with open(log_file, "a", encoding="utf-8") as f:
+                        f.write(line_text)
+
+            log_id = f"chatcmpl-{uuid.uuid4().hex[:16]}"
+            created_ts = int(time.time())
+
+            if want_stream:
+                import asyncio
+
+                def _iter_true_tokens():
+                    with telemetry.bat_dau_span("evonet.chat_completions.stream"):
+                        if isinstance(active_backend, DongCoSuyLuanEdge) and hasattr(active_backend, "sinh_stream"):
+                            user_query = messages[-1].get("content", "") if messages else prompt
+                            for tok in active_backend.sinh_stream(str(user_query)):
+                                yield str(tok)
+                            return
+                        if hasattr(active_backend, "sinh_van_ban_stream"):
+                            for tok in active_backend.sinh_van_ban_stream(
+                                prompt, nhiet_do=temperature, do_dai=max_tokens
+                            ):
+                                yield str(tok)
+                            return
+                        yield _generate_sync()
+
+                async def _async_sse_stream():
+                    loop = asyncio.get_running_loop()
+                    queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=64)
+                    cancel_ev = threading.Event()
+
+                    def _put_sync(item: tuple[str, Any]) -> bool:
+                        try:
+                            asyncio.run_coroutine_threadsafe(queue.put(item), loop).result(timeout=30.0)
+                            return True
+                        except Exception:
+                            return False
+
+                    def _produce() -> None:
+                        try:
+                            for piece in _iter_true_tokens():
+                                if cancel_ev.is_set():
+                                    break
+                                if not _put_sync(("tok", piece)):
+                                    break
+                        except Exception as exc:
+                            _put_sync(("err", str(exc)))
+                        finally:
+                            _put_sync(("end", None))
+
+                    worker_fut = loop.run_in_executor(None, _produce)
+                    acc_pieces: List[str] = []
+                    try:
+                        while True:
+                            kind, val = await queue.get()
+                            if kind == "end":
+                                break
+                            if kind == "err":
+                                telemetry.ghi_nhan(time.time() - started, co_loi=True)
+                                yield OpenAICompatFormatter.format_sse_data({"error": str(val)})
+                                yield OpenAICompatFormatter.format_sse_done()
+                                return
+                            piece = str(val)
+                            if not piece:
+                                continue
+                            acc_pieces.append(piece)
+                            chunk = OpenAICompatFormatter.build_stream_chunk(
+                                completion_id=log_id,
+                                model=served_model,
+                                content=piece,
+                                finish_reason=None,
+                                created=created_ts,
+                            )
+                            yield OpenAICompatFormatter.format_sse_data(chunk)
+
+                        full_text = "".join(acc_pieces)
+                        if enable_watermark and full_text:
+                            wm = TextWatermarker.nhung_thuy_an("", "EVONET_STUDIO_API")
+                            if wm:
+                                wm_chunk = OpenAICompatFormatter.build_stream_chunk(
+                                    completion_id=log_id,
+                                    model=served_model,
+                                    content=wm,
+                                    finish_reason=None,
+                                    created=created_ts,
+                                )
+                                yield OpenAICompatFormatter.format_sse_data(wm_chunk)
+                                full_text += wm
+
+                        p_toks = len(prompt.split())
+                        c_toks = len(full_text.split())
+                        telemetry.ghi_nhan(time.time() - started, prompt_tokens=p_toks, completion_tokens=c_toks)
+                        try:
+                            entry_line = (
+                                json.dumps(
+                                    {
+                                        "log_id": log_id,
+                                        "timestamp": created_ts,
+                                        "model": served_model,
+                                        "prompt": prompt,
+                                        "response": full_text,
+                                        "score": 0,
+                                    },
+                                    ensure_ascii=False,
+                                )
+                                + "\n"
+                            )
+                            await anyio.to_thread.run_sync(_append_log_sync, entry_line)
+                        except Exception:
+                            pass
+
+                        final_chunk = OpenAICompatFormatter.build_stream_chunk(
+                            completion_id=log_id,
+                            model=served_model,
+                            finish_reason="stop",
+                            created=created_ts,
+                        )
+                        yield OpenAICompatFormatter.format_sse_data(final_chunk)
+                        yield OpenAICompatFormatter.format_sse_done()
+                    finally:
+                        cancel_ev.set()
+                        try:
+                            await asyncio.wrap_future(worker_fut)
+                        except Exception:
+                            pass
+
+                return StreamingResponse(_async_sse_stream(), media_type="text/event-stream")
+
             generated_text = await anyio.to_thread.run_sync(_generate_sync)
 
             if enable_watermark:
@@ -247,33 +465,15 @@ def build_inference_app(
                 completion_tokens=completion_tokens,
             )
 
-            log_id = f"chatcmpl-{uuid.uuid4().hex[:16]}"
-            response = {
-                "id": log_id,
-                "object": "chat.completion",
-                "created": int(time.time()),
-                "model": served_model,
-                "canary_route": "challenger_b" if use_model_b else "primary_a",
-                "choices": [
-                    {
-                        "index": 0,
-                        "message": {"role": "assistant", "content": generated_text},
-                        "finish_reason": "stop",
-                    }
-                ],
-                "usage": {
-                    "prompt_tokens": prompt_tokens,
-                    "completion_tokens": completion_tokens,
-                    "total_tokens": prompt_tokens + completion_tokens,
-                },
-            }
-
-            def _append_log_sync(line_text: str) -> None:
-                log_file = resolved_outputs_dir / "production_logs.jsonl"
-                with log_lock:
-                    resolved_outputs_dir.mkdir(parents=True, exist_ok=True)
-                    with open(log_file, "a", encoding="utf-8") as f:
-                        f.write(line_text)
+            response = OpenAICompatFormatter.build_completion_response(
+                completion_id=log_id,
+                model=served_model,
+                content=generated_text,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                created=created_ts,
+                extra={"canary_route": "challenger_b" if use_model_b else "primary_a"},
+            )
 
             try:
                 entry_line = (
@@ -293,33 +493,6 @@ def build_inference_app(
                 await anyio.to_thread.run_sync(_append_log_sync, entry_line)
             except Exception:
                 pass
-
-            if want_stream:
-                created_ts = response["created"]
-
-                def _sse_stream():
-                    words = generated_text.split(" ")
-                    for idx, word in enumerate(words):
-                        piece = word if idx == 0 else f" {word}"
-                        chunk = {
-                            "id": log_id,
-                            "object": "chat.completion.chunk",
-                            "created": created_ts,
-                            "model": served_model,
-                            "choices": [{"index": 0, "delta": {"content": piece}, "finish_reason": None}],
-                        }
-                        yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
-                    final_chunk = {
-                        "id": log_id,
-                        "object": "chat.completion.chunk",
-                        "created": created_ts,
-                        "model": served_model,
-                        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-                    }
-                    yield f"data: {json.dumps(final_chunk, ensure_ascii=False)}\n\n"
-                    yield "data: [DONE]\n\n"
-
-                return StreamingResponse(_sse_stream(), media_type="text/event-stream")
 
             return JSONResponse(content=response)
         except Exception as exc:

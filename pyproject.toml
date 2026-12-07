@@ -1,0 +1,64 @@
+[build-system]
+requires = ["setuptools>=69.0.0", "wheel>=0.43.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "evonet-studio"
+version = "3.0.0"
+description = "EvoNet-Studio Pro — Pure Native FastAPI LLMOps, RAG, Fine-Tuning & AI Gateway Studio powered by vietnamese-ai"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "vietnamese-ai[api,llm]>=31.3.0",
+    "cryptography>=42.0.0",
+    "pypdf>=3.0.0",
+    "networkx>=2.6",
+    "pillow>=10.0.0",
+    "jinja2>=3.1.0",
+    "python-multipart>=0.0.9",
+    "huggingface-hub>=0.23.0",
+    "httpx>=0.27.0",
+]
+
+[project.optional-dependencies]
+gpu = [
+    "vietnamese-ai[dl,fast,rag,export]>=31.3.0",
+    "bitsandbytes>=0.43.0",
+    "vllm>=0.6.0",
+    "lm-eval>=0.4.0",
+]
+rag = [
+    "sentence-transformers>=3.0.0",
+    "hnswlib>=0.8.0",
+]
+ha = [
+    "psycopg[binary]>=3.2.0",
+    "redis>=5.0.0",
+    "boto3>=1.34.0",
+]
+enterprise-build = [
+    "Cython>=3.0.0",
+    "setuptools>=69.0.0",
+    "wheel>=0.43.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "httpx>=0.27.0",
+]
+e2e = [
+    "playwright>=1.45.0",
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+evonet = "evonet_studio.cli:main"
+evonet-studio = "app:main"
+
+[tool.setuptools.packages.find]
+include = ["evonet_studio*"]
+exclude = ["evonet_studio.enterprise*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "qa_tests"]
+addopts = "-ra"

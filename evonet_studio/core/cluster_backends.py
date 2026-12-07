@@ -719,10 +719,18 @@ class PgVectorBackend:
         self.dsn = dsn
 
     def is_cluster_shared(self) -> bool:
-        return True
+        # Honest readiness: PgVectorBackend currently provides DDL/schema metadata only (no live CRUD);
+        # use EVONET_VECTOR_BACKEND=qdrant for active multi-pod shared vector storage.
+        return False
 
     def status(self) -> Dict[str, Any]:
-        return {"backend": self.backend_type, "shared_multi_pod": True, "configured": bool(self.dsn)}
+        return {
+            "backend": self.backend_type,
+            "shared_multi_pod": False,
+            "implemented": False,
+            "configured": bool(self.dsn),
+            "note": "Schema metadata only; set EVONET_VECTOR_BACKEND=qdrant for live multi-pod vector storage.",
+        }
 
 
 # ---------------------------------------------------------------------------

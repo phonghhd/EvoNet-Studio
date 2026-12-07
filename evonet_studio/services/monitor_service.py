@@ -190,12 +190,14 @@ class MonitorService:
         return bao_cao_ranh_gioi_he_thong()
 
     def get_diagnostics(self) -> Dict[str, Any]:
+        import importlib.util
+
         stats = self.get_system_stats()
         deps_status = {}
+        # Use find_spec() instead of eager __import__() to avoid multi-second torch/transformers/vllm startup overhead
         for mod in ("numpy", "fastapi", "uvicorn", "pypdf", "networkx", "torch", "transformers", "peft", "trl", "unsloth", "vllm"):
             try:
-                __import__(mod)
-                deps_status[mod] = True
+                deps_status[mod] = importlib.util.find_spec(mod) is not None
             except Exception:
                 deps_status[mod] = False
 
@@ -439,17 +441,21 @@ class MonitorService:
                 f"{hw['label']} • Low-Memory: {'BẬT' if hw['low_memory_active'] else 'TẮT'}. {hw['advice']}",
             )
 
-        # 3. Core Dependencies
+        # 3. Core Dependencies (non-eager find_spec check avoids loading torch/sentence_transformers in --doctor)
+        import importlib.util
+
         missing_req: List[str] = []
         for mod in ("vietnamese_ai", "cryptography", "fastapi", "uvicorn", "httpx", "pypdf"):
             try:
-                __import__(mod)
+                if importlib.util.find_spec(mod) is None:
+                    missing_req.append(mod)
             except Exception:
                 missing_req.append(mod)
         opt_missing: List[str] = []
         for mod in ("sentence_transformers", "torch"):
             try:
-                __import__(mod)
+                if importlib.util.find_spec(mod) is None:
+                    opt_missing.append(mod)
             except Exception:
                 opt_missing.append(mod)
         if missing_req:

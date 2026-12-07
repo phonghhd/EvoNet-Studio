@@ -1,4 +1,8 @@
 // API & SSE utilities + Zero-Dependency Canvas renderers for EvoNet-Studio Pro
+import { uiConfirm as _uiConfirm, uiPrompt as _uiPrompt } from "./ui_dialogs.js?v=2.11";
+
+export const uiConfirm = _uiConfirm;
+export const uiPrompt = _uiPrompt;
 
 export function esc(str) {
   return String(str ?? "")
@@ -26,14 +30,26 @@ export function toast(msg, kind = "info") {
 }
 
 const ENT_TOKEN_KEY = "evonet_ent_jwt";
+// Never persist Enterprise session JWTs in sessionStorage/localStorage (prevents XSS exfiltration;
+// browser sessions authenticate via HttpOnly; SameSite=Strict `evonet_session` cookie across tabs).
+let _inMemoryEntToken = "";
+try {
+  if (typeof sessionStorage !== "undefined") sessionStorage.removeItem(ENT_TOKEN_KEY);
+} catch (_) {}
 
 export function getEntToken() {
-  return sessionStorage.getItem(ENT_TOKEN_KEY) || "";
+  return _inMemoryEntToken;
 }
 
 export function setEntToken(token) {
-  if (token) sessionStorage.setItem(ENT_TOKEN_KEY, token);
-  else sessionStorage.removeItem(ENT_TOKEN_KEY);
+  _inMemoryEntToken = token ? String(token) : "";
+  try {
+    if (typeof sessionStorage !== "undefined") sessionStorage.removeItem(ENT_TOKEN_KEY);
+  } catch (_) {}
+}
+
+export function hasEntSession() {
+  return Boolean((typeof window !== "undefined" && window.evoUser) || _inMemoryEntToken);
 }
 
 // Lightweight cross-view Event Bus (dataset:changed, model:trained, tenant:changed, auth:changed)
@@ -68,7 +84,7 @@ function isExplicitApiKeyHeaders(extra = {}) {
 }
 
 function mergeAuthHeaders(extra = {}) {
-  const hdrs = { ...extra };
+  const hdrs = { "X-Requested-With": "XMLHttpRequest", ...extra };
   const tok = getEntToken();
   const hasAuth = Object.keys(hdrs).some((k) => k.toLowerCase() === "authorization");
   if (tok && !hasAuth && !isExplicitApiKeyHeaders(hdrs)) {
@@ -135,7 +151,7 @@ async function extractApiError(res) {
 }
 
 export async function apiGet(url, headers = {}) {
-  const res = await fetch(url, { headers: mergeAuthHeaders(headers) });
+  const res = await fetch(url, { credentials: "same-origin", headers: mergeAuthHeaders(headers) });
   if (!res.ok) {
     handleUnauthorized(res.status, headers);
     throw await extractApiError(res);
@@ -147,6 +163,7 @@ export async function apiGet(url, headers = {}) {
 export async function apiPost(url, body = {}, headers = {}) {
   const res = await fetch(url, {
     method: "POST",
+    credentials: "same-origin",
     headers: mergeAuthHeaders({ "Content-Type": "application/json", ...headers }),
     body: JSON.stringify(body),
   });
@@ -160,6 +177,7 @@ export async function apiPost(url, body = {}, headers = {}) {
 export async function apiPut(url, body = {}, headers = {}) {
   const res = await fetch(url, {
     method: "PUT",
+    credentials: "same-origin",
     headers: mergeAuthHeaders({ "Content-Type": "application/json", ...headers }),
     body: JSON.stringify(body),
   });
@@ -171,7 +189,7 @@ export async function apiPut(url, body = {}, headers = {}) {
 }
 
 export async function downloadAuthUrl(url, fallbackFilename = "export.csv") {
-  const res = await fetch(url, { headers: mergeAuthHeaders() });
+  const res = await fetch(url, { credentials: "same-origin", headers: mergeAuthHeaders() });
   if (!res.ok) {
     handleUnauthorized(res.status);
     throw await extractApiError(res);
@@ -194,6 +212,7 @@ export async function downloadAuthUrl(url, fallbackFilename = "export.csv") {
 export async function apiDelete(url, headers = {}) {
   const res = await fetch(url, {
     method: "DELETE",
+    credentials: "same-origin",
     headers: mergeAuthHeaders(headers),
   });
   if (!res.ok) {
@@ -207,6 +226,7 @@ export async function downloadFile(relPath) {
   if (!relPath) return toast("Không có đường dẫn file để tải!", "error");
   try {
     const res = await fetch(`/api/files/download?path=${encodeURIComponent(relPath)}`, {
+      credentials: "same-origin",
       headers: mergeAuthHeaders(),
     });
     if (!res.ok) {
@@ -259,7 +279,7 @@ export function renderMetricCard(label, value, maxVal = 1.0, suffix = "") {
 }
 
 export async function apiUpload(url, formData) {
-  const res = await fetch(url, { method: "POST", headers: mergeAuthHeaders(), body: formData });
+  const res = await fetch(url, { method: "POST", credentials: "same-origin", headers: mergeAuthHeaders(), body: formData });
   if (!res.ok) {
     handleUnauthorized(res.status);
     throw await extractApiError(res);
@@ -384,6 +404,7 @@ export async function streamPostSSE(url, body, onEvent, options = {}) {
   try {
     const res = await fetch(url, {
       method: "POST",
+      credentials: "same-origin",
       headers: mergeAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(body),
       signal: controller.signal,
@@ -541,14 +562,51 @@ export function withToastError(fn) {
 }
 
 export function bindSubtabs(rootEl) {
+  if (!rootEl) return;
+  rootEl.querySelectorAll(".subtabs").forEach((bar) => {
+    bar.setAttribute("role", "tablist");
+  });
   const btns = rootEl.querySelectorAll(".subtab-btn");
   const panels = rootEl.querySelectorAll(".subpanel");
   btns.forEach((btn) => {
+    const target = btn.dataset.sub;
+    btn.setAttribute("role", "tab");
+    btn.setAttribute("aria-selected", btn.classList.contains("active") ? "true" : "false");
+    if (target) btn.setAttribute("aria-controls", `sub-${target}`);
     btn.addEventListener("click", () => {
-      const target = btn.dataset.sub;
-      btns.forEach((b) => b.classList.toggle("active", b === btn));
-      panels.forEach((p) => p.classList.toggle("active", p.id === `sub-${target}`));
+      btns.forEach((b) => {
+        const isActive = b === btn;
+        b.classList.toggle("active", isActive);
+        b.setAttribute("aria-selected", isActive ? "true" : "false");
+      });
+      panels.forEach((p) => {
+        const isShown = p.id === `sub-${target}`;
+        p.classList.toggle("active", isShown);
+        p.setAttribute("aria-hidden", isShown ? "false" : "true");
+      });
     });
+  });
+  panels.forEach((p) => {
+    p.setAttribute("role", "tabpanel");
+    p.setAttribute("aria-hidden", p.classList.contains("active") ? "false" : "true");
+  });
+}
+
+export function enhanceFormAccessibility(rootEl) {
+  if (!rootEl || !rootEl.querySelectorAll) return;
+  rootEl.querySelectorAll("label:not([for])").forEach((lbl) => {
+    // Skip labels wrapping a checkbox/radio directly (implicit association)
+    const nestedCtrl = lbl.querySelector("input, select, textarea");
+    if (nestedCtrl) {
+      if (nestedCtrl.id) lbl.setAttribute("for", nestedCtrl.id);
+      return;
+    }
+    const parent = lbl.parentElement;
+    if (!parent) return;
+    const ctrl = parent.querySelector("input[id], select[id], textarea[id]");
+    if (ctrl && ctrl.id) {
+      lbl.setAttribute("for", ctrl.id);
+    }
   });
 }
 

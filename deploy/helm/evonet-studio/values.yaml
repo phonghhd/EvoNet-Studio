@@ -33,17 +33,34 @@ env:
   EVONET_OFFLINE: "false"
   EVONET_ENABLE_SWAGGER: "false"
   EVONET_ENFORCE_MONOTONIC_CLOCK: "true"
+  EVONET_DATA_DIR: "/app/data"
   EVONET_CRL_SYNC_INTERVAL_SEC: "21600"
   EVONET_PORTAL_URL: "https://evonet-studio-portal.founder-27e.workers.dev"
+  EVONET_CRL_URL: "https://evonet-studio-portal.founder-27e.workers.dev/api/licenses/crl"
 
-# Reference an existing Kubernetes Secret holding EVONET_ADMIN_PASSWORD, EVONET_MASTER_KEY, EVONET_AUDIT_HMAC_KEY, EVONET_METRICS_TOKEN, EVONET_LICENSE_PUBLIC_KEY
+# Enterprise License mount configuration:
+# Create a Secret containing `license.key` (`kubectl create secret generic evonet-license --from-file=license.key=./license.key`)
+# and set `license.existingSecret: "evonet-license"`. Clock & CRL state automatically persist in /app/data.
+# Alternatively set `license.allowActivationBoot: true` to boot into the in-Studio Activation modal first.
+license:
+  existingSecret: ""
+  secretKey: "license.key"
+  mountPath: "/app/license"
+  allowActivationBoot: false
+
+# Reference an existing Kubernetes Secret holding EVONET_ADMIN_PASSWORD, EVONET_MASTER_KEY, EVONET_AUDIT_HMAC_KEY, EVONET_METRICS_TOKEN
 # When ha.enabled=true, also include EVONET_DATABASE_URL, EVONET_REDIS_URL, EVONET_QDRANT_API_KEY, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
 existingSecret: ""
 
-# Tier 3 High-Availability Multi-Replica Cluster Mode (Active-Active RollingUpdate + Shared Postgres/Redis/Qdrant/S3)
+# Tier 3 High-Availability Multi-Replica Cluster Mode [BETA]
+# Status: Beta — requires external shared PostgreSQL + Redis + Qdrant + S3.
+# IMPORTANT: When scaling `replicaCount > 1` or enabling `ha.enabled=true`, either set
+# `persistence.accessMode: ReadWriteMany` (NFS/EFS/CephFS) or disable local PVC (`persistence.enabled: false`)
+# to avoid Kubernetes ReadWriteOnce (RWO) PVC Multi-Attach mount deadlocks across nodes.
 ha:
   enabled: false
-  vectorBackend: "vaidb" # "vaidb" (single-node) | "qdrant" | "pgvector"
+  maturity: "beta"
+  vectorBackend: "vaidb" # "vaidb" (single-node GA) | "qdrant" (cluster beta) | "pgvector" (planned)
   qdrantUrl: ""
   s3Bucket: ""
   s3EndpointUrl: ""
@@ -51,9 +68,10 @@ ha:
     enabled: true
     minAvailable: 1
 
-# Dedicated GPU Worker Pool separated from horizontally-scaled CPU API pods (Tier 3)
+# Dedicated GPU Worker Pool separated from horizontally-scaled CPU API pods [BETA]
 gpuWorker:
   enabled: false
+  maturity: "beta"
   replicas: 1
   imageTag: "v2-gpu"
   gpuCount: 2

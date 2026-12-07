@@ -1,32 +1,59 @@
-# EvoNet-Studio Pro v2 (Open-Source — Lightweight CPU/Edge default, optional CUDA GPU)
+# EvoNet-Studio Pro v2 (Open-Source — Multi-Stage Lightweight CPU/Edge default, optional CUDA GPU, Non-Root UID 1000)
 # Build CPU/Edge: docker build -t evonet-studio:latest .
 # Build CUDA GPU: docker build --build-arg BASE_IMAGE=pytorch/pytorch:2.4.1-cuda12.1-cudnn9-runtime --build-arg INSTALL_GPU=true -t evonet-studio:gpu .
 ARG BASE_IMAGE=python:3.11-slim
-FROM ${BASE_IMAGE}
+FROM ${BASE_IMAGE} AS builder
 
-WORKDIR /app
+WORKDIR /src
 
+ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONUNBUFFERED=1
-ENV EVONET_HOST="0.0.0.0"
-ENV EVONET_PORT="7860"
+
+ARG INSTALL_GPU=false
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git \
-    wget \
     gcc \
     g++ \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt requirements-gpu.txt ./
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir -r requirements.txt
+RUN grep -vE '^\s*(pytest|#|$)' requirements.txt > /tmp/requirements-runtime.txt && \
+    python3 -m pip install --no-cache-dir --upgrade pip wheel && \
+    python3 -m pip wheel --no-cache-dir --wheel-dir /wheels -r /tmp/requirements-runtime.txt && \
+    if [ "${INSTALL_GPU}" = "true" ]; then \
+        python3 -m pip wheel --no-cache-dir --wheel-dir /wheels -r requirements-gpu.txt; \
+    fi
 
-# Optional: pass --build-arg INSTALL_GPU=true to include full CUDA DL/vLLM stack
+FROM ${BASE_IMAGE} AS runtime
+
+WORKDIR /app
+
+ENV PYTHONUNBUFFERED=1
+ENV EVONET_HOST="0.0.0.0"
+ENV EVONET_PORT="7860"
+ENV EVONET_DATA_DIR="/app/data"
+
 ARG INSTALL_GPU=false
-RUN if [ "$INSTALL_GPU" = "true" ]; then pip install --no-cache-dir -r requirements-gpu.txt; fi
 
-COPY . .
+COPY --from=builder /wheels /tmp/wheels
+COPY --from=builder /tmp/requirements-runtime.txt /tmp/requirements-runtime.txt
+COPY requirements-gpu.txt /tmp/requirements-gpu.txt
+
+RUN python3 -m pip install --no-cache-dir --no-index --find-links=/tmp/wheels -r /tmp/requirements-runtime.txt && \
+    if [ "${INSTALL_GPU}" = "true" ]; then \
+        python3 -m pip install --no-cache-dir --no-index --find-links=/tmp/wheels -r /tmp/requirements-gpu.txt; \
+    fi && \
+    rm -rf /tmp/wheels /tmp/requirements-runtime.txt /tmp/requirements-gpu.txt
+
+RUN (getent group 1000 >/dev/null || groupadd -g 1000 evonet) && \
+    (id -u 1000 >/dev/null 2>&1 || useradd -m -u 1000 -g 1000 -s /usr/sbin/nologin evonet) && \
+    mkdir -p /app/data /app/outputs && \
+    chown -R 1000:1000 /app
+
+COPY --chown=1000:1000 . /app
+
+USER 1000:1000
 
 # 7860: EvoNet-Studio Native Web UI
 # 8000: EvoNetGateway Inference API Server

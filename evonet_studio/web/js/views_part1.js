@@ -1,4 +1,5 @@
 import {
+  apiDelete,
   apiGet,
   apiPost,
   apiUpload,
@@ -9,8 +10,9 @@ import {
   esc,
   streamJobSSE,
   toast,
+  uiConfirm,
   withToastError,
-} from "./api.js?v=2.10";
+} from "./api.js?v=2.11";
 
 // =========================================================================
 // VIEW 1: OVERVIEW & SYSTEM MONITOR (+ Quick-Start 3-Step Onboarding Wizard)
@@ -22,7 +24,7 @@ export async function renderOverview(root) {
       <div class="card ent-hero" style="margin-bottom:0;padding:1rem 1.2rem;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;margin-bottom:0.75rem;">
           <div>
-            <h3 style="margin:0;font-size:1rem;color:#fff;">🚀 Trợ lý Khởi đầu Nhanh (3 Bước làm chủ EvoNet-Studio)</h3>
+            <h3 style="margin:0;font-size:1rem;color:var(--text);">🚀 Trợ lý Khởi đầu Nhanh (3 Bước làm chủ EvoNet-Studio)</h3>
             <p class="subtitle" style="margin:0.15rem 0 0;">Thiết lập nhanh mô hình AI, kho tài liệu nội bộ &amp; trải nghiệm Chat/Gateway ngay trong vài phút.</p>
           </div>
           <button type="button" class="btn btn-sm btn-outline" id="btn-onb-hide">✕ Ẩn hướng dẫn</button>
@@ -106,6 +108,28 @@ export async function renderOverview(root) {
           <summary>Xem dữ liệu kỹ thuật thô (Raw JSON / Status Map / Prometheus)</summary>
           <div class="console" id="ov-diag-box" style="max-height:320px;margin-top:0.45rem;">Đang tải chẩn đoán hệ thống...</div>
         </details>
+      </div>
+    </div>
+
+    <div class="card" id="ov-traces-card" style="margin-top:1rem;">
+      <h3>
+        <span>🔭 LLM Observability — Trace Waterfall (OpenTelemetry OTLP)</span>
+        <span style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm btn-outline" id="btn-traces-refresh">🔄 Tải Traces</button>
+          <button type="button" class="btn btn-sm btn-danger" id="btn-traces-purge">🧹 Xóa lịch sử</button>
+        </span>
+      </h3>
+      <div id="ov-traces-summary" style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-bottom:0.65rem;"></div>
+      <div class="grid-2">
+        <div class="table-wrap" style="max-height:240px;overflow:auto;">
+          <table>
+            <thead><tr><th>Trace</th><th>Operation</th><th>Model</th><th>Latency</th><th>Tokens</th></tr></thead>
+            <tbody id="ov-traces-body"><tr><td colspan="5" class="subtitle">Chưa có trace nào — gửi tin nhắn Chat hoặc gọi Gateway /api/v1/chat/completions để ghi nhận.</td></tr></tbody>
+          </table>
+        </div>
+        <div class="surface-box" id="ov-trace-detail" data-no-i18n="1" style="max-height:240px;overflow:auto;">
+          <div class="subtitle">Chọn một Trace bên trái để xem biểu đồ Span Waterfall &amp; xuất OTLP JSON.</div>
+        </div>
       </div>
     </div>
   `;
@@ -348,6 +372,85 @@ export async function renderOverview(root) {
     const det = root.querySelector("#ov-raw-details");
     if (det) det.open = true;
   });
+
+  const renderTraceDetail = async (traceId) => {
+    const box = root.querySelector("#ov-trace-detail");
+    if (!box) return;
+    box.innerHTML = `<div class="subtitle">Đang tải span waterfall cho <code>${esc(traceId.slice(0, 12))}</code>...</div>`;
+    const tr = await apiGet(`/api/traces/${encodeURIComponent(traceId)}`);
+    const totalMs = Math.max(1, Number(tr.duration_ms || 1));
+    const spansHtml = (tr.spans || [])
+      .map((sp) => {
+        const leftPct = Math.min(92, Math.max(0, (Number(sp.offset_ms || 0) / totalMs) * 100));
+        const widthPct = Math.min(100 - leftPct, Math.max(4, (Number(sp.duration_ms || 0) / totalMs) * 100));
+        const stCls = sp.status === "error" ? "trace-bar-err" : (sp.name.includes("rag") ? "trace-bar-rag" : "trace-bar-ok");
+        return `<div class="trace-wf-row">
+          <div class="trace-wf-label"><code>${esc(sp.name)}</code><span>${Number(sp.duration_ms || 0).toFixed(1)}ms</span></div>
+          <div class="trace-wf-track"><div class="trace-wf-bar ${stCls}" style="margin-left:${leftPct.toFixed(1)}%;width:${widthPct.toFixed(1)}%;"></div></div>
+        </div>`;
+      })
+      .join("");
+    box.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;flex-wrap:wrap;margin-bottom:0.5rem;">
+        <div><strong>${esc(tr.name)}</strong> <span class="chip ${tr.status === "error" ? "chip-danger" : "chip-ok"}">${esc(tr.status)}</span></div>
+        <button type="button" class="btn btn-sm btn-outline" id="btn-trace-copy-otlp">📋 Copy OTLP JSON</button>
+      </div>
+      <div class="subtitle" style="margin-bottom:0.45rem;">Trace <code>${esc(tr.trace_id)}</code> • ${Number(tr.duration_ms || 0).toFixed(1)}ms • ${tr.total_tokens || 0} tok • $${Number(tr.cost_usd || 0).toFixed(6)}</div>
+      ${spansHtml || '<div class="subtitle">Không có span chi tiết.</div>'}`;
+    const copyBtn = box.querySelector("#btn-trace-copy-otlp");
+    if (copyBtn) {
+      copyBtn.onclick = withToastError(async () => {
+        const otlp = await apiGet(`/api/traces/${encodeURIComponent(traceId)}?format=otlp`);
+        copyText(JSON.stringify(otlp, null, 2), "OTLP JSON");
+      });
+    }
+  };
+
+  const loadTraces = async () => {
+    try {
+      const res = await apiGet("/api/traces?limit=25");
+      const s = res.summary || {};
+      const sumEl = root.querySelector("#ov-traces-summary");
+      if (sumEl) {
+        sumEl.innerHTML = `
+          <span class="chip chip-info">Traces: ${s.count ?? 0}</span>
+          <span class="chip ${s.error_count ? "chip-danger" : "chip-ok"}">Errors: ${s.error_count ?? 0}</span>
+          <span class="chip chip-info">p50: ${s.p50_ms ?? 0}ms</span>
+          <span class="chip chip-warn">p95: ${s.p95_ms ?? 0}ms</span>
+          <span class="chip chip-ok">Tokens: ${s.total_tokens ?? 0}</span>
+          <span class="chip chip-info">Cost: $${Number(s.total_cost_usd || 0).toFixed(5)}</span>`;
+      }
+      const tbody = root.querySelector("#ov-traces-body");
+      const rows = res.traces || [];
+      if (!tbody) return;
+      if (!rows.length) {
+        tbody.innerHTML = `<tr><td colspan="5" class="subtitle">Chưa có trace nào — gửi tin nhắn Chat hoặc gọi Gateway /api/v1/chat/completions để ghi nhận.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = rows
+        .map(
+          (t) => `<tr class="trace-pick-row" data-tid="${esc(t.trace_id)}" style="cursor:pointer;">
+            <td><code>${esc(t.trace_id.slice(0, 10))}</code></td>
+            <td><span class="chip ${t.status === "error" ? "chip-danger" : "chip-ok"}">${esc(t.name)}</span></td>
+            <td><small>${esc(t.model || "-")}</small></td>
+            <td>${Number(t.duration_ms || 0).toFixed(1)}ms</td>
+            <td>${t.total_tokens || 0}</td>
+          </tr>`
+        )
+        .join("");
+      tbody.querySelectorAll(".trace-pick-row").forEach((trEl) => {
+        trEl.onclick = withToastError(async () => renderTraceDetail(trEl.dataset.tid));
+      });
+    } catch (_) {}
+  };
+  root.querySelector("#btn-traces-refresh").onclick = withToastError(loadTraces);
+  root.querySelector("#btn-traces-purge").onclick = withToastError(async () => {
+    if (!(await uiConfirm("Xóa toàn bộ lịch sử LLM Trace Waterfall cục bộ?", { danger: true }))) return;
+    const r = await apiDelete("/api/traces");
+    toast(`Đã xóa ${r.deleted_traces || 0} trace!`, "info");
+    await loadTraces();
+  });
+  loadTraces();
 
   root.querySelector("#btn-onb-hide").onclick = () => {
     localStorage.setItem("evonet_hide_onboarding", "1");

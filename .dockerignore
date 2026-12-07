@@ -19,6 +19,15 @@ logs/
 # Runtime Data & Artifacts
 data/
 outputs/
+auth/
+models/
+dataset/
+.master.key
+*.evobak
+*.safetensors
+*.pt
+*.bin
+*.jsonl
 *.gguf
 *.onnx
 *.onnx.json
@@ -27,10 +36,13 @@ outputs/
 # Private / Commercial Assets (never bundled into Open-Source Docker image)
 portal/
 qa_tests/
+tests/
 license.key
 app_enterprise.py
 Dockerfile.enterprise
 compile_enterprise.py
+setup_enterprise_wheel.py
+evonet_enterprise_runtime/
 requirements-enterprise.txt
 evonet_studio/enterprise/
 node_modules/

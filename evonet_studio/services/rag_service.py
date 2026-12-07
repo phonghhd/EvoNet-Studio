@@ -22,6 +22,11 @@ from vietnamese_ai.rag.vaidb_store import KhoTriThucVAIDB
 from vietnamese_ai.ui.workspace_store import QuanLyPhienChatWorkspace
 
 from evonet_studio.core.config import StudioConfig
+from evonet_studio.services.rag_chunking import (
+    TableAwareChunker,
+    VietnameseBM25Scorer,
+    rrf_fuse,
+)
 
 _MAX_ZIP_XML_BYTES = 25 * 1024 * 1024
 _IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"})
@@ -450,11 +455,52 @@ class RagService:
     # ------------------------------------------------------------------
     # Ingestion, Indexing, Document Management & Structured Citations
     # ------------------------------------------------------------------
+    @staticmethod
+    def chunk_document_smart(doc_id: str, text: str, max_chars: int = 800, overlap_chars: int = 100) -> List[Dict[str, Any]]:
+        """Chunk a document using TableAwareChunker (preserves Markdown tables & Vietnamese legal sections)."""
+        chunker = TableAwareChunker(max_chars=max_chars, overlap_chars=overlap_chars)
+        return chunker.chunk(text, doc_title=doc_id)
+
+    def hybrid_bm25_search(self, question: str, top_k: int = 5, scan_limit: int = 1500) -> List[Dict[str, Any]]:
+        """Run accent-tolerant Vietnamese BM25 lexical search over indexed `.vaidb` chunks."""
+        store = self.rag_pipeline.csdl_vector
+        if not isinstance(store, KhoTriThucVAIDB):
+            return []
+        candidates: List[Dict[str, Any]] = []
+        with store._lock:
+            rows = store._conn.execute(
+                "SELECT ma_chunk, ma_tai_lieu, noi_dung, metadata_json FROM vai_chunks ORDER BY rowid DESC LIMIT ?",
+                (max(50, int(scan_limit)),),
+            ).fetchall()
+        for r in rows:
+            try:
+                meta = json.loads(str(r["metadata_json"] or "{}"))
+            except Exception:
+                meta = {}
+            meta.setdefault("doc_id", str(r["ma_tai_lieu"] or ""))
+            candidates.append(
+                {
+                    "id": str(r["ma_chunk"]),
+                    "noi_dung": str(r["noi_dung"] or ""),
+                    "metadata": meta,
+                }
+            )
+        if not candidates:
+            return []
+        scorer = VietnameseBM25Scorer()
+        return scorer.score_documents(question, candidates, text_key="noi_dung", top_k=top_k)
+
     def ingest_text(self, doc_id: str, text: str, metadata: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         with self._ingest_lock:
             # Prune previous graph triples for this doc_id on re-ingest so stale entities never linger
             self._prune_doc_from_graph_locked(doc_id)
-            chunks = self.rag_pipeline.them_tai_lieu(doc_id, text, metadata=metadata)
+            smart_chunks = self.chunk_document_smart(doc_id, text)
+            has_structured = any(c.get("has_table") or c.get("section_path") for c in smart_chunks)
+            ingest_meta = dict(metadata or {})
+            if has_structured:
+                ingest_meta["table_aware_chunking"] = True
+                ingest_meta["smart_chunk_count"] = len(smart_chunks)
+            chunks = self.rag_pipeline.them_tai_lieu(doc_id, text, metadata=ingest_meta)
             triples = self.graph_extractor.trich_xuat(text)
             added_edges: List[List[str]] = []
             added_nodes: set[str] = set()
@@ -723,9 +769,10 @@ class RagService:
         matched_nodes: List[str] = []
         tokens = {w.strip(".,:;!?()[]{}\"'") for w in q_low.split() if len(w.strip(".,:;!?()[]{}\"'")) >= 3}
         for node in self.graph_store.graph.nodes():
-            n_str = str(node).lower().strip()
+            node_key = str(node)
+            n_str = node_key.lower().strip()
             if len(n_str) >= 3 and (n_str in q_low or n_str in tokens):
-                matched_nodes.append(n_str)
+                matched_nodes.append(node_key)
             if len(matched_nodes) >= 6:
                 break
         seen: set[Tuple[str, str, str]] = set()
@@ -859,7 +906,7 @@ class RagService:
 
     def embed_texts(self, texts: List[str]) -> List[List[float]]:
         """Generate dense embedding vectors using vietnamese-ai's BoNhungVanBan (OpenAI /v1/embeddings compatible)."""
-        embedder = getattr(self.rag_pipeline, "bo_nhung", None)
+        embedder = getattr(self.rag_pipeline, "ham_embed", None) or getattr(self.rag_pipeline, "bo_nhung", None)
         vectors: List[List[float]] = []
         for txt in texts:
             clean = str(txt or "")
@@ -896,6 +943,44 @@ class RagService:
             vectors.append(vec)
         return vectors
 
+    def get_embedding_status(self) -> Dict[str, Any]:
+        """Inspect whether RAG vector search uses dense semantic embeddings or deterministic hash fallback."""
+        embedder = getattr(self.rag_pipeline, "ham_embed", None) or getattr(self.rag_pipeline, "bo_nhung", None)
+        if embedder is not None:
+            mode_attr = str(getattr(embedder, "_che_do", "") or "").lower()
+            if mode_attr == "sentence_transformers" or (
+                getattr(embedder, "_model", None) is not None and "hash" not in mode_attr
+            ):
+                return {
+                    "mode": "dense",
+                    "backend": str(getattr(embedder, "ten_model", None) or type(embedder).__name__),
+                    "warning": None,
+                }
+            if mode_attr and "hash" in mode_attr:
+                return {
+                    "mode": "hash_fallback",
+                    "backend": mode_attr,
+                    "warning": (
+                        "RAG đang dùng bộ nhúng hash/hybrid từ khóa (chưa cài sentence-transformers). "
+                        "Để tìm kiếm ngữ nghĩa sâu tiếng Việt, hãy cài `pip install sentence-transformers`."
+                    ),
+                }
+            fn_name = getattr(embedder, "__name__", type(embedder).__name__)
+            if callable(embedder) and "hash" not in str(fn_name).lower() and not hasattr(embedder, "_che_do"):
+                return {
+                    "mode": "dense",
+                    "backend": str(fn_name),
+                    "warning": None,
+                }
+        return {
+            "mode": "hash_fallback",
+            "backend": "deterministic_hash_projection",
+            "warning": (
+                "RAG đang dùng bộ nhúng hash/hybrid từ khóa (chưa cài sentence-transformers / ONNX embedding). "
+                "Để tìm kiếm ngữ nghĩa sâu tiếng Việt, hãy cài `pip install sentence-transformers` hoặc cấu hình embedding backend."
+            ),
+        }
+
     def query(
         self,
         question: str,
@@ -911,16 +996,63 @@ class RagService:
         if isinstance(hist, list) and len(hist) > 200:
             del hist[:-200]
 
-        sources = list(res.get("nguon", []) or [])
-        if rerank and len(sources) > 1:
-            sources = self.rerank_sources(question, sources)
+        if res.get("bi_chan"):
+            return {
+                "question": question,
+                "answer": str(res.get("tra_loi", "") or ""),
+                "blocked": True,
+                "sources": [],
+                "citations": [],
+                "graph_context": [],
+                "citation_verification": None,
+                "source_count": 0,
+                "ragas": None,
+                "embedding_status": self.get_embedding_status(),
+            }
+
+        raw_sources = list(res.get("nguon", []) or [])
+        retrieval_mode = "vector_only"
+        try:
+            bm25_hits = self.hybrid_bm25_search(question, top_k=max(top_k, 5))
+            if bm25_hits:
+                raw_sources = rrf_fuse([raw_sources, bm25_hits], top_k=max(top_k, len(raw_sources), 5))
+                retrieval_mode = "hybrid_bm25_rrf"
+        except Exception:
+            pass
+        sources = self.rerank_sources(question, raw_sources) if (rerank and len(raw_sources) > 1) else raw_sources
+        sources = sources[: max(1, int(top_k))]
         citations = self.build_citations(sources)
         graph_context = self.retrieve_graph_context(question) if use_graph else []
         contexts: List[str] = [c["text"] for c in citations if c.get("text")]
         if graph_context:
             contexts.extend(f"{t['subject']} {t['relation']} {t['object']}" for t in graph_context[:5])
 
-        answer_text = str(res.get("tra_loi", "") or "")
+        # Synthesize the final answer AFTER rerank & GraphRAG enrichment so both genuinely improve the answer!
+        enriched_sources: List[Dict[str, Any]] = list(sources)
+        if graph_context:
+            graph_summary = "; ".join(
+                f"{t['subject']} — {t['relation']} — {t['object']}" for t in graph_context[:5]
+            )
+            enriched_sources.append(
+                {
+                    "id": "graph_rag_context",
+                    "noi_dung": f"[Ngữ cảnh đồ thị tri thức GraphRAG]: {graph_summary}",
+                    "metadata": {"doc_id": "graph_rag", "source": "knowledge_graph"},
+                }
+            )
+
+        if enriched_sources and (rerank or graph_context):
+            gen_fn = getattr(self.rag_pipeline, "ham_sinh", None)
+            if callable(gen_fn):
+                answer_text = str(gen_fn(question, enriched_sources) or "")
+            else:
+                answer_text = str(self.rag_pipeline._sinh_tra_loi_don_gian(question, enriched_sources) or "")
+            fw_shield = getattr(self.rag_pipeline, "_tuong_lua", None)
+            if getattr(self.rag_pipeline, "bat_tuong_lua", False) and fw_shield is not None and answer_text:
+                answer_text = str(fw_shield.loc_dau_ra(answer_text))
+        else:
+            answer_text = str(res.get("tra_loi", "") or "")
+
         citation_verification = (
             self.verify_citations(answer_text, citations, graph_context) if verify_citations else None
         )
@@ -942,8 +1074,10 @@ class RagService:
             "citations": citations,
             "graph_context": graph_context,
             "citation_verification": citation_verification,
-            "source_count": res.get("so_luong_nguon", len(contexts)),
+            "source_count": len(sources) if sources else res.get("so_luong_nguon", len(contexts)),
             "ragas": ragas,
+            "retrieval_mode": retrieval_mode,
+            "embedding_status": self.get_embedding_status(),
         }
 
     def get_knowledge_graph(self, limit: int = 60) -> Dict[str, Any]:
@@ -974,6 +1108,7 @@ class RagService:
         return {
             "pipeline": stats,
             "vaidb": vaidb_stats,
+            "embedding_status": self.get_embedding_status(),
             "graph": {
                 "nodes": self.graph_store.graph.number_of_nodes(),
                 "edges": self.graph_store.graph.number_of_edges(),

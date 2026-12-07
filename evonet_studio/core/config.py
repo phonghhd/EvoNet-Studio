@@ -247,13 +247,20 @@ class StudioConfig:
         for scan_root in (self.outputs_dir, self.datalake_dir, self.data_dir / "uploads"):
             if not scan_root.exists():
                 continue
-            for root_dir, _dirs, files in os.walk(scan_root):
+            scan_root_resolved = scan_root.resolve()
+            for root_dir, _dirs, files in os.walk(scan_root_resolved, followlinks=False):
                 root_p = Path(root_dir)
                 if "adapter_config.json" in files or "config.json" in files:
                     local_models.append(_rel(root_p))
                 for fname in sorted(files):
                     fp = root_p / fname
-                    if not fp.is_file():
+                    if fp.is_symlink() or not fp.is_file():
+                        continue
+                    try:
+                        fp_res = fp.resolve()
+                        if scan_root_resolved not in fp_res.parents:
+                            continue
+                    except OSError:
                         continue
                     ext = fp.suffix.lower()
                     size_kb = round(fp.stat().st_size / 1024.0, 2)

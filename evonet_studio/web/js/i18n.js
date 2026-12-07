@@ -823,7 +823,7 @@ const PHRASES = [
 const SORTED_PHRASES = [...PHRASES].sort((a, b) => b[0].length - a[0].length);
 
 const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "CODE", "PRE", "TEXTAREA", "INPUT", "NOSCRIPT"]);
-const SKIP_ANCESTOR_SEL = "#lang-menu, #cmdk-list, .msg-user, .md-body, [data-i18n-skip]";
+const SKIP_ANCESTOR_SEL = "#lang-menu, #cmdk-list, .chat-box, .msg-user, .msg-bot, .md-body, pre, code, [data-i18n-skip], [data-no-i18n]";
 const TRANSLATABLE_CONSOLE_HINTS = new Set([
   "Chọn một Job ở bảng trên để xem log trực tiếp...",
   "Sẵn sàng...",
@@ -958,13 +958,26 @@ export function applyTranslations(root = document.body) {
   }
 }
 
+function _mutationNeedsTranslation(records) {
+  if (!Array.isArray(records) || !records.length) return false;
+  for (const rec of records) {
+    const tgt = rec.target && rec.target.nodeType === 1 ? rec.target : rec.target && rec.target.parentElement;
+    if (!tgt || !tgt.closest) continue;
+    if (tgt.closest(SKIP_ANCESTOR_SEL)) continue;
+    if (tgt.closest(".console")) continue;
+    return true;
+  }
+  return false;
+}
+
 export function installDomAutoTranslator(container) {
   if (!container || typeof MutationObserver === "undefined") return null;
   let timer = null;
-  const obs = new MutationObserver(() => {
+  const obs = new MutationObserver((records) => {
     if (_applyingDom || _currentLang === "vi") return;
+    if (!_mutationNeedsTranslation(records)) return;
     if (timer) clearTimeout(timer);
-    timer = setTimeout(() => applyTranslations(container), 25);
+    timer = setTimeout(() => applyTranslations(container), 120);
   });
   obs.observe(container, { childList: true, subtree: true, characterData: true });
   return obs;

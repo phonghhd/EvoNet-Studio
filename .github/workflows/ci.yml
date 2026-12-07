@@ -42,6 +42,10 @@ jobs:
         run: |
           python -c "import pathlib, sys, vietnamese_ai; print('vietnamese-ai:', vietnamese_ai.__version__); bad = [str(p) for p in [pathlib.Path('app.py'), *pathlib.Path('evonet_studio').rglob('*.py')] if 'import gradio' in p.read_text(encoding='utf-8', errors='ignore')]; sys.exit(f'Gradio import found: {bad}') if bad else print('Zero-Gradio OK')"
 
+      - name: Verify Python bytecode compilation (py_compile)
+        run: |
+          python -c "import pathlib, py_compile; [py_compile.compile(str(p), doraise=True) for p in [pathlib.Path('app.py'), *sorted(pathlib.Path('evonet_studio').rglob('*.py'))]]; print('PY_COMPILE_OK')"
+
       - name: Run Cross-Platform Self-Diagnostic Doctor (Offline)
         run: |
           python app.py --doctor --offline
@@ -51,9 +55,9 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Run node --check on JS modules
+      - name: Run node --check & UI hygiene checks on JS modules
         run: |
-          python -c "import pathlib, subprocess, sys; [subprocess.run(['node', '--check', str(p)], check=True) for p in sorted(pathlib.Path('evonet_studio/web/js').glob('*.js'))]; print('JS_SYNTAX_OK')"
+          python -c "import pathlib, re, subprocess, sys; js_files = sorted(pathlib.Path('evonet_studio/web/js').glob('*.js')); [subprocess.run(['node', '--check', str(p)], check=True) for p in js_files]; bad_dlg = [str(p) for p in js_files if p.name != 'ui_dialogs.js' and re.search(r'(?<!ui)(?<![A-Za-z0-9_])(?:window\.)?(?:confirm|prompt)\s*\(', p.read_text(encoding='utf-8'))]; bad_w = [str(p) for p in js_files if re.search(r'color:\s*(?:#fff\b|#ffffff\b|white\b)', p.read_text(encoding='utf-8'), re.I)]; sys.exit(f'UI hygiene failed: dialogs={bad_dlg}, white={bad_w}') if (bad_dlg or bad_w) else print('JS_SYNTAX_AND_HYGIENE_OK')"
 
       - name: Run Open-Source Smoke Tests
         run: |

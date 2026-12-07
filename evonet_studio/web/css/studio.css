@@ -2559,3 +2559,85 @@ html[data-theme="light"] .pg-model-card.selected {
 html[data-theme="light"] .pg-think-box > summary {
   color: #6d28d9;
 }
+
+/* =========================================================================
+   v2.11 Accessible Dialog Modals (Zero-CDN replacement for confirm/prompt)
+   & Light Theme Contrast Polish
+   ========================================================================= */
+.evo-dialog-backdrop {
+  z-index: 980;
+}
+.evo-dialog-card {
+  max-width: 440px;
+  width: min(92vw, 440px);
+}
+.evo-dialog-title {
+  margin: 0 0 0.5rem 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text);
+}
+.evo-dialog-msg {
+  margin: 0 0 0.85rem 0;
+  font-size: 0.86rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+  white-space: pre-wrap;
+}
+.evo-dialog-actions {
+  justify-content: flex-end;
+  margin-top: 0.9rem;
+}
+
+/* Ensure Enterprise widgets & surfaces preserve crisp WCAG contrast in Light Mode */
+html[data-theme="light"] .ent-kpi-box,
+html[data-theme="light"] .ent-tenant-item,
+html[data-theme="light"] .ent-disclosure {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.14);
+}
+html[data-theme="light"] .ent-kpi-value,
+html[data-theme="light"] .ent-disclosure > summary,
+html[data-theme="light"] .ent-empty-title,
+html[data-theme="light"] .ent-info-banner {
+  color: var(--text);
+}
+html[data-theme="light"] .ent-disclosure[open] > summary {
+  background: rgba(124, 58, 237, 0.06);
+}
+html[data-theme="light"] .ent-profile-card {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(248, 250, 252, 0.95));
+  color: var(--text);
+}
+
+/* v3.0 LLM Observability Span Waterfall Bars */
+.trace-wf-row {
+  margin-bottom: 0.42rem;
+}
+.trace-wf-label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  margin-bottom: 0.16rem;
+}
+.trace-wf-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 99px;
+  background: rgba(148, 163, 184, 0.18);
+  overflow: hidden;
+}
+.trace-wf-bar {
+  height: 100%;
+  border-radius: 99px;
+}
+.trace-bar-ok {
+  background: linear-gradient(90deg, var(--primary), var(--cyan));
+}
+.trace-bar-rag {
+  background: linear-gradient(90deg, #10b981, #34d399);
+}
+.trace-bar-err {
+  background: linear-gradient(90deg, #dc2626, #f87171);
+}

@@ -202,6 +202,16 @@ class AgentService:
         tmp.write_text(json.dumps(sessions, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(fp)
 
+    def _get_secret_vault(self) -> Any:
+        """Lazily initialize AES-256-GCM SecretVault for encrypting saved chat provider API keys at rest."""
+        vault = getattr(self, "_secret_vault", None)
+        if vault is None:
+            from evonet_studio.core.crypto_vault import SecretVault
+
+            vault = SecretVault(self.config.auth_dir)
+            self._secret_vault = vault
+        return vault
+
     def get_chat_config(self, owner_key: str = "default", *, include_secret: bool = False) -> Dict[str, Any]:
         default_cfg: Dict[str, Any] = {
             "backend": "edge",
@@ -230,7 +240,11 @@ class AgentService:
                         default_cfg["max_tokens"] = max(32, min(8192, int(raw.get("max_tokens", 512))))
                     except (TypeError, ValueError):
                         default_cfg["max_tokens"] = 512
-                    saved_key = str(raw.get("api_key") or "")
+                    raw_saved_key = str(raw.get("api_key") or "")
+                    saved_key = raw_saved_key
+                    if raw_saved_key.startswith("enc:v1:"):
+                        aad = f"chat_cfg:{self._owner_file_key(owner_key)}"
+                        saved_key = self._get_secret_vault().decrypt_secret(raw_saved_key, aad=aad)
                     default_cfg["has_api_key"] = bool(saved_key)
                     default_cfg["api_key_masked"] = self._mask_secret(saved_key)
                     if include_secret:
@@ -268,6 +282,15 @@ class AgentService:
             elif "api_key" in upd and str(upd.get("api_key") or "").strip():
                 cur["api_key"] = str(upd["api_key"]).strip()
 
+            raw_api_key = str(cur.get("api_key") or "").strip()
+            enc_api_key = (
+                self._get_secret_vault().encrypt_secret(
+                    raw_api_key,
+                    aad=f"chat_cfg:{self._owner_file_key(owner_key)}",
+                )
+                if raw_api_key
+                else ""
+            )
             stored = {
                 "backend": cur["backend"],
                 "model_path": cur["model_path"],
@@ -275,7 +298,7 @@ class AgentService:
                 "system_prompt": cur["system_prompt"],
                 "temperature": cur["temperature"],
                 "max_tokens": cur["max_tokens"],
-                "api_key": cur.get("api_key", ""),
+                "api_key": enc_api_key,
                 "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             }
             fp = self._chat_config_file(owner_key)
@@ -584,7 +607,7 @@ class AgentService:
                 "stream": True,
                 "options": {"temperature": float(temperature), "num_predict": int(max_tokens)},
             }
-            with httpx.Client(timeout=timeout) as client:
+            with httpx.Client(timeout=timeout, follow_redirects=False) as client:
                 with client.stream("POST", url, json=payload) as resp:
                     if resp.status_code >= 400:
                         body = resp.read().decode("utf-8", errors="ignore")[:300]
@@ -633,7 +656,7 @@ class AgentService:
             if sys_parts:
                 payload["systemInstruction"] = {"parts": [{"text": "\n\n".join(sys_parts)}]}
             headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
-            with httpx.Client(timeout=timeout) as client:
+            with httpx.Client(timeout=timeout, follow_redirects=False) as client:
                 with client.stream("POST", url, headers=headers, json=payload) as resp:
                     if resp.status_code >= 400:
                         body = resp.read().decode("utf-8", errors="ignore")[:300]
@@ -670,7 +693,7 @@ class AgentService:
             "max_tokens": int(max_tokens),
             "stream": True,
         }
-        with httpx.Client(timeout=timeout) as client:
+        with httpx.Client(timeout=timeout, follow_redirects=False) as client:
             with client.stream("POST", url, headers=headers, json=payload) as resp:
                 if resp.status_code >= 400:
                     body = resp.read().decode("utf-8", errors="ignore")[:300]
@@ -959,12 +982,14 @@ class AgentService:
         registry_models: List[Dict[str, Any]] = []
         if self.deploy_service is not None:
             try:
-                reg = self.deploy_service.list_registry()
+                reg = self.deploy_service.list_registered_models()
                 for item in reg.get("models") or []:
-                    name = str(item.get("name") or "")
+                    if not isinstance(item, dict):
+                        continue
+                    name = str(item.get("name") or item.get("ten") or "")
                     aliases = item.get("aliases") or {}
-                    latest = str(item.get("latest") or "")
-                    alias_list = [f"{name}@{a}" for a in aliases.keys()] if name else []
+                    latest = str(item.get("latest") or item.get("phien_ban_moi_nhat") or item.get("version") or "")
+                    alias_list = [f"{name}@{a}" for a in aliases.keys()] if (name and isinstance(aliases, dict)) else []
                     registry_models.append(
                         {
                             "name": name,
@@ -1657,22 +1682,9 @@ class AgentService:
             recalled_memory = self.recall_tenant_facts(tenant_id, query=message, top_k=5)
 
         tool_results: List[Dict[str, Any]] = []
-        # 1. Execute explicit tool calls if supplied directly by caller/client
+        # 1. Execute ONLY explicitly authorized structured tool calls supplied by caller/controller
+        # (Never parse or auto-execute <tool_call> tags embedded in untrusted raw user messages!)
         pending_calls = list(explicit_tool_calls or [])
-
-        # Also extract inline <tool_call>{...}</tool_call> tags directly from message if provided
-        for m in re.finditer(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", message or "", re.DOTALL):
-            try:
-                obj = json.loads(m.group(1))
-                if isinstance(obj, dict) and obj.get("name"):
-                    pending_calls.append(
-                        {
-                            "name": str(obj["name"]).strip(),
-                            "arguments": obj.get("arguments") if isinstance(obj.get("arguments"), dict) else {},
-                        }
-                    )
-            except json.JSONDecodeError:
-                continue
 
         if tool_executor is not None and pending_calls:
             for call in pending_calls[: max(1, min(int(max_steps), 6))]:
@@ -1964,17 +1976,29 @@ class AgentService:
             if not isinstance(val, dict):
                 continue
             eg = val.get("eval_gate")
+            if isinstance(eg, (tuple, list)) and eg and isinstance(eg[0], dict):
+                eg = eg[0]
             if isinstance(eg, dict):
-                if isinstance(eg.get("diem_tong"), (int, float)):
+                if isinstance(eg.get("diem_tong_hop"), (int, float)):
+                    eval_score = float(eg["diem_tong_hop"])
+                elif isinstance(eg.get("diem_tong"), (int, float)):
                     eval_score = float(eg["diem_tong"])
+                elif isinstance(eg.get("overall_score"), (int, float)):
+                    eval_score = float(eg["overall_score"])
                 else:
                     nums = [float(x) for x in eg.values() if isinstance(x, (int, float)) and not isinstance(x, bool) and 0.0 <= float(x) <= 1.0]
                     if nums:
                         eval_score = sum(nums) / len(nums)
             df = val.get("defense")
             if isinstance(df, dict):
-                # Clean when poisoned/malicious count == 0
-                bad = int(df.get("poisoned_count", df.get("blocked", df.get("flagged", 0))) or 0)
+                # Clean when poisoned/malicious count == 0 (`scan_dataset_content` returns `poison_count`)
+                bad = int(
+                    df.get(
+                        "poison_count",
+                        df.get("poisoned_count", df.get("blocked", df.get("flagged", 0))),
+                    )
+                    or 0
+                )
                 defense_clean = bad == 0
 
         m_cmp = re.match(r"^(eval_score)\s*(>=|<=|>|<|==)\s*([0-9]+(?:\.[0-9]+)?)$", cond, re.IGNORECASE)
@@ -1989,6 +2013,10 @@ class AgentService:
                 (abs(lhs - rhs) < 1e-6)
             )
             return ok, f"eval_score={lhs:.4f} {op} {rhs}"
+
+        if cond.lower() == "defense_clean":
+            lhs_b = True if defense_clean is None else defense_clean
+            return lhs_b, f"defense_clean={lhs_b}"
 
         m_bool = re.match(r"^(defense_clean)\s*(==|!=)\s*(true|false)$", cond, re.IGNORECASE)
         if m_bool:
@@ -2080,11 +2108,26 @@ class AgentService:
                         elif ntype == "data_defense":
                             raw = str(prev.get("raw") or ctx.get("dataset_sample") or '{"text": "Mẫu dữ liệu sạch tiếng Việt"}')
                             report = self.data_service.scan_dataset_content(raw, fmt="jsonl")
+                            # Actually filter out poisoned lines before forwarding `cleaned_text` downstream!
+                            flagged_idx = set()
+                            for item in (report.get("flagged_samples") or report.get("poisoned_samples") or []):
+                                if isinstance(item, dict) and isinstance(item.get("index"), int):
+                                    flagged_idx.add(item["index"])
                             clean_chunks: List[str] = []
-                            for line in raw.splitlines():
+                            dropped_count = 0
+                            for line_idx, line in enumerate(raw.splitlines()):
                                 line = line.strip()
                                 if not line:
                                     continue
+                                if line_idx in flagged_idx:
+                                    dropped_count += 1
+                                    continue
+                                # Also filter via per-row defense check if report found poison without explicit indices
+                                if int(report.get("poison_count") or 0) > 0 and not flagged_idx:
+                                    row_rep = self.data_service.scan_dataset_content(line, fmt="jsonl")
+                                    if int(row_rep.get("poison_count") or 0) > 0:
+                                        dropped_count += 1
+                                        continue
                                 try:
                                     obj = json.loads(line)
                                     if isinstance(obj, dict):
@@ -2099,8 +2142,14 @@ class AgentService:
                                 except json.JSONDecodeError:
                                     pass
                                 clean_chunks.append(line)
-                            cleaned_text = "\n".join(clean_chunks) if clean_chunks else raw
-                            payload = {"status": "ok", "defense": report, "raw": raw, "cleaned_text": cleaned_text}
+                            cleaned_text = "\n".join(clean_chunks)
+                            payload = {
+                                "status": "ok",
+                                "defense": report,
+                                "filtered_out_count": dropped_count,
+                                "raw": raw,
+                                "cleaned_text": cleaned_text,
+                            }
 
                         elif ntype == "rag_index":
                             upstream_text = str(
@@ -2138,8 +2187,15 @@ class AgentService:
                                         ans = partial
                                 return {"tra_loi": ans, "nguon": rag_res.get("sources", [])}
 
-                            metrics = gate.danh_gia_mot_mo_hinh(_studio_model_fn, gioi_han_mau=4)
-                            payload = {"status": "ok", "eval_gate": metrics, "upstream": prev.get("status")}
+                            raw_eval = gate.danh_gia_mot_mo_hinh(_studio_model_fn, gioi_han_mau=4)
+                            if isinstance(raw_eval, tuple) and len(raw_eval) >= 2 and isinstance(raw_eval[0], dict):
+                                eval_metrics = dict(raw_eval[0])
+                                eval_metrics["failed_cases_count"] = len(raw_eval[1]) if isinstance(raw_eval[1], list) else 0
+                            elif isinstance(raw_eval, dict):
+                                eval_metrics = dict(raw_eval)
+                            else:
+                                eval_metrics = {"raw": str(raw_eval)}
+                            payload = {"status": "ok", "eval_gate": eval_metrics, "upstream": prev.get("status")}
 
                         elif ntype == "condition_gate":
                             expr = str(node_cfg.get("expression") or condition or "always")

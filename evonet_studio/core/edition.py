@@ -21,6 +21,11 @@ from vietnamese_ai.crypto.schnorr import (
     xac_thuc_schnorr_rfc5114,
 )
 
+from evonet_studio.core.ed25519_license import (
+    get_or_create_node_id,
+    verify_ed25519_envelope_raw,
+)
+
 # Public Verify-Only Schnorr RFC5114 key of the official EvoNet-Studio Portal.
 # Public keys are non-secret and cannot forge signatures; override via EVONET_LICENSE_PUBLIC_KEY.
 DEFAULT_PORTAL_PUBLIC_KEY_HEX = (
@@ -215,8 +220,10 @@ def verify_license_envelope_oss(
     raw_text: str,
     public_key_hex: Optional[str] = None,
     expected_mac: Optional[str] = None,
+    ed25519_public_key_hex: Optional[str] = None,
+    expected_node_id: Optional[str] = None,
 ) -> Tuple[bool, Any]:
-    """Cryptographically verify a Schnorr RFC5114 license.key in Verify-Only mode (OSS-safe)."""
+    """Cryptographically verify an Ed25519 v3 or Schnorr RFC5114 v2 license.key in Verify-Only mode (OSS-safe)."""
     cleaned = (raw_text or "").strip()
     if not cleaned:
         return False, "License content is empty."
@@ -225,35 +232,58 @@ def verify_license_envelope_oss(
     except Exception as exc:
         return False, f"Invalid license JSON: {exc}"
 
-    if not isinstance(envelope, dict) or envelope.get("scheme") != "schnorr-rfc5114":
-        return False, "Unsupported license format (expected Schnorr RFC5114 JSON)."
+    if not isinstance(envelope, dict) or envelope.get("scheme") not in ("schnorr-rfc5114", "ed25519-v3"):
+        return False, "Unsupported license format (expected Ed25519 v3 or Schnorr RFC5114 JSON)."
+
+    if str(envelope.get("envelope_type") or "").strip().lower() == "crl":
+        return False, "Invalid License Key: CRL revocation documents cannot be used as Enterprise licenses."
 
     payload = envelope.get("payload")
     sig = envelope.get("signature")
     if not isinstance(payload, dict) or not isinstance(sig, dict):
-        return False, "Malformed Schnorr license envelope."
+        return False, "Malformed license envelope."
 
-    expected_pub = get_effective_public_key_hex(public_key_hex)
-    r_hex = str(sig.get("r", ""))
-    s_hex = str(sig.get("s", ""))
-    y_hex = str(sig.get("y", ""))
-    if not r_hex or not s_hex or not y_hex:
-        return False, "Missing Schnorr signature fields."
-    if y_hex.lower() != expected_pub.lower():
-        return False, "Invalid License Signature: Public key mismatch."
+    tier_norm = str(payload.get("tier") or "").strip().upper()
+    feats = payload.get("features")
+    if (
+        tier_norm == "CRL"
+        or (isinstance(feats, list) and any(str(f or "").strip().lower() == "crl" for f in feats))
+        or "revoked_license_ids" in payload
+    ):
+        return False, "Invalid License Key: CRL revocation documents cannot be used as Enterprise licenses."
 
-    challenge = tinh_thach_thuc_fiat_shamir(
-        r_hex,
-        y_hex,
-        _canonical_payload(payload),
-        tien_to_mien=DOMAIN_CHALLENGE,
-    )
-    try:
-        ok = xac_thuc_schnorr_rfc5114(int(r_hex, 16), int(s_hex, 16), int(y_hex, 16), challenge)
-    except ValueError:
-        return False, "Invalid License Signature: Malformed hexadecimal values."
-    if not ok:
-        return False, "Invalid License Signature: Schnorr verification failed (tampered payload)."
+    scheme = str(envelope.get("scheme"))
+    if scheme == "ed25519-v3":
+        ed_pub = (
+            ed25519_public_key_hex
+            or os.environ.get("EVONET_ED25519_PUBLIC_KEY", "").strip()
+            or (public_key_hex if (public_key_hex and len(public_key_hex.strip()) == 64) else "")
+        )
+        ok_ed, ed_res = verify_ed25519_envelope_raw(envelope, expected_public_key_hex=ed_pub, expect_crl=False)
+        if not ok_ed:
+            return False, ed_res
+    else:
+        expected_pub = get_effective_public_key_hex(public_key_hex)
+        r_hex = str(sig.get("r", ""))
+        s_hex = str(sig.get("s", ""))
+        y_hex = str(sig.get("y", ""))
+        if not r_hex or not s_hex or not y_hex:
+            return False, "Missing Schnorr signature fields."
+        if y_hex.lower() != expected_pub.lower():
+            return False, "Invalid License Signature: Public key mismatch."
+
+        challenge = tinh_thach_thuc_fiat_shamir(
+            r_hex,
+            y_hex,
+            _canonical_payload(payload),
+            tien_to_mien=DOMAIN_CHALLENGE,
+        )
+        try:
+            ok = xac_thuc_schnorr_rfc5114(int(r_hex, 16), int(s_hex, 16), int(y_hex, 16), challenge)
+        except ValueError:
+            return False, "Invalid License Signature: Malformed hexadecimal values."
+        if not ok:
+            return False, "Invalid License Signature: Schnorr verification failed (tampered payload)."
 
     expiry_str = payload.get("expiry_date")
     if not expiry_str:
@@ -267,15 +297,26 @@ def verify_license_envelope_oss(
     if now_utc > exp_dt:
         return False, f"License expired on {exp_dt.strftime('%Y-%m-%d')}."
 
-    current_mac = normalize_mac(expected_mac or get_machine_mac())
-    bound_mac = normalize_mac(str(payload.get("mac_address", "")))
-    if bound_mac != current_mac and bound_mac != "ANY":
-        return False, f"Hardware Lock mismatch: license is bound to {bound_mac}, this machine is {current_mac}."
+    binding_mode = str(payload.get("binding_mode") or "mac").strip().lower()
+    if binding_mode == "org_floating":
+        if not str(payload.get("company_name") or "").strip():
+            return False, "org_floating license requires a non-empty company_name."
+    elif binding_mode == "node_id":
+        bound_node = str(payload.get("node_id") or "").strip()
+        cur_node = (expected_node_id or get_or_create_node_id()).strip()
+        if bound_node.upper() != "ANY" and bound_node != cur_node:
+            return False, f"Node ID mismatch: license is bound to {bound_node}, this node is {cur_node}."
+    else:
+        current_mac = normalize_mac(expected_mac or get_machine_mac())
+        bound_mac = normalize_mac(str(payload.get("mac_address", "")))
+        if bound_mac != current_mac and bound_mac != "ANY":
+            return False, f"Hardware Lock mismatch: license is bound to {bound_mac}, this machine is {current_mac}."
 
     days_left = max(0, int((exp_dt - now_utc).total_seconds() // 86400) + 1)
     tier = str(payload.get("tier", "Enterprise"))
     result = dict(payload)
-    result["signature_scheme"] = "schnorr-rfc5114"
+    result["signature_scheme"] = scheme
+    result["binding_mode"] = binding_mode
     result["verify_only_mode"] = True
     result["is_trial"] = "trial" in tier.lower()
     result["days_remaining"] = days_left

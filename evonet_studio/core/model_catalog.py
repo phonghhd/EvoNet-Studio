@@ -367,14 +367,34 @@ def detect_local_inference_capabilities() -> Dict[str, Any]:
     cuda_available = False
     cuda_device = ""
     if has_torch:
-        try:
-            import torch
+        import shutil
+        import subprocess
+        import sys
 
-            cuda_available = bool(torch.cuda.is_available())
-            if cuda_available:
-                cuda_device = str(torch.cuda.get_device_name(0))
-        except Exception:
-            pass
+        if "torch" in sys.modules:
+            try:
+                torch_mod = sys.modules["torch"]
+                cuda_available = bool(torch_mod.cuda.is_available())
+                if cuda_available:
+                    cuda_device = str(torch_mod.cuda.get_device_name(0))
+            except Exception:
+                pass
+        elif shutil.which("nvidia-smi"):
+            # Probe GPU presence via nvidia-smi (~20ms) without eagerly importing torch (~3s + 400MB RAM)
+            try:
+                proc = subprocess.run(
+                    ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+                    capture_output=True,
+                    text=True,
+                    timeout=3.0,
+                    check=False,
+                )
+                first_gpu = (proc.stdout or "").strip().splitlines()
+                if proc.returncode == 0 and first_gpu and first_gpu[0].strip():
+                    cuda_available = True
+                    cuda_device = first_gpu[0].strip()
+            except Exception:
+                pass
 
     return {
         "torch": has_torch,

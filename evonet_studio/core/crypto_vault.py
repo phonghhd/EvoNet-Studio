@@ -91,16 +91,23 @@ class SecretVault:
             return hashlib.sha256(b"evonet-master-env:" + raw_env.encode("utf-8")).digest()
 
         with self._lock:
-            if self._key_file.is_file():
+            if self._key_file.exists():
                 try:
                     raw_hex = self._key_file.read_text(encoding="utf-8").strip()
                     key_bytes = bytes.fromhex(raw_hex)
-                    if len(key_bytes) >= 32:
-                        self._source = "local_key_file"
-                        self._key_acl = self.harden_file_permissions(self._key_file)
-                        return key_bytes[:32]
-                except Exception:
-                    pass
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"Refusing to overwrite existing SecretVault key file '{self._key_file}' after read/parse failure: {exc}. "
+                        "Restore the key file, fix permissions, or provide EVONET_MASTER_KEY explicitly."
+                    ) from exc
+                if len(key_bytes) < 32:
+                    raise RuntimeError(
+                        f"Existing SecretVault key file '{self._key_file}' is truncated/corrupt (<32 bytes). "
+                        "Refusing to silently regenerate a new key to avoid irreversible data loss."
+                    )
+                self._source = "local_key_file"
+                self._key_acl = self.harden_file_permissions(self._key_file)
+                return key_bytes[:32]
             new_key = secrets.token_bytes(32)
             tmp = self._key_file.with_suffix(".tmp")
             tmp.write_text(new_key.hex(), encoding="utf-8")

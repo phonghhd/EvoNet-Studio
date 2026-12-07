@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>EvoNet-Studio Pro — Nền tảng LLMOps &amp; AI Nội bộ</title>
-  <link rel="stylesheet" href="/static/css/studio.css?v=2.10" />
+  <link rel="stylesheet" href="/static/css/studio.css?v=2.11" />
 </head>
 <body>
   <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
@@ -151,7 +151,7 @@
   </div>
 
   <!-- Enterprise SSO Login Overlay (auto-shown only in Enterprise Edition when unauthenticated) -->
-  <div id="ent-login-modal" class="modal-backdrop" style="display:none;">
+  <div id="ent-login-modal" class="modal-backdrop" style="display:none;" role="dialog" aria-modal="true" aria-label="Đăng nhập EvoNet-Studio Enterprise">
     <div class="modal-card login-modal-card">
       <div style="display:flex;align-items:center;gap:0.7rem;margin-bottom:0.65rem;">
         <div class="brand-logo" style="width:38px;height:38px;font-size:0.95rem;">🔐</div>
@@ -191,7 +191,7 @@
   </div>
 
   <!-- Compact License Upload & Enterprise Runtime Installer Modal (Portal handles Account/Trial/Billing) -->
-  <div id="account-modal" class="modal-backdrop" style="display:none;">
+  <div id="account-modal" class="modal-backdrop" style="display:none;" role="dialog" aria-modal="true" aria-label="Kích hoạt bản quyền và Enterprise Runtime">
     <div class="modal-card modal-card-wide">
       <div class="modal-head">
         <div>
@@ -211,16 +211,16 @@
       <!-- Tab 1: Upload / Paste license.key from extracted EvoNet_Enterprise.zip -->
       <div class="subpanel active" id="sub-acc-upload">
         <div class="field">
-          <label>Chọn tệp <code>license.key</code> vừa giải nén từ <code>EvoNet_Enterprise.zip</code></label>
+          <label for="acc-lic-file">Chọn tệp <code>license.key</code> vừa giải nén từ <code>EvoNet_Enterprise.zip</code></label>
           <input type="file" id="acc-lic-file" accept=".key,.json,.txt" />
         </div>
         <div class="field">
-          <label>Hoặc dán nội dung JSON của <code>license.key</code></label>
+          <label for="acc-lic-text">Hoặc dán nội dung JSON của <code>license.key</code></label>
           <textarea id="acc-lic-text" rows="5" placeholder='{"version":2,"scheme":"schnorr-rfc5114",...}'></textarea>
         </div>
         <div class="form-row">
-          <div><label>Email Admin SSO cục bộ (tùy chọn)</label><input type="email" id="acc-up-email" placeholder="admin@company.vn" /></div>
-          <div><label>Mật khẩu Admin SSO (≥ 8 ký tự, tùy chọn)</label><input type="password" id="acc-up-pass" placeholder="Để trống nếu đã từng tạo Admin..." /></div>
+          <div><label for="acc-up-email">Email Admin SSO cục bộ (tùy chọn)</label><input type="email" id="acc-up-email" placeholder="admin@company.vn" /></div>
+          <div><label for="acc-up-pass">Mật khẩu Admin SSO (≥ 8 ký tự, tùy chọn)</label><input type="password" id="acc-up-pass" placeholder="Để trống nếu đã từng tạo Admin..." /></div>
         </div>
         <div class="btn-row">
           <button class="btn btn-ok" type="button" id="btn-acc-upload-go">⚡ Xác thực Schnorr &amp; Kích hoạt Enterprise</button>
@@ -256,6 +256,6 @@
   <!-- Toast Container -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/js/app.js?v=2.10"></script>
+  <script type="module" src="/static/js/app.js?v=2.11"></script>
 </body>
 </html>

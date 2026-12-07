@@ -1,8 +1,8 @@
 # ==============================================================================
 # EvoNet-Studio Enterprise — Production SME Stack with Automatic HTTPS (Caddy 2)
 # Usage:
-#   1) Put your license.key in ./license/license.key
-#   2) Create .env with STUDIO_DOMAIN, EVONET_ADMIN_PASSWORD, EVONET_MASTER_KEY
+#   1) Put your license.key in deploy/docker/license/license.key
+#   2) Create deploy/docker/.env with STUDIO_DOMAIN, EVONET_ADMIN_PASSWORD, EVONET_MASTER_KEY
 #   3) docker compose -f deploy/docker/docker-compose.prod.yml up -d
 # ==============================================================================
 services:
@@ -14,8 +14,10 @@ services:
       - "8080"
     environment:
       - EVONET_ENTERPRISE_PORT=8080
+      - EVONET_DATA_DIR=/app/data
       - EVONET_LICENSE_FILE=/app/license/license.key
       - EVONET_PORTAL_URL=${EVONET_PORTAL_URL:-https://evonet-studio-portal.founder-27e.workers.dev}
+      - EVONET_CRL_URL=${EVONET_CRL_URL:-https://evonet-studio-portal.founder-27e.workers.dev/api/licenses/crl}
       - EVONET_TRUST_PROXY=true
       - EVONET_ENABLE_SWAGGER=false
       - EVONET_ENFORCE_MONOTONIC_CLOCK=true
@@ -25,7 +27,9 @@ services:
       - EVONET_METRICS_TOKEN=${EVONET_METRICS_TOKEN:-}
       - EVONET_RESERVE_GPU0_FOR_INFERENCE=${EVONET_RESERVE_GPU0_FOR_INFERENCE:-true}
     volumes:
-      - ./license:/app/license:ro
+      # Writable mount allows in-UI license Hot-Reload; mounting :ro is also safe because
+      # .license_clock and .crl_cache.json automatically fall back to writable /app/data.
+      - ./license:/app/license
       - evonet_data:/app/data
       - evonet_outputs:/app/outputs
     logging:

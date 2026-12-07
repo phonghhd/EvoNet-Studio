@@ -9,6 +9,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 from evonet_studio.core.cluster_backends import build_cluster_runtime
 from evonet_studio.core.config import StudioConfig, get_default_config
 from evonet_studio.core.job_manager import JobManager, JobRecord
+from evonet_studio.core.tracing import TraceStore
 from evonet_studio.services.agent_service import AgentService
 from evonet_studio.services.data_service import DataService
 from evonet_studio.services.deploy_service import DeployService
@@ -42,6 +43,10 @@ class StudioEngine:
             detected_gpus = 0
         self.jobs.configure_gpu_scheduler(total_gpus=detected_gpus)
         self.cluster = build_cluster_runtime(self.config.data_dir)
+        self.traces = TraceStore(
+            self.config.data_dir / "traces.db",
+            max_traces=300 if self.config.low_memory_mode else 1000,
+        )
         self.data = DataService(self.config, self.jobs)
         self.training = TrainingService(self.config, self.jobs, self.monitor)
         self.rag = RagService(self.config)
@@ -312,3 +317,4 @@ class StudioEngine:
     def close(self) -> None:
         self.deploy.stop_server()
         self.rag.close()
+        self.traces.close()

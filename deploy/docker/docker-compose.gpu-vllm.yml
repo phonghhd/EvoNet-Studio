@@ -17,16 +17,32 @@ services:
       - "8080:8080"
     environment:
       - EVONET_ENTERPRISE_PORT=8080
+      - EVONET_DATA_DIR=/app/data
       - EVONET_LICENSE_FILE=/app/license/license.key
-      - EVONET_ALLOW_PRIVATE_OUTBOUND=true
+      - EVONET_PORTAL_URL=${EVONET_PORTAL_URL:-https://evonet-studio-portal.founder-27e.workers.dev}
+      - EVONET_CRL_URL=${EVONET_CRL_URL:-https://evonet-studio-portal.founder-27e.workers.dev/api/licenses/crl}
+      - EVONET_ENFORCE_MONOTONIC_CLOCK=true
+      # Note: vLLM and Ollama gateway modes explicitly permit internal sidecar URLs
+      # without disabling global SSRF protection (do NOT set EVONET_ALLOW_PRIVATE_OUTBOUND=true).
       - EVONET_ADMIN_PASSWORD=${EVONET_ADMIN_PASSWORD:?Set EVONET_ADMIN_PASSWORD in .env}
       - EVONET_MASTER_KEY=${EVONET_MASTER_KEY:-}
       - EVONET_AUDIT_HMAC_KEY=${EVONET_AUDIT_HMAC_KEY:-}
       - EVONET_METRICS_TOKEN=${EVONET_METRICS_TOKEN:-}
     volumes:
-      - ./license:/app/license:ro
+      - ./license:/app/license
       - evonet_gpu_data:/app/data
       - evonet_gpu_outputs:/app/outputs
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "25m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     networks:
       - evonet-gpu-internal
 

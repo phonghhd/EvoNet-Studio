@@ -5,7 +5,9 @@ metadata:
   labels:
     {{- include "evonet-studio.labels" . | nindent 4 }}
 spec:
+  {{- if not .Values.autoscaling.enabled }}
   replicas: {{ .Values.replicaCount }}
+  {{- end }}
   strategy:
     {{- if .Values.ha.enabled }}
     type: RollingUpdate
@@ -51,6 +53,16 @@ spec:
           env:
             - name: EVONET_ENTERPRISE_PORT
               value: {{ .Values.service.port | quote }}
+            - name: EVONET_LICENSE_FILE
+              value: "{{ .Values.license.mountPath }}/{{ .Values.license.secretKey }}"
+            {{- if .Values.license.allowActivationBoot }}
+            - name: EVONET_ALLOW_ACTIVATION_BOOT
+              value: "true"
+            {{- end }}
+            {{- if .Values.ingress.enabled }}
+            - name: EVONET_TRUST_PROXY
+              value: "true"
+            {{- end }}
             {{- if .Values.ha.enabled }}
             - name: EVONET_VECTOR_BACKEND
               value: {{ .Values.ha.vectorBackend | quote }}
@@ -100,19 +112,36 @@ spec:
               {{- if .Values.gpu.enabled }}
               nvidia.com/gpu: {{ .Values.gpu.count }}
               {{- end }}
-          {{- if .Values.persistence.enabled }}
+          {{- if or .Values.persistence.enabled .Values.license.existingSecret }}
           volumeMounts:
+            {{- if .Values.persistence.enabled }}
             - name: studio-data
               mountPath: /app/data
             - name: studio-outputs
               mountPath: /app/outputs
+            {{- end }}
+            {{- if .Values.license.existingSecret }}
+            - name: studio-license
+              mountPath: {{ .Values.license.mountPath }}
+              readOnly: true
+            {{- end }}
           {{- end }}
-      {{- if .Values.persistence.enabled }}
+      {{- if or .Values.persistence.enabled .Values.license.existingSecret }}
       volumes:
+        {{- if .Values.persistence.enabled }}
         - name: studio-data
           persistentVolumeClaim:
             claimName: {{ include "evonet-studio.fullname" . }}-data
         - name: studio-outputs
           persistentVolumeClaim:
             claimName: {{ include "evonet-studio.fullname" . }}-outputs
+        {{- end }}
+        {{- if .Values.license.existingSecret }}
+        - name: studio-license
+          secret:
+            secretName: {{ .Values.license.existingSecret }}
+            items:
+              - key: {{ .Values.license.secretKey }}
+                path: {{ .Values.license.secretKey }}
+        {{- end }}
       {{- end }}
