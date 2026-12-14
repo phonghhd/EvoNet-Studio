@@ -53,14 +53,18 @@ jobs:
       - name: Validate Frontend JavaScript syntax
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
-      - name: Run node --check, TypeScript build & UI hygiene checks
+      - name: Run node --check & UI hygiene checks
+        shell: bash
         run: |
           python -c "import pathlib, re, subprocess, sys; js_files = sorted(pathlib.Path('evonet_studio/web/js').glob('*.js')); [subprocess.run(['node', '--check', str(p)], check=True) for p in js_files]; subprocess.run(['node', '--check', 'evonet_studio/web/bundle/studio-ui.js'], check=True); bad_dlg = [str(p) for p in js_files if p.name != 'ui_dialogs.js' and re.search(r'(?<!ui)(?<![A-Za-z0-9_])(?:window\.)?(?:confirm|prompt)\s*\(', p.read_text(encoding='utf-8'))]; bad_w = [str(p) for p in js_files if re.search(r'color:\s*(?:#fff\b|#ffffff\b|white\b)', p.read_text(encoding='utf-8'), re.I)]; bsrc = pathlib.Path('evonet_studio/web/bundle/studio-ui.js').read_text(encoding='utf-8'); bad_cdn = [u for u in ('cdn.jsdelivr.net', 'unpkg.com', 'cdnjs.cloudflare.com') if u in bsrc]; sys.exit(f'UI hygiene failed: dialogs={bad_dlg}, white={bad_w}, cdn={bad_cdn}') if (bad_dlg or bad_w or bad_cdn) else print('JS_SYNTAX_AND_HYGIENE_OK')"
-          if [ "${{ runner.os }}" = "Linux" ] && [ "${{ matrix.python-version }}" = "3.12" ]; then
-            cd frontend && npm ci --no-audit --no-fund && npm run check
-          fi
+
+      - name: Build & Typecheck Frontend (TypeScript + Vite)
+        if: ${{ runner.os == 'Linux' && matrix.python-version == '3.12' }}
+        shell: bash
+        run: |
+          cd frontend && npm ci --no-audit --no-fund && npm run check
 
       - name: Run Open-Source Smoke Tests
         run: |
