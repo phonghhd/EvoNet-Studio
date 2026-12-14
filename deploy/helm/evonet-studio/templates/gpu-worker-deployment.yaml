@@ -26,17 +26,32 @@ spec:
       {{- end }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- $workerAccel := lower (default "nvidia" .Values.gpuWorker.acceleratorType) }}
+      {{- if or (eq $workerAccel "tpu") (eq $workerAccel "tpu_xla") }}
+      nodeSelector:
+        cloud.google.com/gke-tpu-accelerator: {{ .Values.gpuWorker.tpuVersion | default "tpu-v5-lite-podslice" | quote }}
+        cloud.google.com/gke-tpu-topology: {{ .Values.gpuWorker.tpuTopology | default "2x2" | quote }}
+      {{- end }}
       containers:
         - name: evonet-gpu-worker
           image: "{{ .Values.image.repository }}:{{ .Values.gpuWorker.imageTag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["python", "-m", "evonet_studio.workers.compute_worker"]
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           env:
             - name: EVONET_WORKER_ROLE
-              value: "gpu_training"
+              value: {{ if or (eq $workerAccel "tpu") (eq $workerAccel "tpu_xla") }}"tpu_training"{{ else }}"gpu_training"{{ end }}
+            - name: EVONET_ACCELERATOR_TYPE
+              value: {{ $workerAccel | quote }}
             - name: EVONET_RESERVE_GPU0_FOR_INFERENCE
               value: "false"
+            {{- if or (eq $workerAccel "tpu") (eq $workerAccel "tpu_xla") }}
+            - name: PJRT_DEVICE
+              value: "TPU"
+            - name: XLA_USE_BF16
+              value: "1"
+            {{- end }}
             {{- range $k, $v := .Values.env }}
             - name: {{ $k }}
               value: {{ $v | quote }}
@@ -47,12 +62,21 @@ spec:
                 name: {{ .Values.existingSecret }}
           {{- end }}
           resources:
+            {{- $workerResKey := include "evonet-studio.acceleratorResourceKey" $workerAccel }}
             requests:
               cpu: {{ .Values.gpuWorker.resources.requests.cpu }}
               memory: {{ .Values.gpuWorker.resources.requests.memory }}
+              {{- if $workerResKey }}
+              {{ $workerResKey }}: {{ .Values.gpuWorker.gpuCount }}
+              {{- else }}
               nvidia.com/gpu: {{ .Values.gpuWorker.gpuCount }}
+              {{- end }}
             limits:
               cpu: {{ .Values.gpuWorker.resources.limits.cpu }}
               memory: {{ .Values.gpuWorker.resources.limits.memory }}
+              {{- if $workerResKey }}
+              {{ $workerResKey }}: {{ .Values.gpuWorker.gpuCount }}
+              {{- else }}
               nvidia.com/gpu: {{ .Values.gpuWorker.gpuCount }}
+              {{- end }}
 {{- end }}

@@ -40,6 +40,8 @@ def test_oss_health_overview_and_static_assets(oss_client):
     assert client.get("/").status_code == 200
     for asset in (
         "/static/css/studio.css",
+        "/static/bundle/studio-ui.css",
+        "/static/bundle/studio-ui.js",
         "/static/js/api.js",
         "/static/js/i18n.js",
         "/static/js/app.js",

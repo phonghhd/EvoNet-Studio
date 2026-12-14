@@ -299,30 +299,305 @@ class DeployService:
 
         return self.jobs.submit("merge", f"Merge LoRA -> {out_path}", _run, params={"base_model": base_model, "lora_path": lora_path, "out_path": out_path})
 
-    def export_gguf(self, model_path: str, quantization: str = "q4_k_m") -> Dict[str, Any]:
-        """Export model to GGUF v3 using vietnamese_ai.export.XuatGGUF (with Unsloth GPU fast path)."""
-        out_path = f"{model_path}-{quantization}.gguf" if not model_path.endswith(".gguf") else model_path
+    @staticmethod
+    def _find_llama_cpp_converter() -> Optional[List[str]]:
+        """Locate cross-platform `llama.cpp` HF->GGUF converter without requiring Unsloth/CUDA."""
+        for bin_name in ("convert_hf_to_gguf.py", "llama-convert-hf-to-gguf"):
+            found = shutil.which(bin_name)
+            if found:
+                return [sys.executable, found] if found.endswith(".py") else [found]
+        env_dir = os.environ.get("EVONET_LLAMA_CPP_DIR", "").strip()
+        if env_dir:
+            cand = Path(env_dir) / "convert_hf_to_gguf.py"
+            if cand.is_file():
+                return [sys.executable, str(cand)]
+        return None
+
+    @staticmethod
+    def _find_llama_quantize() -> Optional[str]:
+        for bin_name in ("llama-quantize", "quantize"):
+            found = shutil.which(bin_name)
+            if found:
+                return found
+        env_dir = os.environ.get("EVONET_LLAMA_CPP_DIR", "").strip()
+        if env_dir:
+            for rel in ("llama-quantize", "build/bin/llama-quantize"):
+                cand = Path(env_dir) / rel
+                if cand.is_file():
+                    return str(cand)
+        return None
+
+    _ALLOWED_GGUF_QUANTS = frozenset(
+        {
+            "q2_k",
+            "q3_k_s",
+            "q3_k_m",
+            "q3_k_l",
+            "q4_0",
+            "q4_1",
+            "q4_k_s",
+            "q4_k_m",
+            "q5_0",
+            "q5_1",
+            "q5_k_s",
+            "q5_k_m",
+            "q6_k",
+            "q8_0",
+            "f16",
+            "bf16",
+            "f32",
+            "iq2_xxs",
+            "iq2_xs",
+            "iq3_xxs",
+            "iq3_s",
+            "iq4_nl",
+            "iq4_xs",
+        }
+    )
+
+    @staticmethod
+    def _validate_mlx_base_model(base_model: str, config: StudioConfig) -> Optional[str]:
+        """Validate `model` read from `mlx_lora_config.json` to block CLI flag injection or path traversal."""
+        import re
+
+        val = str(base_model or "").strip()
+        if not val or val.startswith("-"):
+            return None
+        if any(ch in val for ch in ("\x00", "\r", "\n", ";", "`", "$", "|", "&")):
+            return None
+        looks_like_path = val.startswith(("/", "./", "../", "~")) or ".." in val or "\\" in val
+        if looks_like_path:
+            try:
+                return str(config.resolve_safe_path(val))
+            except ValueError:
+                return None
+        if not re.fullmatch(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)?", val):
+            return None
+        return val
+
+    @staticmethod
+    def _resolve_onnx_execution_provider(target_ep: str = "auto") -> Dict[str, Any]:
+        """Select optimal ONNX Runtime Execution Provider across Windows DirectML, Intel OpenVINO, Apple CoreML, ROCm, CUDA & CPU."""
+        import platform as _plat
+
+        from evonet_studio.core.hardware import AcceleratorBackend, detect_accelerator_topology
+
+        ep_map = {
+            "directml": ("DmlExecutionProvider", "Windows DirectML GPU (AMD / Intel / NVIDIA on Windows)"),
+            "openvino": ("OpenVINOExecutionProvider", "Intel OpenVINO (Arc XPU / Core Ultra NPU / Xeon CPU)"),
+            "coreml": ("CoreMLExecutionProvider", "Apple Silicon Neural Engine / Metal CoreML"),
+            "rocm": ("ROCMExecutionProvider", "AMD ROCm GPU"),
+            "cuda": ("CUDAExecutionProvider", "NVIDIA CUDA GPU"),
+            "cpu": ("CPUExecutionProvider", "Universal CPU (AVX2 / ARM NEON)"),
+        }
+        req = (target_ep or "auto").strip().lower()
+        if req != "auto" and req not in ep_map:
+            raise ValueError(
+                f"Unsupported ONNX Execution Provider '{target_ep}'. "
+                f"Supported values: auto, {', '.join(sorted(ep_map.keys()))}."
+            )
+        if req in ep_map:
+            provider, desc = ep_map[req]
+            return {"target": req, "provider": provider, "description": desc}
+
+        topo = detect_accelerator_topology()
+        if _plat.system() == "Windows" and topo.primary_backend != AcceleratorBackend.CUDA:
+            provider, desc = ep_map["directml"]
+            return {"target": "directml", "provider": provider, "description": desc}
+        if topo.primary_backend == AcceleratorBackend.XPU:
+            provider, desc = ep_map["openvino"]
+            return {"target": "openvino", "provider": provider, "description": desc}
+        if topo.primary_backend == AcceleratorBackend.MPS:
+            provider, desc = ep_map["coreml"]
+            return {"target": "coreml", "provider": provider, "description": desc}
+        if topo.primary_backend == AcceleratorBackend.ROCM:
+            provider, desc = ep_map["rocm"]
+            return {"target": "rocm", "provider": provider, "description": desc}
+        if topo.primary_backend == AcceleratorBackend.CUDA:
+            provider, desc = ep_map["cuda"]
+            return {"target": "cuda", "provider": provider, "description": desc}
+        provider, desc = ep_map["cpu"]
+        return {"target": "cpu", "provider": provider, "description": desc}
+
+    def get_export_toolchain_status(self) -> Dict[str, Any]:
+        """Inspect available cross-platform (non-CUDA) GGUF & Binary ONNX export toolchains."""
+        import importlib.util
+
+        def _has(pkg: str) -> bool:
+            try:
+                return importlib.util.find_spec(pkg) is not None
+            except Exception:
+                return False
+
+        converter = self._find_llama_cpp_converter()
+        quantizer = self._find_llama_quantize()
+        ep_info = self._resolve_onnx_execution_provider("auto")
+        return {
+            "gguf": {
+                "llama_cpp_converter": bool(converter),
+                "llama_quantize": bool(quantizer),
+                "mlx_lm_fuse": _has("mlx_lm"),
+                "native_xuat_gguf": True,
+                "cuda_free_ready": bool(converter),
+            },
+            "onnx": {
+                "optimum_cli": bool(shutil.which("optimum-cli")),
+                "optimum_python": _has("optimum.exporters.onnx"),
+                "onnxruntime_genai": _has("onnxruntime_genai"),
+                "torch": _has("torch"),
+                "onnx": _has("onnx"),
+                "recommended_execution_provider": ep_info,
+            },
+        }
+
+    def export_gguf(
+        self,
+        model_path: str,
+        quantization: str = "q4_k_m",
+        allow_placeholder: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """Export model to GGUF v3 using cross-platform llama.cpp / MLX fuse / Unsloth CUDA / native XuatGGUF."""
+        import importlib.util
+
+        from evonet_studio.core.hardware import AcceleratorBackend, detect_accelerator_topology
+
+        q_norm = (quantization or "q4_k_m").strip().lower()
+        if q_norm not in self._ALLOWED_GGUF_QUANTS:
+            raise ValueError(
+                f"Unsupported GGUF quantization '{quantization}'. "
+                f"Allowed values: {', '.join(sorted(self._ALLOWED_GGUF_QUANTS))}."
+            )
+        out_path = f"{model_path}-{q_norm}.gguf" if not model_path.endswith(".gguf") else model_path
         Path(out_path).parent.mkdir(parents=True, exist_ok=True)
-
-        # 1. Try PyTorch / Unsloth model export if available
         llama_dir = str(Path(out_path).parent / "llama_cpp")
-        try:
-            from vietnamese_ai.fine_tuning.unsloth_wrapper import UnslothWrapper
+        mp = Path(model_path)
 
-            uw = UnslothWrapper()
-            if getattr(uw, "co_san_gpu", False) and os.path.exists(model_path):
-                uw.tai_mo_hinh(model_path)
-                exported = uw.xuat_gguf(out_path, quantization=quantization)
-                cfg = self.gguf_exporter.tao_config_llama_cpp(exported, duong_dan=llama_dir)
-                return {"status": "ok", "backend": "unsloth", "gguf_path": exported, "llama_cpp_config": cfg}
-        except Exception:
-            pass
+        # 1. NVIDIA CUDA-only Unsloth fast path (explicitly guarded by HAL so non-CUDA chips never crash)
+        topo = detect_accelerator_topology()
+        if topo.primary_backend == AcceleratorBackend.CUDA and mp.exists():
+            try:
+                from vietnamese_ai.fine_tuning.unsloth_wrapper import UnslothWrapper
 
-        # 2. Native vietnamese-ai XuatGGUF v3 export (loads REAL trained tensors from model_path when available!)
+                uw = UnslothWrapper()
+                if getattr(uw, "co_san_gpu", False):
+                    uw.tai_mo_hinh(model_path)
+                    exported = uw.xuat_gguf(out_path, quantization=q_norm)
+                    cfg = self.gguf_exporter.tao_config_llama_cpp(exported, duong_dan=llama_dir)
+                    return {
+                        "status": "ok",
+                        "backend": "unsloth",
+                        "gguf_path": exported,
+                        "loaded_from_checkpoint": True,
+                        "is_simulated_weights": False,
+                        "llama_cpp_config": cfg,
+                    }
+            except Exception:
+                pass
+
+        # 2. Apple Silicon MLX LoRA adapter fuse (optional pre-step before HF->GGUF conversion)
+        effective_hf_dir: Path = mp
+        mlx_fused = False
+        if (
+            mp.is_dir()
+            and (mp / "adapters").is_dir()
+            and (mp / "mlx_lora_config.json").is_file()
+            and importlib.util.find_spec("mlx_lm") is not None
+        ):
+            try:
+                mcfg = json.loads((mp / "mlx_lora_config.json").read_text(encoding="utf-8"))
+                base_m = self._validate_mlx_base_model(str(mcfg.get("model") or ""), self.config)
+                if base_m:
+                    fused_dir = mp / "fused_hf"
+                    fused_dir.mkdir(parents=True, exist_ok=True)
+                    fuse_proc = subprocess.run(
+                        [
+                            sys.executable,
+                            "-m",
+                            "mlx_lm.fuse",
+                            "--model",
+                            base_m,
+                            "--adapter-path",
+                            str(mp / "adapters"),
+                            "--save-path",
+                            str(fused_dir),
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=600,
+                    )
+                    if fuse_proc.returncode == 0 and (fused_dir / "config.json").is_file():
+                        effective_hf_dir = fused_dir
+                        mlx_fused = True
+            except Exception:
+                pass
+
+        # 3. Cross-Platform `llama.cpp` converter (`convert_hf_to_gguf.py` + `llama-quantize`) — works on CPU/ROCm/MPS/XPU/Windows!
+        is_hf_dir = effective_hf_dir.is_dir() and (effective_hf_dir / "config.json").is_file()
+        converter_cmd = self._find_llama_cpp_converter() if is_hf_dir else None
+        if is_hf_dir and converter_cmd is not None:
+            quantizer_bin = self._find_llama_quantize()
+            direct_outtype = q_norm if q_norm in ("f16", "bf16", "f32", "q8_0") else "f16"
+            intermediate_gguf = (
+                Path(out_path)
+                if (direct_outtype == q_norm or not quantizer_bin)
+                else Path(out_path).with_suffix(".f16.tmp.gguf")
+            )
+            conv_proc = subprocess.run(
+                [
+                    *converter_cmd,
+                    str(effective_hf_dir),
+                    "--outfile",
+                    str(intermediate_gguf),
+                    "--outtype",
+                    direct_outtype,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=900,
+            )
+            if conv_proc.returncode == 0 and intermediate_gguf.is_file() and intermediate_gguf.stat().st_size > 0:
+                final_gguf = intermediate_gguf
+                quantized_applied = direct_outtype == q_norm
+                if not quantized_applied and quantizer_bin:
+                    q_proc = subprocess.run(
+                        [quantizer_bin, str(intermediate_gguf), str(out_path), q_norm.upper()],
+                        capture_output=True,
+                        text=True,
+                        timeout=900,
+                    )
+                    if q_proc.returncode == 0 and Path(out_path).is_file() and Path(out_path).stat().st_size > 0:
+                        final_gguf = Path(out_path)
+                        quantized_applied = True
+                        try:
+                            intermediate_gguf.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                cfg = self.gguf_exporter.tao_config_llama_cpp(str(final_gguf), duong_dan=llama_dir)
+                return {
+                    "status": "ok",
+                    "backend": "llama.cpp (cross-platform)" + (" + mlx_lm.fuse" if mlx_fused else ""),
+                    "gguf_path": str(final_gguf),
+                    "quantization": q_norm if quantized_applied else direct_outtype,
+                    "loaded_from_checkpoint": True,
+                    "is_simulated_weights": False,
+                    "mlx_fused": mlx_fused,
+                    "size_mb": round(final_gguf.stat().st_size / (1024 * 1024), 2),
+                    "llama_cpp_config": cfg,
+                }
+
+        # 4. Native vietnamese-ai XuatGGUF v3 export (loads REAL trained tensors from model_path when available!)
         weights, weights_source = self._load_checkpoint_tensors(model_path)
         loaded_from_checkpoint = bool(weights)
         warning_msg: Optional[str] = None
         if not weights:
+            strict_no_placeholder = (
+                self.config.strict_production if allow_placeholder is None else (not bool(allow_placeholder))
+            )
+            if strict_no_placeholder:
+                raise FileNotFoundError(
+                    f"Không tìm thấy trọng số thật (.npz / .safetensors / HF checkpoint + llama.cpp) tại '{model_path}'. "
+                    "Chế độ Production (EVONET_STRICT_PRODUCTION=true) cấm xuất file GGUF chứa trọng số ngẫu nhiên giả."
+                )
             rng = np.random.default_rng(42)
             weights = {"evonet.embed.weight": rng.standard_normal((64, 64)).astype(np.float32)}
             weights_source = "placeholder_micro_core"
@@ -334,7 +609,7 @@ class DeployService:
         exported = self.gguf_exporter.xuat_tu_numpy(
             trong_so=weights,
             duong_dan=out_path,
-            quantization=quantization,
+            quantization=q_norm,
             thong_tin={
                 "name": Path(model_path).name or "evonet-model",
                 "architecture": "vietnamese_ai",
@@ -467,86 +742,120 @@ class DeployService:
             "freed_mb": round(sz / (1024 * 1024), 3),
         }
 
-    def export_onnx(self, model_path: str = "outputs/evonet_model", output_path: str = "") -> Dict[str, Any]:
-        """Export model artifact to ONNX using checkpoint weights when present, with explicit fallback warnings."""
-        out_file = output_path or (f"{model_path}.onnx" if not model_path.endswith(".onnx") else model_path)
-        Path(out_file).parent.mkdir(parents=True, exist_ok=True)
+    def export_onnx(
+        self,
+        model_path: str = "outputs/evonet_model",
+        output_path: str = "",
+        target_ep: str = "auto",
+    ) -> Dict[str, Any]:
+        """Export a real trained model checkpoint to a genuine binary `.onnx` graph (DirectML / OpenVINO / CoreML / CUDA / CPU)."""
+        mp = Path(model_path)
+        if not mp.exists():
+            raise FileNotFoundError(
+                f"Model checkpoint not found at '{model_path}'. "
+                "Train or specify an existing HuggingFace checkpoint directory before exporting to ONNX."
+            )
 
-        # 1. Prefer real saved checkpoint tensors from `model_path`
-        tensors, weights_source = self._load_checkpoint_tensors(model_path)
-        if tensors:
-            manifest_info: Dict[str, Any] = {}
-            mp = Path(model_path)
-            mf = mp / "training_manifest.json" if mp.is_dir() else None
-            if mf and mf.is_file():
-                try:
-                    manifest_info = json.loads(mf.read_text(encoding="utf-8"))
-                except Exception:
-                    pass
-            graph = {
-                "ir_version": 8,
-                "opset_import": 12,
-                "format": "vietnamese-ai-native-onnx",
-                "source_model": model_path,
-                "weights_source": weights_source,
-                "loaded_from_checkpoint": True,
-                "training_manifest": manifest_info,
-                "nodes": ["MatMul", "Add"],
-                "initializers": {
-                    k: {"shape": list(v.shape), "dtype": str(v.dtype), "norm": round(float(np.linalg.norm(v)), 6)}
-                    for k, v in tensors.items()
-                },
-            }
-            manifest_out = Path(out_file).with_suffix(".onnx.manifest.json")
-            manifest_out.write_text(json.dumps(graph, ensure_ascii=False, indent=2), encoding="utf-8")
-            return {
-                "status": "manifest_exported",
-                "backend": "vietnamese_ai.XuatONNX (checkpoint manifest)",
-                "onnx_path": str(manifest_out),
-                "loaded_from_checkpoint": True,
-                "weights_source": weights_source,
-                "tensor_count": len(tensors),
-                "note": "Exported structured ONNX checkpoint manifest (.onnx.manifest.json) because binary ONNX protobuf export requires PyTorch + onnx.",
-                "detail": graph,
-            }
+        out_file = Path(output_path) if output_path else Path(f"{model_path}.onnx" if not model_path.endswith(".onnx") else model_path)
+        out_dir = out_file.parent if out_file.suffix.lower() == ".onnx" else out_file
 
-        # 2. Fallback to reference Micro-Core ONNX export with explicit transparency warning
-        warning_msg = (
-            f"No trained checkpoint weights found at '{model_path}'. "
-            "Exported reference Micro-Core ONNX artifact instead; train or specify a saved checkpoint directory for real model export."
-        )
-        try:
-            from vietnamese_ai.fine_tuning.auto_finetuner import BoTinhChinhMoHinh
+        import importlib.util
 
-            ft = BoTinhChinhMoHinh(mo_hinh="vgpt2", nhiem_vu="sft", che_do_offline=True)
-            res = ft.xuat_onnx(out_file)
+        def _safe_has_pkg(pkg: str) -> bool:
+            try:
+                return importlib.util.find_spec(pkg) is not None
+            except Exception:
+                return False
+
+        has_torch = _safe_has_pkg("torch")
+        has_onnx = _safe_has_pkg("onnx")
+        has_optimum_py = _safe_has_pkg("optimum.exporters.onnx")
+        optimum_cli = shutil.which("optimum-cli")
+        is_hf_dir = mp.is_dir() and (mp / "config.json").is_file()
+        ep_info = self._resolve_onnx_execution_provider(target_ep)
+
+        def _write_ep_runtime_cfg(target_dir: Path, onnx_file: Path) -> str:
+            cfg_path = target_dir / "onnx_runtime_config.json"
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "onnx_model": onnx_file.name,
+                        "execution_provider": ep_info["provider"],
+                        "target": ep_info["target"],
+                        "description": ep_info["description"],
+                        "fallback_providers": [ep_info["provider"], "CPUExecutionProvider"],
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            return str(cfg_path)
+
+        # Path A: `optimum-cli export onnx` (binary protobuf graph)
+        if is_hf_dir and optimum_cli and has_torch and has_onnx:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            cmd = [optimum_cli, "export", "onnx", "--model", str(mp), str(out_dir)]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            if proc.returncode != 0:
+                err_tail = (proc.stderr or proc.stdout or "").strip()[-400:]
+                raise RuntimeError(f"optimum-cli ONNX export failed (exit {proc.returncode}): {err_tail}")
+            produced = sorted(out_dir.glob("*.onnx"), key=lambda p: p.stat().st_size, reverse=True)
+            if not produced or produced[0].stat().st_size <= 0:
+                raise RuntimeError(f"optimum-cli completed but produced no binary .onnx graph in '{out_dir}'.")
+            ep_cfg_path = _write_ep_runtime_cfg(out_dir, produced[0])
             return {
                 "status": "ok",
-                "backend": "vietnamese_ai.XuatONNX",
-                "onnx_path": res.get("duong_dan", out_file),
-                "loaded_from_checkpoint": False,
-                "warning": warning_msg,
-                "detail": res,
+                "backend": "optimum-cli (binary ONNX)",
+                "onnx_path": str(produced[0]),
+                "size_mb": round(produced[0].stat().st_size / (1024 * 1024), 2),
+                "loaded_from_checkpoint": True,
+                "execution_provider": ep_info,
+                "runtime_config_path": ep_cfg_path,
+                "files": [p.name for p in produced],
             }
-        except Exception as exc:
-            meta_file = Path(out_file).with_suffix(".onnx.json")
-            manifest = {
-                "format": "vietnamese-ai-onnx-manifest",
-                "source_model": model_path,
-                "target_onnx": out_file,
-                "loaded_from_checkpoint": False,
-                "warning": warning_msg,
-                "note": f"Install optional `vietnamese-ai[export]` (onnxruntime + skl2onnx) for binary ONNX graph export ({exc}).",
-            }
-            meta_file.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        # Path B: Direct Python API `optimum.exporters.onnx.main_export` (no CLI PATH dependency)
+        if is_hf_dir and has_optimum_py and has_torch and has_onnx:
+            from optimum.exporters.onnx import main_export  # type: ignore
+
+            out_dir.mkdir(parents=True, exist_ok=True)
+            main_export(model_name_or_path=str(mp), output=out_dir)
+            produced = sorted(out_dir.glob("*.onnx"), key=lambda p: p.stat().st_size, reverse=True)
+            if not produced or produced[0].stat().st_size <= 0:
+                raise RuntimeError(f"optimum.exporters.onnx.main_export produced no binary .onnx graph in '{out_dir}'.")
+            ep_cfg_path = _write_ep_runtime_cfg(out_dir, produced[0])
             return {
-                "status": "manifest_exported",
-                "backend": "vietnamese_ai.XuatONNX",
-                "onnx_path": str(meta_file),
-                "loaded_from_checkpoint": False,
-                "warning": warning_msg,
-                "detail": manifest,
+                "status": "ok",
+                "backend": "optimum.exporters.onnx (binary ONNX)",
+                "onnx_path": str(produced[0]),
+                "size_mb": round(produced[0].stat().st_size / (1024 * 1024), 2),
+                "loaded_from_checkpoint": True,
+                "execution_provider": ep_info,
+                "runtime_config_path": ep_cfg_path,
+                "files": [p.name for p in produced],
             }
+
+        missing_parts: List[str] = []
+        if not has_torch:
+            missing_parts.append("torch")
+        if not has_onnx:
+            missing_parts.append("onnx")
+        if not (optimum_cli or has_optimum_py):
+            missing_parts.append("optimum[onnxruntime]")
+        if not is_hf_dir:
+            reason = (
+                f"Checkpoint '{model_path}' is not a standard HuggingFace model directory (missing config.json). "
+                "Binary ONNX graph export requires a full HuggingFace checkpoint; fake JSON manifests are disabled."
+            )
+        else:
+            reason = (
+                f"Binary ONNX export toolchain not installed (missing: {', '.join(missing_parts)}). "
+                f"Install with `pip install 'optimum[onnxruntime]' torch onnx` (or `onnxruntime-directml` on Windows / "
+                f"`optimum-intel[openvino]` on Intel XPU/NPU) and run: "
+                f"`optimum-cli export onnx --model \"{model_path}\" \"{out_dir}\"`."
+            )
+        raise NotImplementedError(reason)
 
     def get_edge_catalog(self) -> Dict[str, Any]:
         """Return RAM-aware Vietnamese GGUF & ONNX Edge Model Hub catalog."""
@@ -752,6 +1061,16 @@ class DeployService:
 
             proc_env = os.environ.copy()
             proc_env["EVONET_OUTPUTS_DIR"] = str(self.config.outputs_dir)
+            sched_st = self.jobs.gpu_scheduler.status()
+            reserved_devs = sched_st.get("inference_reserved_gpus") or []
+            if reserved_devs:
+                inf_env = self.jobs.gpu_scheduler.build_device_env(int(reserved_devs[0]))
+                proc_env.update(inf_env)
+                self.server_logs.append(
+                    f"Inference Lane Isolation active: pinned to "
+                    f"{str(sched_st.get('accelerator_backend') or 'gpu').upper()} "
+                    f"device #{reserved_devs[0]} ({json.dumps(inf_env, ensure_ascii=False)})"
+                )
             if api_key and api_key.strip():
                 # Pass API key via environment variable so it is never exposed in process argv (`ps aux`)
                 proc_env["EVONET_API_KEY"] = api_key.strip()

@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import re
+import subprocess
+import sys
 import time
 import zlib
 from pathlib import Path
@@ -35,9 +37,15 @@ from vietnamese_ai.fine_tuning.training_accelerator import (
 from vietnamese_ai.fine_tuning.unsloth_wrapper import UnslothWrapper
 
 from evonet_studio.core.config import StudioConfig
+from evonet_studio.core.hardware import (
+    AcceleratorBackend,
+    detect_accelerator_topology,
+    normalize_backend,
+)
 from evonet_studio.core.job_manager import JobContext, JobManager, JobRecord
 from evonet_studio.core.model_catalog import get_training_model_ids
 from evonet_studio.services.monitor_service import MonitorService
+from evonet_studio.workers.train_worker import EVENT_PREFIX, execute_training_spec
 
 DEFAULT_PRESETS: Dict[str, Dict[str, Any]] = {
     "fast_lora_sft_8gb": {
@@ -191,8 +199,31 @@ class TrainingService:
             return epochs, batch_size, learning_rate
 
     # ------------------------------------------------------------------
-    # VRAM Estimator & Training Presets
+    # VRAM / Multi-Accelerator Memory Estimator, Backend Matrix & Training Presets
     # ------------------------------------------------------------------
+    def get_training_backends(self) -> Dict[str, Any]:
+        """Return active accelerator topology & multi-backend training capability matrix."""
+        from evonet_studio.services.training_backends import get_training_backend_matrix
+
+        return get_training_backend_matrix(self.monitor.get_accelerator_topology())
+
+    def validate_training_config(
+        self,
+        spec: Dict[str, Any],
+        *,
+        accelerator_backend: str = "auto",
+        strict: bool = False,
+    ) -> Dict[str, Any]:
+        """Preflight hardware & flag compatibility validation before starting a training job."""
+        from evonet_studio.services.training_backends import validate_training_config as _val_cfg
+
+        eff_accel = (
+            self.jobs.gpu_scheduler.backend
+            if str(accelerator_backend or "auto").strip().lower() in ("", "auto")
+            else accelerator_backend
+        )
+        return _val_cfg(spec, accel_backend=eff_accel, strict=strict)
+
     @staticmethod
     def estimate_vram(
         model_name: str,
@@ -206,8 +237,10 @@ class TrainingService:
         quant_4bit: bool = True,
         use_chunked_ce: bool = True,
         use_galore: bool = False,
+        accelerator_backend: str = "auto",
+        num_chips: int = 1,
     ) -> Dict[str, Any]:
-        """Heuristic VRAM planner (reflects Chunked Cross-Entropy & GaLore savings) to prevent OOM."""
+        """Multi-accelerator memory planner (CUDA VRAM / AMD ROCm / Intel XPU / Apple Unified / TPU HBM)."""
         lower = model_name.lower()
         match = re.search(r"(\d+(?:\.\d+)?)\s*b", lower)
         if match:
@@ -219,7 +252,21 @@ class TrainingService:
         else:
             params_b = 7.0
 
-        bytes_per_param = 0.25 if is_bitnet else (0.58 if quant_4bit else 2.0)
+        req_accel = str(accelerator_backend or "auto").strip().lower()
+        if req_accel in ("", "auto"):
+            topo = detect_accelerator_topology()
+            eff_backend = topo.primary_backend if topo.has_accelerator else AcceleratorBackend.CUDA
+        else:
+            eff_backend = normalize_backend(req_accel)
+
+        chips = max(1, min(64, int(num_chips or 1)))
+
+        # bitsandbytes 4-bit QLoRA is CUDA-native; Apple MLX also supports 4-bit; TPU/ROCm/XPU default to BF16/FP16
+        quant_4bit_effective = bool(quant_4bit) and eff_backend in (
+            AcceleratorBackend.CUDA,
+            AcceleratorBackend.MPS,
+        )
+        bytes_per_param = 0.25 if is_bitnet else (0.58 if quant_4bit_effective else 2.0)
         weights_gb = params_b * bytes_per_param
         if is_vision:
             weights_gb += 1.2
@@ -237,21 +284,79 @@ class TrainingService:
         task_mult = 1.45 if task.lower() in ("dpo", "cdpo", "kto", "rlhf") else (1.15 if task.lower() in ("simpo", "orpo", "grpo") else 1.0)
 
         total_gb = round((weights_gb + lora_gb + act_gb) * task_mult + 0.6, 2)
-        if total_gb <= 8:
-            tier = "8GB+ (RTX 3060/4060 / T4)"
-            risk = "low"
-        elif total_gb <= 16:
-            tier = "16GB+ (T4 / RTX 4080 / L4)"
-            risk = "moderate"
-        elif total_gb <= 24:
-            tier = "24GB+ (RTX 3090/4090 / A10G)"
-            risk = "moderate"
-        elif total_gb <= 48:
-            tier = "48GB+ (L40S / A6000)"
-            risk = "high"
+        # Multi-chip sharding (FSDP / ZeRO-3 / XLA SPMD) splits weights & optimizer states across chips
+        sharded_per_chip_gb = (
+            total_gb
+            if chips == 1
+            else round(((weights_gb + lora_gb) / float(chips) + act_gb) * task_mult + 0.6, 2)
+        )
+        eval_gb = sharded_per_chip_gb
+        memory_kind = (
+            "hbm"
+            if eff_backend in (AcceleratorBackend.TPU_XLA, AcceleratorBackend.NEURON)
+            else ("unified" if eff_backend == AcceleratorBackend.MPS else ("ram" if eff_backend == AcceleratorBackend.CPU else "vram"))
+        )
+
+        if eff_backend == AcceleratorBackend.TPU_XLA:
+            if eval_gb <= 16:
+                tier, risk = "16GB+ HBM (Cloud TPU v5e-1 / v6e-1)", "low"
+            elif eval_gb <= 32:
+                tier, risk = "32GB+ HBM (Cloud TPU v6e-1 / v4-8)", "moderate"
+            elif eval_gb <= 95:
+                tier, risk = "95GB+ HBM (Cloud TPU v5p / v5e-4)", "high"
+            else:
+                tier, risk = "Multi-Chip Cloud TPU Pod Slice (XLA FSDP/SPMD)", "critical"
+        elif eff_backend == AcceleratorBackend.MPS:
+            if eval_gb <= 16:
+                tier, risk = "16GB-24GB Unified Memory (Apple M2/M3/M4 Pro)", "low"
+            elif eval_gb <= 36:
+                tier, risk = "36GB-48GB Unified Memory (Apple M3/M4 Max)", "moderate"
+            elif eval_gb <= 96:
+                tier, risk = "64GB-128GB Unified Memory (Apple M2/M3/M4 Max/Ultra)", "high"
+            else:
+                tier, risk = "192GB+ Unified Memory (Apple Mac Studio Ultra)", "critical"
+        elif eff_backend == AcceleratorBackend.ROCM:
+            if eval_gb <= 16:
+                tier, risk = "16GB+ VRAM (AMD Radeon RX 7800 XT / W7800)", "low"
+            elif eval_gb <= 24:
+                tier, risk = "24GB+ VRAM (AMD Radeon RX 7900 XTX)", "moderate"
+            elif eval_gb <= 64:
+                tier, risk = "64GB+ HBM (AMD Instinct MI210/MI250)", "high"
+            else:
+                tier, risk = "192GB+ HBM (AMD Instinct MI300X / Multi-GPU)", "critical"
+        elif eff_backend == AcceleratorBackend.XPU:
+            if eval_gb <= 16:
+                tier, risk = "16GB+ VRAM (Intel Arc A770 / B580)", "low"
+            elif eval_gb <= 48:
+                tier, risk = "48GB+ VRAM (Intel Data Center GPU Flex/Max)", "moderate"
+            else:
+                tier, risk = "64GB+ HBM (Intel Data Center GPU Max 1550 / Gaudi)", "high"
         else:
-            tier = "80GB+ / Multi-GPU DeepSpeed ZeRO-3 (A100/H100)"
-            risk = "critical"
+            if eval_gb <= 8:
+                tier = "8GB+ (RTX 3060/4060 / T4)"
+                risk = "low"
+            elif eval_gb <= 16:
+                tier = "16GB+ (T4 / RTX 4080 / L4)"
+                risk = "moderate"
+            elif eval_gb <= 24:
+                tier = "24GB+ (RTX 3090/4090 / A10G)"
+                risk = "moderate"
+            elif eval_gb <= 48:
+                tier = "48GB+ (L40S / A6000)"
+                risk = "high"
+            else:
+                tier = "80GB+ / Multi-GPU DeepSpeed ZeRO-3 (A100/H100)"
+                risk = "critical"
+
+        # Cross-ecosystem balanced guidance so users can compare NVIDIA / AMD / Apple / TPU side-by-side
+        bf16_total = round((params_b * 2.0 + lora_gb + act_gb) * task_mult + 0.6, 1)
+        q4_total = round((params_b * 0.58 + lora_gb + act_gb) * task_mult + 0.6, 1)
+        cross_ecosystem = {
+            "nvidia_cuda_4bit": f"~{q4_total} GB VRAM (RTX 4060/4090/L4/A100)",
+            "amd_rocm_bf16": f"~{bf16_total} GB VRAM/HBM (RX 7900 XTX 24GB / MI210 64GB / MI300X)",
+            "apple_mlx_4bit": f"~{round(q4_total / 0.75, 1)} GB Unified RAM (Mac M2/M3/M4 Pro/Max)",
+            "google_tpu_bf16": f"~{bf16_total} GB HBM ({max(1, int((bf16_total + 15.9) // 16))}× TPU v5e 16GB hoặc {max(1, int((bf16_total + 31.9) // 32))}× TPU v6e 32GB)",
+        }
 
         return {
             "estimated_params_b": params_b,
@@ -259,13 +364,21 @@ class TrainingService:
             "lora_optimizer_gb": round(lora_gb, 2),
             "activations_gb": round(act_gb, 2),
             "total_vram_gb": total_gb,
+            "per_chip_vram_gb": sharded_per_chip_gb,
+            "num_chips": chips,
             "recommended_gpu": tier,
             "risk_level": risk,
+            "accelerator_backend": eff_backend.value,
+            "memory_kind": memory_kind,
+            "quant_4bit_effective": quant_4bit_effective,
+            "cross_ecosystem_recommendations": cross_ecosystem,
             "optimizations": {
                 "chunked_cross_entropy": bool(use_chunked_ce),
                 "galore_optimizer": bool(use_galore),
             },
         }
+
+    estimate_accelerator_memory = estimate_vram
 
     def list_presets(self) -> Dict[str, Dict[str, Any]]:
         presets = dict(DEFAULT_PRESETS)
@@ -841,7 +954,22 @@ class TrainingService:
         use_chunked_ce: bool = True,
         use_sequence_packing: bool = True,
         use_galore: bool = False,
+        training_backend: str = "auto",
+        strict_hardware_check: bool = False,
     ) -> JobRecord:
+        if strict_hardware_check:
+            # Fail-fast validation BEFORE allocating a worker slot or spawning a subprocess
+            self.validate_training_config(
+                {
+                    "training_backend": training_backend,
+                    "accel_mode": accel_mode,
+                    "is_distributed": is_distributed,
+                    "is_bitnet": is_bitnet,
+                    "use_sequence_packing": use_sequence_packing,
+                },
+                strict=True,
+            )
+
         params = {
             "model_name": model_name,
             "dataset_path": dataset_path,
@@ -856,6 +984,8 @@ class TrainingService:
             "use_rslora": use_rslora,
             "use_dora": use_dora,
             "accel_mode": accel_mode,
+            "training_backend": training_backend,
+            "strict_hardware_check": bool(strict_hardware_check),
             "beta": beta,
             "output_dir": output_dir,
             "is_vision": is_vision,
@@ -870,325 +1000,345 @@ class TrainingService:
             # Never allow per-request offline_mode=False to bypass server-wide Air-Gap (--offline) enforcement
             use_offline = True if self.config.offline_mode else bool(offline_mode)
             task_norm = task.lower().strip()
-            out_path = Path(output_dir)
+            out_path = Path(output_dir).resolve()
             out_path.mkdir(parents=True, exist_ok=True)
-
-            ctx.log(f"Loading dataset '{dataset_path or '(built-in sample)'}' for task '{task_norm}'...")
-            records = self._load_records(dataset_path, task_norm)
-            ctx.log(f"Loaded {len(records)} training samples.")
-
-            if is_agent:
-                ctx.log(f"🤖 Formatting {len(records)} samples for Agent Tool-Calling ({tool_format})...")
-                records = self._format_agent_records(records, tool_format)
-
-            packing_stats: Optional[Dict[str, Any]] = None
-            packed_sequences: List[Dict[str, Any]] = []
-            if use_sequence_packing and task_norm in ("sft", "cpt") and records:
-                try:
-                    packed_sequences, packing_stats = self._tokenize_records_for_packing(
-                        records,
-                        chat_template=chat_template,
-                        train_on_responses_only=bool(train_on_responses_only),
-                        max_seq_length=int(max_seq_length),
-                    )
-                    ctx.log(f"📦 SequencePacker (BoGopChuoi): {packing_stats}")
-                except Exception as exc:
-                    ctx.log(f"SequencePacker note: {exc}")
-
-            if train_on_responses_only:
-                ctx.log(f"🎯 train_on_responses_only=True | Chat Template='{chat_template}' (prompt tokens masked -100)")
-            if use_chunked_ce:
-                ctx.log("⚡ ChunkedCrossEntropy (HamMatMatPhanManh) enabled — peak logits VRAM reduced.")
-            if use_galore:
-                ctx.log("🧬 GaLoreOptimizer (BoToiUuGaLore) enabled — low-rank optimizer state projection.")
-
-            ds_config_path: Optional[Path] = None
-            if is_distributed:
-                ds_config_path = self._ensure_deepspeed_config(out_path)
-                ctx.log(f"🚀 Generated DeepSpeed ZeRO-3 config: {ds_config_path}")
-
-            if is_vision:
-                ctx.log("👁️ Vision-Language Model (VLM) flag enabled.")
-            if is_bitnet:
-                ctx.log("🔥 1.58-bit BitLoRA compression mode enabled (vietnamese_ai.fine_tuning.BitLoRALinear).")
-
-            # Per-job tracker instance prevents concurrent jobs from corrupting shared _chay_hien_tai
-            job_tracker = TheoDoiThiNghiem(
-                ten_thu_nghiem="evonet_studio",
-                luu_tai=str(self.config.experiments_dir),
-                su_dung_mlflow=False,
+            exp_dir = Path(self.config.experiments_dir).resolve()
+            exp_dir.mkdir(parents=True, exist_ok=True)
+            ds_resolved = (
+                str(Path(dataset_path).resolve())
+                if dataset_path and os.path.exists(dataset_path)
+                else str(dataset_path or "")
             )
-            run_id = job_tracker.bat_dau(ten_chay=f"{task_norm}_{model_name.replace('/', '_')}")
-            job_tracker.log_params(
-                {
-                    "model_name": model_name,
-                    "task": task_norm,
-                    "epochs": epochs,
-                    "batch_size": batch_size,
-                    "learning_rate": learning_rate,
-                    "lora_rank": lora_rank,
-                    "lora_alpha": lora_alpha,
-                    "warmup_steps": warmup_steps,
-                    "max_seq_length": max_seq_length,
-                    "is_vision": is_vision,
-                    "is_bitnet": is_bitnet,
-                    "is_distributed": is_distributed,
-                    "is_agent": is_agent,
-                    "tool_format": tool_format if is_agent else "",
-                    "output_dir": str(out_path),
-                    "dataset_path": str(dataset_path or ""),
-                    "dataset_hash": (
-                        hashlib.sha256(Path(dataset_path).read_bytes()).hexdigest()
-                        if dataset_path and Path(dataset_path).is_file()
-                        else hashlib.sha256(json.dumps(records, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()
-                    ),
-                }
-            )
+
+            isolation_mode = (os.environ.get("EVONET_TRAINING_ISOLATION", "subprocess") or "subprocess").strip().lower()
+            spec: Dict[str, Any] = {
+                "model_name": model_name,
+                "dataset_path": ds_resolved,
+                "task": task_norm,
+                "epochs": int(epochs),
+                "batch_size": int(batch_size),
+                "learning_rate": float(learning_rate),
+                "lora_rank": int(lora_rank),
+                "lora_alpha": float(lora_alpha),
+                "warmup_steps": int(warmup_steps),
+                "max_seq_length": int(max_seq_length),
+                "use_rslora": bool(use_rslora),
+                "use_dora": bool(use_dora),
+                "accel_mode": accel_mode,
+                "training_backend": training_backend,
+                "strict_hardware_check": bool(strict_hardware_check),
+                "beta": float(beta),
+                "output_dir": str(out_path),
+                "use_offline": bool(use_offline),
+                "scan_data_defense": bool(scan_data_defense),
+                "is_vision": bool(is_vision),
+                "is_bitnet": bool(is_bitnet),
+                "is_distributed": bool(is_distributed),
+                "is_agent": bool(is_agent),
+                "tool_format": tool_format,
+                "chat_template": chat_template,
+                "train_on_responses_only": bool(train_on_responses_only),
+                "use_chunked_ce": bool(use_chunked_ce),
+                "use_sequence_packing": bool(use_sequence_packing),
+                "use_galore": bool(use_galore),
+                "experiments_dir": str(exp_dir),
+                "accelerator_backend": ctx.assigned_accelerator_backend,
+                "assigned_gpu_id": ctx.assigned_gpu_id,
+                "isolation_mode": "inprocess" if isolation_mode == "inprocess" else "subprocess",
+            }
+
+            if ctx.is_cancelled:
+                raise InterruptedError("Training cancelled by user.")
 
             try:
-                if task_norm == "safeloop":
-                    ctx.log("Running ViAlign-SafeLoop (6-Signal Filter + Replay Buffer + Eval Gate Auto-Rollback)...")
-                    policy = ChinhSachUuTienTiengViet()
-                    for rec in records:
-                        p = str(rec.get("prompt", rec.get("instruction", "")))
-                        c = str(rec.get("chosen", rec.get("output", "")))
-                        r = str(rec.get("rejected", ""))
-                        cands = [x for x in (c, r) if x]
-                        if p and cands:
-                            policy.dang_ky_ung_vien(p, cands)
-                    loop = VongLapCanChinhAnToan(
-                        mo_hinh_goc=policy,
-                        che_do_huan_luyen="dpo",
-                        beta=max(0.05, float(beta)),
-                        toc_do_hoc=min(0.25, max(0.01, float(learning_rate) * 100.0)),
-                        so_epoch_moi_vong=max(1, int(epochs)),
-                    )
-                    res_obj = loop.chay_mot_vong(records)
-                    result_dict = res_obj.to_dict() if hasattr(res_obj, "to_dict") else (
-                        res_obj.__dict__ if hasattr(res_obj, "__dict__") else {"detail": str(res_obj)}
-                    )
-                    ctx.update(progress=95.0, metrics={"safeloop": True})
-                    ctx.log(f"SafeLoop decision: {result_dict.get('quyet_dinh', 'done')}")
-                    with open(out_path / "safeloop_report.json", "w", encoding="utf-8") as f:
-                        json.dump(result_dict, f, ensure_ascii=False, indent=2, default=str)
-                    job_tracker.log_metric("safeloop_done", 1.0)
-                    return {
-                        "backend": "vietnamese_ai.VongLapCanChinhAnToan",
-                        "output_dir": str(out_path),
-                        "report": result_dict,
-                    }
-
-                # Map ORPO/KTO transparently to vietnamese-ai SimPO/DPO when trl GPU backend isn't installed
-                effective_task = task_norm
-                if task_norm == "cpt":
-                    effective_task = "sft"
-                elif task_norm in ("orpo", "kto"):
-                    ctx.log(
-                        f"Algorithm '{task_norm.upper()}' mapped to vietnamese-ai native "
-                        f"{'SimPO (reference-free, -50% VRAM)' if task_norm == 'orpo' else 'cDPO'} engine."
-                    )
-                    effective_task = "simpo" if task_norm == "orpo" else "cdpo"
-
-                ctx.log(
-                    f"Initializing BoTinhChinhMoHinh(mo_hinh='{model_name}', nhiem_vu='{effective_task}', "
-                    f"rank={lora_rank}, alpha={lora_alpha}, rslora={use_rslora}, dora={use_dora}, "
-                    f"max_seq={max_seq_length}, warmup={warmup_steps}, offline={use_offline})..."
-                )
-                finetuner = BoTinhChinhMoHinh(
-                    mo_hinh=model_name,
-                    nhiem_vu=effective_task,
-                    dung_lora=True,
-                    rank_lora=int(lora_rank),
-                    alpha_lora=float(lora_alpha),
-                    che_do_offline=use_offline,
-                    tang_toc=accel_mode,
-                    dung_rslora=use_rslora,
-                    dung_dora=use_dora,
-                    gop_chuoi=bool(use_sequence_packing),
-                    quet_an_toan_du_lieu=scan_data_defense,
-                )
-
-                # Recursively apply BitLoRA 1.58-bit patching across nested transformer nn.Linear layers
-                bitnet_applied = False
-                bitnet_replaced_layers = 0
-                if is_bitnet:
-                    try:
-                        import torch.nn as nn
-                        from vietnamese_ai.fine_tuning.bitlora import BitLoRALinear
-
-                        target_mod = getattr(getattr(finetuner, "_hf_wrapper", None), "model", None)
-                        if target_mod is not None and isinstance(target_mod, nn.Module):
-                            bitnet_replaced_layers = self._apply_bitlora_recursive(
-                                target_mod,
-                                nn.Linear,
-                                BitLoRALinear,
-                                rank=int(lora_rank),
-                                alpha=float(lora_alpha),
+                if isolation_mode == "inprocess":
+                    def _emit_local(ev: Dict[str, Any]) -> None:
+                        etype = ev.get("type")
+                        if etype == "log":
+                            ctx.log(str(ev.get("message", "")))
+                        elif etype == "progress":
+                            ctx.update(
+                                progress=ev.get("progress"),
+                                metrics=ev.get("metrics"),
+                                loss_point=ev.get("loss_point"),
                             )
-                            bitnet_applied = bitnet_replaced_layers > 0
-                            ctx.log(f"🔥 Applied BitLoRALinear recursively to {bitnet_replaced_layers} linear layers.")
-                    except Exception as exc:
-                        ctx.log(f"BitLoRA PyTorch patch skipped in Micro-Core mode: {exc}")
 
-                step_points_emitted = [0]
-
-                def _on_step(step: int, loss: float) -> None:
-                    if ctx.is_cancelled:
-                        raise InterruptedError("Training cancelled by user.")
-                    loss_val = float(loss)
-                    step_points_emitted[0] += 1
-                    ctx.update(
-                        progress=min(95.0, (step / max(1, epochs * max(1, len(records)))) * 100.0),
-                        metrics={"last_step": step, "last_loss": round(loss_val, 5)},
-                        loss_point={"step": step, "loss": round(loss_val, 5)},
+                    return execute_training_spec(
+                        spec,
+                        emit=_emit_local,
+                        is_cancelled=lambda: ctx.is_cancelled,
                     )
-                    job_tracker.log_metric("train_loss", loss_val, step=step)
-                    ctx.log(f"Step {step}: loss={loss_val:.5f}")
 
-                ctx.log(
-                    f"Starting BoTinhChinhMoHinh.huan_luyen ({epochs} epochs, batch={batch_size}, "
-                    f"lr={learning_rate}, max_seq={max_seq_length}, warmup={warmup_steps})..."
-                )
-                train_res = finetuner.huan_luyen(
-                    du_lieu_train=records,
-                    so_vong=int(epochs),
-                    kich_thuoc_batch=int(batch_size),
-                    toc_do_hoc=float(learning_rate),
-                    callback=_on_step,
-                    beta=float(beta),
-                    warmup_steps=int(warmup_steps),
-                    max_seq_length=int(max_seq_length),
-                    chat_template=chat_template,
-                    train_on_responses_only=bool(train_on_responses_only),
-                    use_chunked_ce=bool(use_chunked_ce),
-                    use_galore=bool(use_galore),
-                    is_vision=bool(is_vision),
-                    deepspeed_config=str(ds_config_path) if ds_config_path else None,
-                    packed_sequences_count=len(packed_sequences),
-                )
+                # Isolated OS subprocess worker with true process-level device isolation env vars
+                spec_file = out_path / f".job_spec_{ctx.job_id}.json"
+                spec_file.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
 
-                hist_losses = (train_res.get("history") or {}).get("train_loss", [])
-                for idx, lv in enumerate(hist_losses, 1):
-                    # Avoid duplicating step points in loss chart when _on_step already emitted per-step points
-                    if step_points_emitted[0] == 0:
-                        ctx.update(loss_point={"step": idx, "loss": round(float(lv), 5)})
-                    job_tracker.log_metric("epoch_loss", float(lv), step=idx)
+                repo_root = str(Path(__file__).resolve().parents[2])
+                worker_env = dict(os.environ)
+                if ctx.device_env:
+                    worker_env.update(ctx.device_env)
+                existing_pp = worker_env.get("PYTHONPATH", "")
+                worker_env["PYTHONPATH"] = f"{repo_root}{os.pathsep}{existing_pp}" if existing_pp else repo_root
+                worker_env["PYTHONUNBUFFERED"] = "1"
 
-                saved_path = finetuner.luu(str(out_path))
-                # Record honest backend capability notes when GPU-only flags ran on CPU Micro-Core
-                train_backend = str(train_res.get("backend", "vietnamese_ai.BoTinhChinhMoHinh"))
-                is_micro_core = getattr(finetuner, "_hf_wrapper", None) is None
-                option_warnings: List[str] = []
-                if task_norm in ("orpo", "kto"):
-                    option_warnings.append(
-                        f"Requested '{task_norm.upper()}' executed via native '{effective_task.upper()}' backend."
-                    )
-                if is_micro_core:
-                    gpu_only_requested = [
-                        flag
-                        for flag, enabled in (
-                            ("is_vision", is_vision),
-                            ("use_galore", use_galore),
-                            ("use_chunked_ce", use_chunked_ce),
-                            ("is_bitnet", is_bitnet and not bitnet_applied),
-                            ("deepspeed_zero3", bool(ds_config_path)),
-                        )
-                        if enabled
-                    ]
-                    if gpu_only_requested:
-                        option_warnings.append(
-                            "CPU Micro-Core mode active (no PyTorch/HF GPU model loaded); "
-                            f"GPU-only flags not applied at tensor level: {', '.join(gpu_only_requested)}."
-                        )
-                # Persist real Micro-Core model tensors (when present) and full training_manifest.json for downstream Export/Eval
-                saved_dir = Path(saved_path)
-                ds_hash = (
-                    hashlib.sha256(Path(dataset_path).read_bytes()).hexdigest()
-                    if dataset_path and Path(dataset_path).is_file()
-                    else hashlib.sha256(json.dumps(records, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()
-                )
+                proc: Optional[subprocess.Popen[str]] = None
+                final_result: Optional[Dict[str, Any]] = None
+                worker_error: Optional[str] = None
+                cancelled_msg: Optional[str] = None
                 try:
-                    base_mod = getattr(finetuner, "model", None)
-                    weight_tensors: Dict[str, np.ndarray] = {}
-                    for attr in ("tok_emb", "pos_emb", "lm_head"):
-                        val = getattr(base_mod, attr, None)
-                        if val is not None:
-                            weight_tensors[f"{attr}.weight"] = np.asarray(val, dtype=np.float32)
-                    if weight_tensors:
-                        np.savez(str(saved_dir / "model_weights.npz"), **weight_tensors)
-                    manifest = {
-                        "model_name": model_name,
-                        "backend": train_backend,
-                        "micro_core_mode": is_micro_core,
-                        "requested_task": task_norm,
-                        "effective_task": effective_task,
-                        "run_id": run_id,
-                        "output_dir": str(saved_path),
-                        "dataset_path": str(dataset_path or ""),
-                        "dataset_hash": ds_hash,
-                        "chat_template": chat_template,
-                        "train_on_responses_only": bool(train_on_responses_only),
-                        "use_chunked_ce": bool(use_chunked_ce),
-                        "use_sequence_packing": bool(use_sequence_packing),
-                        "use_galore": bool(use_galore),
-                        "is_vision": bool(is_vision),
-                        "is_bitnet": bool(is_bitnet),
-                        "bitnet_applied": bitnet_applied,
-                        "bitnet_replaced_layers": bitnet_replaced_layers,
-                        "deepspeed_config": str(ds_config_path) if ds_config_path else None,
-                        "packing_stats": packing_stats,
-                        "packed_sequences_count": len(packed_sequences),
-                        "samples_trained": len(records),
-                        "final_loss": float(hist_losses[-1]) if hist_losses else None,
-                        "option_warnings": option_warnings,
-                    }
-                    (saved_dir / "training_manifest.json").write_text(
-                        json.dumps(manifest, ensure_ascii=False, indent=2, default=str),
-                        encoding="utf-8",
+                    proc = subprocess.Popen(
+                        [sys.executable, "-m", "evonet_studio.workers.train_worker", "--spec", str(spec_file)],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        bufsize=1,
+                        env=worker_env,
+                        start_new_session=(os.name != "nt"),
                     )
-                except Exception as exc:
-                    ctx.log(f"Manifest/weight export note: {exc}")
+                    ctx.register_subprocess(proc)
+                    ctx.log(
+                        f"Spawned isolated training worker PID={proc.pid} "
+                        f"(backend={ctx.assigned_accelerator_backend}, device={ctx.assigned_gpu_id if ctx.assigned_gpu_id is not None else 'auto'})"
+                    )
 
-                ctx.log(f"✅ Model saved to {saved_path}")
+                    if proc.stdout is not None:
+                        for raw_line in proc.stdout:
+                            line = raw_line.rstrip("\r\n")
+                            if line.startswith(EVENT_PREFIX):
+                                payload_str = line[len(EVENT_PREFIX) :]
+                                try:
+                                    ev = json.loads(payload_str)
+                                except json.JSONDecodeError:
+                                    ctx.log(line)
+                                    continue
+                                etype = ev.get("type")
+                                if etype == "log":
+                                    ctx.log(str(ev.get("message", "")))
+                                elif etype == "progress":
+                                    ctx.update(
+                                        progress=ev.get("progress"),
+                                        metrics=ev.get("metrics"),
+                                        loss_point=ev.get("loss_point"),
+                                    )
+                                elif etype == "result":
+                                    if isinstance(ev.get("data"), dict):
+                                        final_result = ev["data"]
+                                elif etype == "cancelled":
+                                    cancelled_msg = str(ev.get("error") or "Training cancelled by user.")
+                                elif etype == "error":
+                                    worker_error = str(ev.get("error") or "Training worker failed.")
+                            elif line.strip():
+                                ctx.log(line)
 
-                return {
-                    "backend": train_backend,
-                    "micro_core_mode": is_micro_core,
-                    "requested_task": task_norm,
-                    "effective_task": effective_task,
-                    "run_id": run_id,
-                    "output_dir": str(saved_path),
-                    "dataset_hash": ds_hash,
-                    "lora_info": finetuner.lora_info,
-                    "bitnet_applied": bitnet_applied,
-                    "bitnet_replaced_layers": bitnet_replaced_layers,
-                    "deepspeed_config": str(ds_config_path) if ds_config_path else None,
-                    "agent_tool_format": tool_format if is_agent else None,
-                    "chat_template": chat_template,
-                    "train_on_responses_only": bool(train_on_responses_only),
-                    "chunked_cross_entropy": bool(use_chunked_ce),
-                    "sequence_packing": packing_stats,
-                    "packed_sequences_count": len(packed_sequences),
-                    "galore_optimizer": bool(use_galore),
-                    "option_warnings": option_warnings,
-                    "training_result": train_res,
-                }
+                            if ctx.is_cancelled:
+                                self.jobs._terminate_process_group(proc)
+                                break
+
+                    try:
+                        rc = proc.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        self.jobs._terminate_process_group(proc)
+                        rc = proc.wait(timeout=5)
+
+                    if ctx.is_cancelled or cancelled_msg is not None or rc == 130 or rc < 0:
+                        raise InterruptedError(cancelled_msg or "Training cancelled by user.")
+                    if worker_error is not None or rc != 0:
+                        raise RuntimeError(worker_error or f"Isolated training worker exited with status {rc}.")
+                    if final_result is None:
+                        raise RuntimeError("Isolated training worker finished without returning a result payload.")
+                    return final_result
+                finally:
+                    ctx.unregister_subprocess(proc)
+                    if proc is not None and proc.poll() is None:
+                        self.jobs._terminate_process_group(proc)
+                    try:
+                        spec_file.unlink(missing_ok=True)
+                    except OSError:
+                        pass
             finally:
-                job_tracker.ket_thuc()
                 elapsed_hours = (time.time() - started) / 3600.0
-                cost = self.monitor.record_training_cost(elapsed_hours)
-                ctx.log(f"Elapsed: {elapsed_hours * 3600:.2f}s | Est. GPU Cost: ${cost:.4f}")
+                cost = self.monitor.record_training_cost(
+                    elapsed_hours,
+                    accelerator_backend=ctx.assigned_accelerator_backend,
+                    label=f"training:{task_norm}:{ctx.assigned_accelerator_backend}",
+                )
+                unit_lbl = "TPU" if ctx.assigned_accelerator_backend == "tpu_xla" else "GPU"
+                ctx.log(f"Elapsed: {elapsed_hours * 3600:.2f}s | Est. {unit_lbl} Cost: ${cost:.4f}")
 
         job_label = f"{'AGENT-' if is_agent else ''}{task.upper()} on {model_name}"
         return self.jobs.submit("training", job_label, _run, params=params)
 
     # ------------------------------------------------------------------
-    # Cloud GPU Burst Fine-Tuning (Modal / SSH / Local Subprocess)
+    # Cloud GPU & Google Cloud TPU Burst Fine-Tuning (Modal / SSH / GCP TPU / Local)
     # ------------------------------------------------------------------
+    GCP_TPU_CATALOG: Dict[str, Dict[str, Any]] = {
+        "v5litepod-1": {"chips": 1, "hbm_per_chip_gb": 16.0, "total_hbm_gb": 16.0, "hourly_usd": 1.20, "runtime_version": "v2-alpha-tpuv5-lite", "zone": "us-west4-a"},
+        "v5litepod-4": {"chips": 4, "hbm_per_chip_gb": 16.0, "total_hbm_gb": 64.0, "hourly_usd": 4.80, "runtime_version": "v2-alpha-tpuv5-lite", "zone": "us-west4-a"},
+        "v5litepod-8": {"chips": 8, "hbm_per_chip_gb": 16.0, "total_hbm_gb": 128.0, "hourly_usd": 9.60, "runtime_version": "v2-alpha-tpuv5-lite", "zone": "us-west4-a"},
+        "v5p-8": {"chips": 4, "hbm_per_chip_gb": 95.0, "total_hbm_gb": 380.0, "hourly_usd": 16.80, "runtime_version": "v2-alpha-tpuv5", "zone": "us-east5-a"},
+        "v6e-1": {"chips": 1, "hbm_per_chip_gb": 32.0, "total_hbm_gb": 32.0, "hourly_usd": 1.85, "runtime_version": "v2-alpha-tpuv6e", "zone": "us-east1-d"},
+        "v6e-4": {"chips": 4, "hbm_per_chip_gb": 32.0, "total_hbm_gb": 128.0, "hourly_usd": 7.40, "runtime_version": "v2-alpha-tpuv6e", "zone": "us-east1-d"},
+        "v6e-8": {"chips": 8, "hbm_per_chip_gb": 32.0, "total_hbm_gb": 256.0, "hourly_usd": 14.80, "runtime_version": "v2-alpha-tpuv6e", "zone": "us-east1-d"},
+    }
+
     def list_remote_gpu_providers(self) -> Dict[str, Any]:
+        base_providers = self.remote_gpu.danh_sach_nha_cung_cap()
+        if isinstance(base_providers, list):
+            providers_out: Any = list(base_providers) + [
+                {
+                    "id": "gcp_tpu",
+                    "name": "Google Cloud TPU VM (PyTorch/XLA PJRT — v5e / v5p / v6e)",
+                    "accelerator_backend": "tpu_xla",
+                    "tpu_types": list(self.GCP_TPU_CATALOG.keys()),
+                }
+            ]
+        elif isinstance(base_providers, dict):
+            providers_out = dict(base_providers)
+            providers_out["gcp_tpu"] = {
+                "name": "Google Cloud TPU VM (PyTorch/XLA PJRT — v5e / v5p / v6e)",
+                "accelerator_backend": "tpu_xla",
+                "tpu_types": list(self.GCP_TPU_CATALOG.keys()),
+            }
+        else:
+            providers_out = base_providers
         return {
-            "providers": self.remote_gpu.danh_sach_nha_cung_cap(),
+            "providers": providers_out,
+            "gcp_tpu_catalog": dict(self.GCP_TPU_CATALOG),
             "edge_recommendations": self.edge_hub.goi_y_mo_hinh_theo_may(),
+        }
+
+    def _run_gcp_tpu_burst(
+        self,
+        *,
+        model_name: str,
+        task: str,
+        tpu_type: str,
+        dataset_path: str,
+        records: List[Dict[str, Any]],
+        epochs: int,
+        lora_rank: int,
+        learning_rate: float,
+        budget_usd: float,
+        allow_cloud_upload: bool,
+        apply_run: bool,
+        enable_eval_gate_4_axis: bool,
+    ) -> Dict[str, Any]:
+        safe_id_re = re.compile(r"^[A-Za-z0-9_./:@-]+$")
+        clean_model = str(model_name or "Qwen/Qwen3-8B").strip()
+        clean_task = str(task or "sft").strip().lower()
+        clean_tpu = str(tpu_type or "v5litepod-1").strip().lower()
+        if clean_tpu not in self.GCP_TPU_CATALOG:
+            clean_tpu = "v5litepod-1"
+        if not safe_id_re.match(clean_model) or ".." in clean_model:
+            raise ValueError(f"Unsafe model_name for GCP TPU burst: '{clean_model}'")
+        if not re.match(r"^[a-z0-9_-]+$", clean_task):
+            raise ValueError(f"Invalid task for GCP TPU burst: '{clean_task}'")
+
+        spec = self.GCP_TPU_CATALOG[clean_tpu]
+        chips = int(spec["chips"])
+        hbm_est = self.estimate_vram(
+            model_name=clean_model,
+            lora_rank=int(lora_rank),
+            task=clean_task,
+            accelerator_backend="tpu_xla",
+            num_chips=chips,
+        )
+        fits_hbm = float(hbm_est["per_chip_vram_gb"]) <= float(spec["hbm_per_chip_gb"])
+
+        # Lightweight PII count audit before cloud upload
+        pii_pattern = re.compile(r"(?:\b0[35789]\d{8}\b|\b[\w.+-]+@[\w-]+\.[\w.-]+\b|\b\d{12}\b)")
+        pii_hits = sum(len(pii_pattern.findall(json.dumps(r, ensure_ascii=False))) for r in records[:200])
+
+        est_hours = round(max(0.15, (len(records) * max(1, int(epochs)) * float(hbm_est["estimated_params_b"])) / (12000.0 * chips)), 3)
+        est_cost_usd = round(est_hours * float(spec["hourly_usd"]), 4)
+        within_budget = est_cost_usd <= float(budget_usd)
+
+        tpu_vm_name = f"evonet-{clean_tpu.replace('-', '')}-vm"
+        zone = str(os.environ.get("EVONET_GCP_TPU_ZONE") or spec["zone"])
+        project = str(os.environ.get("EVONET_GCP_PROJECT") or "<YOUR_GCP_PROJECT>")
+        remote_ds = dataset_path or "data/datalake/train.jsonl"
+        if not safe_id_re.match(remote_ds) or ".." in remote_ds:
+            remote_ds = "data/datalake/train.jsonl"
+
+        create_cmd = [
+            "gcloud",
+            "compute",
+            "tpus",
+            "tpu-vm",
+            "create",
+            tpu_vm_name,
+            f"--zone={zone}",
+            f"--project={project}",
+            f"--accelerator-type={clean_tpu}",
+            f"--version={spec['runtime_version']}",
+        ]
+        train_remote_cmd = (
+            f"PJRT_DEVICE=TPU XLA_USE_BF16=1 python3 -m evonet_studio.workers.distributed_cli "
+            f"--model {clean_model} --dataset {remote_ds} --task {clean_task} "
+            f"--epochs {int(epochs)} --lora-rank {int(lora_rank)} --lr {float(learning_rate)} "
+            f"--backend tpu_xla --tpu-fsdp --output-dir outputs/evonet_tpu_{clean_tpu}"
+        )
+        ssh_cmd = [
+            "gcloud",
+            "compute",
+            "tpus",
+            "tpu-vm",
+            "ssh",
+            tpu_vm_name,
+            f"--zone={zone}",
+            f"--project={project}",
+            f"--command={train_remote_cmd}",
+        ]
+
+        status = "dry_run_plan"
+        blocked_reason = ""
+        if not fits_hbm:
+            status = "hbm_insufficient"
+            blocked_reason = (
+                f"Cần ~{hbm_est['per_chip_vram_gb']} GB HBM/chip nhưng {clean_tpu} chỉ có "
+                f"{spec['hbm_per_chip_gb']} GB HBM/chip. Hãy chọn slice lớn hơn (v5litepod-4/8, v6e-4/8, v5p-8)."
+            )
+        elif not within_budget:
+            status = "budget_exceeded"
+            blocked_reason = f"Chi phí ước tính ${est_cost_usd:.4f} vượt trần ngân sách ${float(budget_usd):.2f}."
+        elif apply_run and self.config.offline_mode:
+            status = "offline_blocked"
+            blocked_reason = "Server đang chạy chế độ Air-Gap (--offline); không thể gọi Google Cloud TPU."
+        elif apply_run and not allow_cloud_upload:
+            status = "cloud_upload_consent_required"
+            blocked_reason = "Cần xác nhận allow_cloud_upload=True trước khi gửi dữ liệu lên Google Cloud TPU."
+        elif apply_run:
+            import shutil
+
+            if not shutil.which("gcloud"):
+                status = "gcloud_cli_missing"
+                blocked_reason = "Chưa cài đặt `gcloud` CLI trên máy chủ; hãy copy lệnh bên dưới để chạy trên Cloud Shell."
+            else:
+                status = "ready_for_gcloud"
+
+        return {
+            "provider": "gcp_tpu",
+            "status": status,
+            "blocked_reason": blocked_reason,
+            "tpu_type": clean_tpu,
+            "tpu_spec": spec,
+            "accelerator_backend": "tpu_xla",
+            "model_name": clean_model,
+            "task": clean_task,
+            "samples": len(records),
+            "pii_hits_detected": pii_hits,
+            "hbm_estimate": hbm_est,
+            "fits_hbm": fits_hbm,
+            "estimated_hours": est_hours,
+            "estimated_cost_usd": est_cost_usd,
+            "budget_usd": float(budget_usd),
+            "within_budget": within_budget,
+            "eval_gate_4_axis": bool(enable_eval_gate_4_axis),
+            "commands": {
+                "create_tpu_vm": " ".join(create_cmd),
+                "run_training": " ".join(ssh_cmd),
+                "delete_tpu_vm": f"gcloud compute tpus tpu-vm delete {tpu_vm_name} --zone={zone} --project={project} --quiet",
+            },
         }
 
     def run_remote_gpu_flywheel(
@@ -1209,6 +1359,23 @@ class TrainingService:
         enable_eval_gate_4_axis: bool = True,
     ) -> Dict[str, Any]:
         records = self._load_records(dataset_path, task)
+        prov_norm = (provider or "modal").strip().lower()
+        if prov_norm in ("gcp_tpu", "tpu", "vertex_tpu"):
+            return self._run_gcp_tpu_burst(
+                model_name=model_name,
+                task=task,
+                tpu_type=gpu_type,
+                dataset_path=dataset_path,
+                records=records,
+                epochs=epochs,
+                lora_rank=lora_rank,
+                learning_rate=learning_rate,
+                budget_usd=budget_usd,
+                allow_cloud_upload=allow_cloud_upload,
+                apply_run=apply_run,
+                enable_eval_gate_4_axis=enable_eval_gate_4_axis,
+            )
+
         cfg = CauHinhTinhChinhXa(
             mo_hinh=model_name,
             nhiem_vu=task,

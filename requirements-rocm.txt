@@ -1,0 +1,10 @@
+# EvoNet-Studio AMD ROCm / HIP Acceleration Stack (Linux, AMD Radeon RX 7000 / Instinct MI200/MI300)
+# First install PyTorch ROCm wheel matching your ROCm driver, e.g.:
+#   pip install torch --index-url https://download.pytorch.org/whl/rocm6.2
+# Avoids NVIDIA-only bitsandbytes / CUDA-only vLLM PyPI builds.
+-r requirements.txt
+vietnamese-ai[dl,rag,export]>=31.3.0
+accelerate>=0.34.0
+peft>=0.12.0
+trl>=0.10.0
+lm-eval>=0.4.0

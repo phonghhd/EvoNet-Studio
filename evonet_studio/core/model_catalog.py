@@ -351,7 +351,13 @@ def get_training_model_ids() -> List[str]:
 
 
 def detect_local_inference_capabilities() -> Dict[str, Any]:
-    """Inspect installed Python ML packages & GPU availability without importing heavy frameworks eagerly."""
+    """Inspect installed Python ML packages & multi-vendor accelerator availability without eager heavy imports."""
+    from evonet_studio.core.hardware import (
+        AcceleratorBackend,
+        detect_accelerator_topology,
+        resolve_runtime_policy,
+    )
+
     def _has(pkg: str) -> bool:
         try:
             return importlib.util.find_spec(pkg) is not None
@@ -364,37 +370,26 @@ def detect_local_inference_capabilities() -> Dict[str, Any]:
     has_bnb = _has("bitsandbytes")
     has_accelerate = _has("accelerate")
     has_llama_cpp = _has("llama_cpp")
-    cuda_available = False
-    cuda_device = ""
-    if has_torch:
-        import shutil
-        import subprocess
-        import sys
+    has_mlx = _has("mlx") or _has("mlx_lm")
+    has_torch_xla = _has("torch_xla")
+    has_unsloth = _has("unsloth")
 
-        if "torch" in sys.modules:
-            try:
-                torch_mod = sys.modules["torch"]
-                cuda_available = bool(torch_mod.cuda.is_available())
-                if cuda_available:
-                    cuda_device = str(torch_mod.cuda.get_device_name(0))
-            except Exception:
-                pass
-        elif shutil.which("nvidia-smi"):
-            # Probe GPU presence via nvidia-smi (~20ms) without eagerly importing torch (~3s + 400MB RAM)
-            try:
-                proc = subprocess.run(
-                    ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
-                    capture_output=True,
-                    text=True,
-                    timeout=3.0,
-                    check=False,
-                )
-                first_gpu = (proc.stdout or "").strip().splitlines()
-                if proc.returncode == 0 and first_gpu and first_gpu[0].strip():
-                    cuda_available = True
-                    cuda_device = first_gpu[0].strip()
-            except Exception:
-                pass
+    topo = detect_accelerator_topology()
+    policy = resolve_runtime_policy(
+        topo,
+        has_bnb=has_bnb,
+        has_unsloth=has_unsloth,
+        has_mlx=has_mlx,
+        has_torch_xla=has_torch_xla,
+    )
+
+    backend = topo.primary_backend
+    primary_device = topo.devices[0].name if topo.devices else ""
+    cuda_available = backend == AcceleratorBackend.CUDA
+    rocm_available = backend == AcceleratorBackend.ROCM
+    mps_available = backend == AcceleratorBackend.MPS
+    xpu_available = backend == AcceleratorBackend.XPU
+    tpu_available = backend == AcceleratorBackend.TPU_XLA
 
     return {
         "torch": has_torch,
@@ -403,9 +398,27 @@ def detect_local_inference_capabilities() -> Dict[str, Any]:
         "bitsandbytes": has_bnb,
         "accelerate": has_accelerate,
         "llama_cpp": has_llama_cpp,
+        "mlx": has_mlx,
+        "torch_xla": has_torch_xla,
+        "unsloth": has_unsloth,
+        # Backwards-compatible CUDA keys
         "cuda_available": cuda_available,
-        "cuda_device": cuda_device,
+        "cuda_device": primary_device if cuda_available else "",
+        # Unified Multi-Accelerator HAL keys
+        "accelerator_available": topo.has_accelerator,
+        "accelerator_backend": backend.value,
+        "accelerator_vendor": topo.primary_vendor,
+        "accelerator_device": primary_device,
+        "accelerator_count": topo.device_count,
+        "accelerator_memory_gb": topo.total_memory_gb,
+        "accelerator_memory_kind": topo.primary_memory_kind,
+        "rocm_available": rocm_available,
+        "mps_available": mps_available,
+        "xpu_available": xpu_available,
+        "tpu_available": tpu_available,
+        "runtime_policy": policy.to_dict(),
         "can_run_hf_local": has_torch and has_transformers,
         "can_run_lora_local": has_torch and has_transformers and has_peft,
-        "install_cmd": "pip install transformers accelerate peft bitsandbytes",
+        "can_run_mlx_local": has_mlx and mps_available,
+        "install_cmd": policy.install_cmd,
     }

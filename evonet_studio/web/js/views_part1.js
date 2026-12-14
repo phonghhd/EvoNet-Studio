@@ -12,7 +12,7 @@ import {
   toast,
   uiConfirm,
   withToastError,
-} from "./api.js?v=2.11";
+} from "./api.js?v=3.0";
 
 // =========================================================================
 // VIEW 1: OVERVIEW & SYSTEM MONITOR (+ Quick-Start 3-Step Onboarding Wizard)
@@ -36,9 +36,12 @@ export async function renderOverview(root) {
             <button type="button" class="btn btn-sm btn-outline" id="btn-onb-go-llm">🔌 Mở Chat &amp; Cấu hình LLM</button>
           </div>
           <div class="onb-step-card">
-            <div class="onb-step-head"><span class="chip chip-info" id="onb-s2-badge">Bước 2</span><strong>Nạp Tài liệu Đầu tiên</strong></div>
-            <p class="subtitle">Tải lên <code>.pdf</code>, <code>.docx</code>, <code>.xlsx</code>, <code>.pptx</code> hoặc ảnh scan OCR vào kho <code>.vaidb</code>.</p>
-            <button type="button" class="btn btn-sm btn-outline" id="btn-onb-go-rag">📚 Mở RAG Studio</button>
+            <div class="onb-step-head"><span class="chip chip-info" id="onb-s2-badge">Bước 2</span><strong>Embedding Thật &amp; Nạp Tài liệu</strong></div>
+            <p class="subtitle">Kích hoạt <code>multilingual-e5-small-int8</code> / <code>bge-m3</code> và tải <code>.pdf</code>, <code>.docx</code>, <code>.xlsx</code> vào kho <code>.vaidb</code>.</p>
+            <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm btn-ok" id="btn-onb-setup-embed">⚡ Bật E5-INT8</button>
+              <button type="button" class="btn btn-sm btn-outline" id="btn-onb-go-rag">📚 Mở RAG Studio</button>
+            </div>
           </div>
           <div class="onb-step-card">
             <div class="onb-step-head"><span class="chip chip-info" id="onb-s3-badge">Bước 3</span><strong>Chat AI &amp; Mở Gateway / Bots</strong></div>
@@ -108,6 +111,17 @@ export async function renderOverview(root) {
           <summary>Xem dữ liệu kỹ thuật thô (Raw JSON / Status Map / Prometheus)</summary>
           <div class="console" id="ov-diag-box" style="max-height:320px;margin-top:0.45rem;">Đang tải chẩn đoán hệ thống...</div>
         </details>
+      </div>
+    </div>
+
+    <div class="card" id="ov-prod-readiness-card" style="margin-top:1rem;">
+      <h3>
+        <span>🛡️ Sẵn sàng Production (Zero-Fake) &amp; Cluster Compute Workers</span>
+        <button type="button" class="btn btn-sm btn-outline" id="btn-ov-refresh-readiness">🔄 Quét lại</button>
+      </h3>
+      <div class="grid-2">
+        <div id="ov-readiness-panel"><div class="subtitle">Đang kiểm tra 6 tiêu chí chạy thực tế (LLM thật, Embedding thật, Eval baseline, Export, Workers, Strict Mode)...</div></div>
+        <div id="ov-workers-panel"><div class="subtitle">Đang kiểm tra danh sách Cluster Compute Workers...</div></div>
       </div>
     </div>
 
@@ -188,13 +202,27 @@ export async function renderOverview(root) {
     setBarLevel(root.querySelector("#bar-ram"), stats.ram_percent);
     root.querySelector("#kpi-ram-sub").textContent = `${stats.ram_percent}% đang sử dụng`;
 
-    const gpu0 = (stats.gpus || [])[0] || { name: "CPU/Edge", vram_used: 0, vram_total: 0, temp: 0 };
-    root.querySelector("#kpi-gpu").textContent = gpu0.vram_total > 0 ? `${gpu0.vram_used}/${gpu0.vram_total} GB` : "CPU/Edge";
-    root.querySelector("#kpi-gpu-sub").textContent = `${gpu0.name}${gpu0.temp ? ` • ${gpu0.temp}°C` : ""}`;
+    const gpuList = stats.gpus || [];
+    const gpu0 = gpuList[0] || { name: "CPU/Edge", vram_used: 0, vram_total: 0, temp: 0, memory_kind: "ram", backend: "cpu" };
+    const memUnit = String(gpu0.memory_kind || "vram").toUpperCase();
+    const accelTag = String((stats.accelerator && stats.accelerator.primary_backend) || gpu0.backend || "cpu").toUpperCase();
+    if (gpu0.vram_total > 0) {
+      const totalAll = gpuList.reduce((acc, g) => acc + (Number(g.vram_total) || 0), 0);
+      root.querySelector("#kpi-gpu").textContent =
+        gpuList.length > 1
+          ? `${gpuList.length}× (${totalAll.toFixed(1)} GB ${memUnit})`
+          : `${gpu0.vram_used}/${gpu0.vram_total} GB ${memUnit}`;
+    } else {
+      root.querySelector("#kpi-gpu").textContent = "CPU/Edge";
+    }
+    root.querySelector("#kpi-gpu-sub").textContent = `${accelTag} • ${gpu0.name}${gpu0.temp ? ` • ${gpu0.temp}°C` : ""}`;
 
     const cost = stats.cost || {};
     root.querySelector("#kpi-cost").textContent = cost.estimated_gpu_usd_display || "$0.00";
-    root.querySelector("#kpi-cost-sub").textContent = `Điện: ${cost.electricity_vnd ?? 0} VNĐ • ${cost.power_kwh ?? 0} kWh`;
+    root.querySelector("#kpi-cost-sub").textContent =
+      cost.accelerator_backend === "tpu_xla"
+        ? `Cloud TPU ~$${cost.effective_hourly_rate_usd ?? 1.2}/hr • ${cost.training_hours ?? 0}h`
+        : `Điện: ${cost.electricity_vnd ?? 0} VNĐ • ${cost.power_kwh ?? 0} kWh`;
 
     // Populate Friendly Hardware & Readiness Hero Banner
     const hw = diag.hardware_profile || {};
@@ -450,6 +478,63 @@ export async function renderOverview(root) {
     toast(`Đã xóa ${r.deleted_traces || 0} trace!`, "info");
     await loadTraces();
   });
+  const loadProductionReadinessAndWorkers = async () => {
+    const rPanel = root.querySelector("#ov-readiness-panel");
+    const wPanel = root.querySelector("#ov-workers-panel");
+    if (rPanel) {
+      try {
+        const rd = await apiGet("/api/system/production-readiness");
+        const badge = rd.is_production_ready
+          ? `<span class="chip chip-ok">✅ Sẵn sàng chạy thật (${rd.ready_score}%)</span>`
+          : `<span class="chip chip-warn">⚠️ Cần cấu hình thêm (${rd.ready_score}%)</span>`;
+        const rows = (rd.checks || [])
+          .map(
+            (c) => `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;padding:0.3rem 0;border-bottom:1px solid var(--border);">
+              <div><strong>${c.ok ? "✅" : "⚠️"} ${esc(c.label)}</strong><div class="subtitle" style="font-size:0.75rem;">${esc(c.detail)}</div></div>
+            </div>`
+          )
+          .join("");
+        rPanel.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.45rem;"><strong>Production Readiness</strong>${badge}</div>${rows}`;
+        // Live-sync 3-Step First-Run Onboarding badges with real readiness state
+        const byId = Object.fromEntries((rd.checks || []).map((c) => [c.id, c]));
+        const syncBadge = (sel, ok, doneLabel, pendingLabel) => {
+          const el = root.querySelector(sel);
+          if (!el) return;
+          el.className = ok ? "chip chip-ok" : "chip chip-warn";
+          el.textContent = ok ? doneLabel : pendingLabel;
+        };
+        syncBadge("#onb-s1-badge", Boolean(byId.real_llm && byId.real_llm.ok), "✅ Bước 1 • Đã nối LLM", "Bước 1 • Chưa nối LLM");
+        syncBadge("#onb-s2-badge", Boolean(byId.real_rag_embedding && byId.real_rag_embedding.ok), "✅ Bước 2 • Embedding thật", "Bước 2 • Cần Embedding thật");
+        syncBadge("#onb-s3-badge", Boolean(rd.is_production_ready), "✅ Bước 3 • Sẵn sàng chạy thật", "Bước 3 • Sẵn sàng triển khai");
+      } catch (e) {
+        rPanel.innerHTML = `<div class="subtitle">Không thể tải trạng thái sẵn sàng: ${esc(e.message || e)}</div>`;
+      }
+    }
+    if (wPanel) {
+      try {
+        const cw = await apiGet("/api/cluster/workers");
+        const workers = cw.workers || [];
+        const qInfo = cw.queue || {};
+        const wRows = workers.length
+          ? workers
+              .map(
+                (w) => `<div style="padding:0.35rem 0;border-bottom:1px solid var(--border);">
+                  <strong>🖥️ ${esc(w.worker_id)}</strong> <span class="chip chip-info">${esc(w.accelerator_backend)}</span>
+                  <div class="subtitle" style="font-size:0.75rem;">Role: ${esc(w.role)} • Devices: ${Number(w.device_count || 0)} • Mem: ${Number(w.total_memory_gb || 0).toFixed(1)} GB</div>
+                </div>`
+              )
+              .join("")
+          : `<div class="subtitle">Chưa có worker daemon từ xa kết nối (Role pod hiện tại: <code>${esc(cw.worker_role || "all")}</code>). Khởi chạy worker bằng <code>python -m evonet_studio.workers.compute_worker</code>.</div>`;
+        wPanel.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.45rem;"><strong>Cluster Workers (${workers.length})</strong><span class="chip chip-info">${esc(qInfo.backend || "local")} • Q:${Number(qInfo.queued_jobs || 0)} / R:${Number(qInfo.running_jobs || 0)}</span></div>${wRows}`;
+      } catch (_) {
+        wPanel.innerHTML = `<div class="subtitle">Danh sách Cluster Workers chỉ hiển thị với tài khoản quản trị (Admin).</div>`;
+      }
+    }
+  };
+  const btnReadiness = root.querySelector("#btn-ov-refresh-readiness");
+  if (btnReadiness) btnReadiness.onclick = withToastError(loadProductionReadinessAndWorkers);
+  loadProductionReadinessAndWorkers();
+
   loadTraces();
 
   root.querySelector("#btn-onb-hide").onclick = () => {
@@ -463,6 +548,20 @@ export async function renderOverview(root) {
     root.querySelector("#ov-onboard-restore").style.display = "none";
   };
   root.querySelector("#btn-onb-go-llm").onclick = () => window.evoApp && window.evoApp.navigate && window.evoApp.navigate("agents");
+  const btnOnbEmbed = root.querySelector("#btn-onb-setup-embed");
+  if (btnOnbEmbed) {
+    btnOnbEmbed.onclick = withToastError(async () => {
+      btnOnbEmbed.disabled = true;
+      toast("⏳ Đang tải & kích hoạt ONNX INT8 multilingual-e5-small (~129MB)...", "info");
+      try {
+        await apiPost("/api/rag/embedding/setup", { preset_or_path: "multilingual-e5-small-int8", auto_reindex: true });
+        toast("✅ Đã kích hoạt Embedding ngữ nghĩa thật cho RAG!", "ok");
+        await loadProductionReadinessAndWorkers();
+      } finally {
+        btnOnbEmbed.disabled = false;
+      }
+    });
+  }
   root.querySelector("#btn-onb-go-rag").onclick = () => window.evoApp && window.evoApp.navigate && window.evoApp.navigate("rag");
   root.querySelector("#btn-onb-go-launch").onclick = () => {
     if (window.evoApp && window.evoApp.navigate) {
@@ -1033,11 +1132,26 @@ export async function renderTraining(root) {
             <div>
               <label>Kỹ thuật Tăng tốc</label>
               <select id="tr-accel">
-                <option value="auto">Auto (Unsloth 2x trên GPU / Native CPU)</option>
-                <option value="packing">Sequence Packing + Flash-Mask</option>
-                <option value="unsloth">Ưu tiên Unsloth 2x</option>
+                <option value="auto">Auto (Tự thích ứng theo chip HAL)</option>
+                <option value="packing">Sequence Packing + Flash-Mask (Đa chip)</option>
+                <option value="unsloth">Ưu tiên Unsloth 2x (NVIDIA CUDA)</option>
               </select>
             </div>
+            <div>
+              <label>Training Backend (Đa Chip)</label>
+              <select id="tr-backend">
+                <option value="auto">Auto (HAL tự chọn tối ưu)</option>
+                <option value="hf_peft_accelerate">HF PEFT + Accelerate (CUDA / ROCm / XPU / MPS)</option>
+                <option value="unsloth_cuda">Unsloth 2x QLoRA (NVIDIA CUDA)</option>
+                <option value="mlx_apple">Apple MLX Native (M1–M4 Metal)</option>
+                <option value="torch_xla_tpu">🚀 Google Cloud TPU PyTorch/XLA (BF16 + Static Packing)</option>
+                <option value="native_micro_core">Native Micro-Core (Zero-GPU / Air-Gap)</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="tr-hw-matrix-banner" class="subtitle" style="margin:0.35rem 0 0.55rem;padding:0.45rem 0.65rem;border:1px solid var(--border);border-radius:8px;font-size:0.8rem;">
+            Đang kiểm tra năng lực phần cứng đa chip (CUDA / AMD ROCm / Apple Silicon / Intel XPU / Google TPU)...
           </div>
 
           <div class="form-row">
@@ -1097,19 +1211,29 @@ export async function renderTraining(root) {
             <label class="check-label"><input type="checkbox" id="tr-dist" /> 🚀 DeepSpeed ZeRO-3</label>
             <label class="check-label"><input type="checkbox" id="tr-defense" checked /> Quét Data Defense</label>
             <label class="check-label"><input type="checkbox" id="tr-offline" /> Chế độ Offline/Micro-Core</label>
+            <label class="check-label"><input type="checkbox" id="tr-strict-hw" /> 🛡️ Chặn sớm (Fail-Fast) nếu lệch chip</label>
           </div>
 
-          <!-- Live VRAM Estimator -->
+          <!-- Live Multi-Accelerator Memory Estimator -->
           <div class="vram-panel" id="tr-vram-panel">
             <div class="vram-header">
-              <strong>🧮 Dự toán VRAM trước Huấn luyện (Anti-OOM Planner)</strong>
-              <div>
+              <strong>🧮 Dự toán Bộ nhớ Đa Chip (VRAM / HBM / Unified Memory)</strong>
+              <div style="display:flex;align-items:center;gap:0.35rem;flex-wrap:wrap;">
+                <select id="tr-vram-accel" style="width:auto;padding:0.2rem 0.45rem;font-size:0.78rem;">
+                  <option value="auto">Auto (Chip hiện tại)</option>
+                  <option value="cuda">NVIDIA CUDA (VRAM)</option>
+                  <option value="rocm">AMD ROCm (VRAM/HBM)</option>
+                  <option value="mps">Apple Silicon (Unified)</option>
+                  <option value="xpu">Intel XPU (VRAM)</option>
+                  <option value="tpu_xla">Google Cloud TPU (HBM)</option>
+                </select>
+                <input type="number" id="tr-vram-chips" value="1" min="1" max="64" title="Số chip (Sharding FSDP/SPMD)" style="width:58px;padding:0.2rem 0.35rem;font-size:0.78rem;" />
                 <span class="chip chip-ok" id="vram-risk-chip">Đang tính...</span>
-                <button class="btn btn-sm btn-outline" id="btn-est-vram" style="margin-left:0.35rem;">🔄 Tính lại</button>
+                <button class="btn btn-sm btn-outline" id="btn-est-vram">🔄 Tính lại</button>
               </div>
             </div>
             <div class="metric-grid" id="vram-metrics"></div>
-            <div class="kpi-sub" id="vram-gpu-rec">GPU khuyến nghị: --</div>
+            <div class="kpi-sub" id="vram-gpu-rec">Phần cứng khuyến nghị: --</div>
           </div>
 
           <div class="btn-row">
@@ -1193,21 +1317,29 @@ Theo mình tính nhẩm thì khoảng 65 hoặc 75 gì đó.
           <h3>☁️ BoDieuPhoiTinhChinhXa (Local → Cloud GPU Burst → Eval Gate)</h3>
           <div class="form-row">
             <div>
-              <label>Nhà cung cấp GPU</label>
+              <label>Nhà cung cấp Compute (GPU / TPU)</label>
               <select id="rg-prov">
                 <option value="modal">Modal Serverless GPU</option>
+                <option value="gcp_tpu">Google Cloud TPU VM (v5e / v5p / v6e)</option>
                 <option value="ssh">SSH GPU Nội Bộ</option>
                 <option value="local">Local Subprocess</option>
               </select>
             </div>
             <div>
-              <label>Loại GPU</label>
+              <label>Loại Chip (GPU / Cloud TPU)</label>
               <select id="rg-gpu">
-                <option value="T4">T4 ($0.59/hr)</option>
-                <option value="L4">L4 ($0.80/hr)</option>
-                <option value="A10G">A10G ($1.10/hr)</option>
-                <option value="A100">A100 ($2.10/hr)</option>
-                <option value="H100">H100 ($3.95/hr)</option>
+                <option value="T4">NVIDIA T4 ($0.59/hr)</option>
+                <option value="L4">NVIDIA L4 ($0.80/hr)</option>
+                <option value="A10G">NVIDIA A10G ($1.10/hr)</option>
+                <option value="A100">NVIDIA A100 ($2.10/hr)</option>
+                <option value="H100">NVIDIA H100 ($3.95/hr)</option>
+                <option value="v5litepod-1">Google TPU v5e-1 — 16GB HBM ($1.20/hr)</option>
+                <option value="v5litepod-4">Google TPU v5e-4 — 64GB HBM ($4.80/hr)</option>
+                <option value="v5litepod-8">Google TPU v5e-8 — 128GB HBM ($9.60/hr)</option>
+                <option value="v6e-1">Google TPU v6e-1 Trillium — 32GB HBM ($1.85/hr)</option>
+                <option value="v6e-4">Google TPU v6e-4 Trillium — 128GB HBM ($7.40/hr)</option>
+                <option value="v6e-8">Google TPU v6e-8 Trillium — 256GB HBM ($14.80/hr)</option>
+                <option value="v5p-8">Google TPU v5p-8 — 380GB HBM ($16.80/hr)</option>
               </select>
             </div>
             <div>
@@ -1241,21 +1373,34 @@ Theo mình tính nhẩm thì khoảng 65 hoặc 75 gì đó.
       </div>
 
       <div class="card" style="margin-top:1rem;">
-        <h3>🌐 Huấn luyện Phân tán Multi-Node GPU (<code>torchrun</code> / DeepSpeed ZeRO-3 / K8s PyTorchJob)</h3>
-        <p class="subtitle" style="margin-bottom:0.75rem;">Sinh nhanh lệnh khởi chạy chuẩn hoặc manifest Kubeflow <code>PyTorchJob</code> kèm cấu hình ZeRO Stage 3 cho cụm nhiều máy chủ GPU (Tier 3).</p>
+        <h3>🌐 Huấn luyện Phân tán Multi-Node (<code>torchrun</code> / DeepSpeed / Accelerate FSDP / K8s PyTorchJob &amp; TPU JobSet)</h3>
+        <p class="subtitle" style="margin-bottom:0.75rem;">Sinh nhanh lệnh khởi chạy hoặc manifest Kubernetes cho cụm đa máy chủ NVIDIA CUDA, AMD ROCm, Intel XPU hoặc Google Cloud TPU (Tier 3).</p>
         <div class="form-row">
           <div>
             <label>Backend phân tán</label>
             <select id="dist-backend">
-              <option value="deepspeed_zero3">⚡ DeepSpeed ZeRO-3 (32B–70B)</option>
+              <option value="deepspeed_zero3">⚡ DeepSpeed ZeRO-3 (CUDA / ROCm)</option>
+              <option value="accelerate_fsdp">🧩 Accelerate FSDP (CUDA / ROCm / Intel XPU)</option>
               <option value="torchrun">🔥 PyTorch torchrun (c10d)</option>
               <option value="k8s_pytorchjob">☸️ Kubernetes Kubeflow PyTorchJob</option>
+              <option value="k8s_tpu_jobset">🚀 Google Cloud TPU Kubernetes JobSet</option>
+              <option value="jax_maxtext_tpu">⚡ Google Cloud TPU MaxText / Tunix (JAX Pod Slice)</option>
+            </select>
+          </div>
+          <div>
+            <label>Dòng Chip (Accelerator)</label>
+            <select id="dist-accel">
+              <option value="nvidia">NVIDIA CUDA (nvidia.com/gpu)</option>
+              <option value="amd">AMD ROCm (amd.com/gpu)</option>
+              <option value="intel">Intel XPU (gpu.intel.com/xe)</option>
+              <option value="tpu">Google Cloud TPU (google.com/tpu)</option>
+              <option value="cpu">CPU Cluster</option>
             </select>
           </div>
           <div><label>Model</label><input type="text" id="dist-model" value="Qwen/Qwen3-14B" /></div>
           <div><label>Dataset</label><input type="text" id="dist-ds" list="tr-datasets-list" value="data/datalake/train.jsonl" /></div>
           <div><label>Số Node</label><input type="number" id="dist-nodes" value="2" min="1" max="64" /></div>
-          <div><label>GPU / Node</label><input type="number" id="dist-gpus" value="4" min="1" max="16" /></div>
+          <div><label>Chip / Node</label><input type="number" id="dist-gpus" value="4" min="1" max="16" /></div>
         </div>
         <div class="btn-row">
           <button type="button" class="btn btn-ok btn-sm" id="btn-dist-plan">📐 Sinh Kế hoạch Multi-Node</button>
@@ -1305,6 +1450,8 @@ Theo mình tính nhẩm thì khoảng 65 hoặc 75 gì đó.
 
   const updateVram = async () => {
     try {
+      const accelSel = root.querySelector("#tr-vram-accel");
+      const chipsEl = root.querySelector("#tr-vram-chips");
       const res = await apiPost("/api/training/estimate-vram", {
         model_name: root.querySelector("#tr-model").value || "vgpt2",
         batch_size: Number(root.querySelector("#tr-batch").value || 2),
@@ -1316,23 +1463,28 @@ Theo mình tính nhẩm thì khoảng 65 hoặc 75 gì đó.
         use_dora: root.querySelector("#tr-dora").checked,
         use_chunked_ce: root.querySelector("#tr-chunked-ce").checked,
         use_galore: root.querySelector("#tr-galore").checked,
+        accelerator_backend: accelSel ? accelSel.value : "auto",
+        num_chips: chipsEl ? Number(chipsEl.value || 1) : 1,
       });
       const riskMap = { low: "chip-ok", moderate: "chip-info", high: "chip-warn", critical: "chip-danger" };
       const chip = root.querySelector("#vram-risk-chip");
+      const memLabel = String(res.memory_kind || "vram").toUpperCase();
+      const chipsCount = Number(res.num_chips || 1);
+      const dispGb = chipsCount > 1 && res.per_chip_vram_gb != null ? `${res.per_chip_vram_gb} GB/chip × ${chipsCount}` : `${res.total_vram_gb} GB`;
       chip.className = `chip ${riskMap[res.risk_level] || "chip-info"}`;
-      chip.textContent = `${res.total_vram_gb} GB VRAM (${String(res.risk_level || "").toUpperCase()})`;
+      chip.textContent = `${dispGb} ${memLabel} (${String(res.risk_level || "").toUpperCase()})`;
       root.querySelector("#vram-metrics").innerHTML = `
-        <div class="metric-card"><div class="metric-label">Tổng VRAM Ước tính</div><div class="metric-val">${res.total_vram_gb} GB</div></div>
-        <div class="metric-card"><div class="metric-label">Weights (~${res.estimated_params_b}B)</div><div class="metric-val">${res.weights_gb} GB</div></div>
+        <div class="metric-card"><div class="metric-label">Tổng ${esc(memLabel)} (${esc(String(res.accelerator_backend || "cuda").toUpperCase())})</div><div class="metric-val">${res.total_vram_gb} GB</div></div>
+        <div class="metric-card"><div class="metric-label">Weights (~${res.estimated_params_b}B${res.quant_4bit_effective ? " • 4-bit" : " • BF16"})</div><div class="metric-val">${res.weights_gb} GB</div></div>
         <div class="metric-card"><div class="metric-label">LoRA + Optimizer</div><div class="metric-val">${res.lora_optimizer_gb} GB</div></div>
         <div class="metric-card"><div class="metric-label">Activations + KV</div><div class="metric-val">${res.activations_gb} GB</div></div>
       `;
-      root.querySelector("#vram-gpu-rec").textContent = `GPU khuyến nghị: ${res.recommended_gpu}`;
+      root.querySelector("#vram-gpu-rec").textContent = `Phần cứng khuyến nghị: ${res.recommended_gpu}`;
     } catch (_) {}
   };
 
   root.querySelector("#btn-est-vram").onclick = updateVram;
-  ["#tr-model", "#tr-task", "#tr-batch", "#tr-maxlen", "#tr-rank", "#tr-bitnet", "#tr-vlm", "#tr-dora", "#tr-chunked-ce", "#tr-galore"].forEach(
+  ["#tr-model", "#tr-task", "#tr-batch", "#tr-maxlen", "#tr-rank", "#tr-bitnet", "#tr-vlm", "#tr-dora", "#tr-chunked-ce", "#tr-galore", "#tr-vram-accel", "#tr-vram-chips"].forEach(
     (sel) => {
       const el = root.querySelector(sel);
       if (el) el.addEventListener("change", updateVram);
@@ -1501,6 +1653,8 @@ Theo mình tính nhẩm thì khoảng 65 hoặc 75 gì đó.
         use_rslora: root.querySelector("#tr-rslora").checked,
         use_dora: root.querySelector("#tr-dora").checked,
         accel_mode: root.querySelector("#tr-accel").value,
+        training_backend: (root.querySelector("#tr-backend") && root.querySelector("#tr-backend").value) || "auto",
+        strict_hardware_check: Boolean(root.querySelector("#tr-strict-hw") && root.querySelector("#tr-strict-hw").checked),
         beta: Number(root.querySelector("#tr-beta").value),
         output_dir: root.querySelector("#tr-out").value.trim(),
         offline_mode: root.querySelector("#tr-offline").checked,
@@ -1641,6 +1795,7 @@ Theo mình tính nhẩm thì khoảng 65 hoặc 75 gì đó.
     btnDistPlan.onclick = withToastError(async () => {
       const r = await apiPost("/api/training/distributed/plan", {
         backend: root.querySelector("#dist-backend").value,
+        accelerator_type: (root.querySelector("#dist-accel") && root.querySelector("#dist-accel").value) || "nvidia",
         model_name: root.querySelector("#dist-model").value.trim(),
         dataset_path: root.querySelector("#dist-ds").value.trim(),
         num_nodes: Number(root.querySelector("#dist-nodes").value || 2),
@@ -1719,6 +1874,23 @@ Theo mình tính nhẩm thì khoảng 65 hoặc 75 gì đó.
       const offlineEl = root.querySelector("#tr-offline");
       if (offlineEl) {
         offlineEl.checked = Boolean(ov.offline_mode) || !hasGpu;
+      }
+    } catch (_) {}
+    try {
+      const bm = await apiGet("/api/training/backends");
+      const banner = root.querySelector("#tr-hw-matrix-banner");
+      if (banner && bm) {
+        const accelStr = String(bm.accelerator_backend || "cpu").toUpperCase();
+        const recStr = String(bm.recommended_backend || "native_micro_core");
+        const availList = (bm.backends || [])
+          .filter((b) => b.available)
+          .map((b) => `<code>${esc(b.id)}</code>`)
+          .join(", ");
+        const guards = bm.flag_guards || {};
+        const guardNote = !guards.unsloth_allowed
+          ? " • Unsloth/BnB 4-bit tự khóa ngoài NVIDIA CUDA"
+          : " • Hỗ trợ đầy đủ QLoRA 4-bit & Unsloth 2x";
+        banner.innerHTML = `🖥️ <strong>Chip HAL: ${esc(accelStr)}</strong> | Gợi ý Backend: <code>${esc(recStr)}</code> | Khả dụng: ${availList || "<code>native_micro_core</code>"}${guardNote}`;
       }
     } catch (_) {}
     try {

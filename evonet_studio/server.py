@@ -68,27 +68,58 @@ class FeedbackRequest(BaseModel):
 
 
 class _LoadedTransformerRuntime:
-    """Thread-safe HuggingFace + PEFT Multi-LoRA MoE runtime."""
+    """Thread-safe Multi-Accelerator HuggingFace + PEFT Multi-LoRA MoE runtime (CUDA/ROCm/MPS/XPU/TPU/CPU)."""
 
     def __init__(self, model_path: str, loras_json: str = "") -> None:
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
+        from evonet_studio.core.hardware import AcceleratorBackend, resolve_torch_runtime_policy
+
         self.model_path = model_path
         self._lock = threading.Lock()
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        model_kwargs: Dict[str, Any] = {}
-        if device == "cuda":
-            model_kwargs["device_map"] = "auto"
+        self.policy = resolve_torch_runtime_policy(torch, requested_quant="auto")
+        model_kwargs: Dict[str, Any] = {"low_cpu_mem_usage": True}
+
+        dt_map = {
+            "float32": getattr(torch, "float32", None),
+            "float16": getattr(torch, "float16", None),
+            "bfloat16": getattr(torch, "bfloat16", None),
+        }
+        chosen_dt = dt_map.get(self.policy.dtype)
+        if self.policy.device_map:
+            model_kwargs["device_map"] = self.policy.device_map
+
+        quant_applied = False
+        if self.policy.use_bnb_4bit:
             try:
                 from transformers import BitsAndBytesConfig
 
-                model_kwargs["quantization_config"] = BitsAndBytesConfig(load_in_4bit=True)
+                bnb_kw: Dict[str, Any] = {"load_in_4bit": True, "bnb_4bit_quant_type": "nf4"}
+                if chosen_dt is not None:
+                    bnb_kw["bnb_4bit_compute_dtype"] = chosen_dt
+                model_kwargs["quantization_config"] = BitsAndBytesConfig(**bnb_kw)
+                quant_applied = True
             except Exception:
-                model_kwargs["load_in_4bit"] = True
+                quant_applied = False
+        if not quant_applied and chosen_dt is not None:
+            model_kwargs["torch_dtype"] = chosen_dt
 
         self.tokenizer = AutoTokenizer.from_pretrained(model_path)
         self.model = AutoModelForCausalLM.from_pretrained(model_path, **model_kwargs)
+        if not self.policy.device_map and self.policy.backend != AcceleratorBackend.CPU:
+            if self.policy.backend in (AcceleratorBackend.TPU_XLA, AcceleratorBackend.NEURON):
+                try:
+                    import torch_xla.core.xla_model as xm  # type: ignore
+
+                    self.model = self.model.to(xm.xla_device())
+                except Exception:
+                    pass
+            else:
+                try:
+                    self.model = self.model.to(self.policy.torch_device)
+                except Exception:
+                    pass
         self.lora_experts: Dict[str, str] = {}
 
         if loras_json:
@@ -105,6 +136,12 @@ class _LoadedTransformerRuntime:
                 self.lora_experts = parsed
         self.model.eval()
 
+    def _model_device(self) -> Any:
+        try:
+            return next(self.model.parameters()).device
+        except Exception:
+            return getattr(self.model, "device", "cpu")
+
     def sinh_van_ban(self, prompt: str, nhiet_do: float = 0.7, do_dai: int = 256) -> str:
         import torch
 
@@ -117,7 +154,7 @@ class _LoadedTransformerRuntime:
                     break
 
         with self._lock:
-            inputs = self.tokenizer(prompt, return_tensors="pt").to(self.model.device)
+            inputs = self.tokenizer(prompt, return_tensors="pt").to(self._model_device())
             try:
                 if active_expert:
                     self.model.enable_adapter_layers()
@@ -155,7 +192,7 @@ class _LoadedTransformerRuntime:
 
         def _worker() -> None:
             with self._lock:
-                inputs = self.tokenizer(prompt, return_tensors="pt").to(self.model.device)
+                inputs = self.tokenizer(prompt, return_tensors="pt").to(self._model_device())
                 try:
                     if active_expert:
                         self.model.enable_adapter_layers()
@@ -190,10 +227,110 @@ class _LoadedTransformerRuntime:
             raise err_holder[0]
 
 
+class _LoadedMLXRuntime:
+    """Native Apple Silicon Metal Unified Memory inference backend powered by `mlx-lm`."""
+
+    def __init__(self, model_path: str, loras_json: str = "") -> None:
+        import mlx_lm  # type: ignore
+
+        self.model_path = model_path
+        self._mlx_lm = mlx_lm
+        self._lock = threading.Lock()
+        adapter_path: Optional[str] = None
+        if loras_json:
+            try:
+                parsed = json.loads(loras_json)
+                if isinstance(parsed, dict) and parsed:
+                    adapter_path = str(next(iter(parsed.values())))
+            except Exception:
+                pass
+        elif model_path and (Path(model_path) / "adapters").is_dir():
+            adapter_path = str(Path(model_path) / "adapters")
+
+        load_kw: Dict[str, Any] = {}
+        if adapter_path:
+            load_kw["adapter_path"] = adapter_path
+        self.model, self.tokenizer = mlx_lm.load(model_path, **load_kw)
+        self.adapter_path = adapter_path
+
+    def sinh_van_ban(self, prompt: str, nhiet_do: float = 0.7, do_dai: int = 256) -> str:
+        with self._lock:
+            return str(
+                self._mlx_lm.generate(
+                    self.model,
+                    self.tokenizer,
+                    prompt=prompt,
+                    max_tokens=int(do_dai),
+                    temp=max(0.0, float(nhiet_do)),
+                )
+            )
+
+    def sinh_van_ban_stream(self, prompt: str, nhiet_do: float = 0.7, do_dai: int = 256):
+        stream_fn = getattr(self._mlx_lm, "stream_generate", None)
+        if stream_fn is None:
+            yield self.sinh_van_ban(prompt, nhiet_do=nhiet_do, do_dai=do_dai)
+            return
+        with self._lock:
+            for item in stream_fn(
+                self.model,
+                self.tokenizer,
+                prompt=prompt,
+                max_tokens=int(do_dai),
+                temp=max(0.0, float(nhiet_do)),
+            ):
+                piece = getattr(item, "text", item)
+                if piece:
+                    yield str(piece)
+
+
+class _LoadedLlamaCppRuntime:
+    """Cross-vendor GGUF inference backend powered by `llama-cpp-python` (CUDA/ROCm/Metal/Vulkan/CPU)."""
+
+    def __init__(self, model_path: str) -> None:
+        from llama_cpp import Llama  # type: ignore
+
+        from evonet_studio.core.hardware import detect_accelerator_topology
+
+        self.model_path = model_path
+        self._lock = threading.Lock()
+        topo = detect_accelerator_topology()
+        n_gpu_layers = -1 if topo.has_accelerator else 0
+        self.llm = Llama(model_path=model_path, n_gpu_layers=n_gpu_layers, n_ctx=4096, verbose=False)
+
+    def sinh_van_ban(self, prompt: str, nhiet_do: float = 0.7, do_dai: int = 256) -> str:
+        with self._lock:
+            out = self.llm(
+                prompt,
+                max_tokens=int(do_dai),
+                temperature=max(0.0, float(nhiet_do)),
+                stream=False,
+            )
+            choices = out.get("choices") or [{}]
+            return str(choices[0].get("text") or "")
+
+    def sinh_van_ban_stream(self, prompt: str, nhiet_do: float = 0.7, do_dai: int = 256):
+        with self._lock:
+            for chunk in self.llm(
+                prompt,
+                max_tokens=int(do_dai),
+                temperature=max(0.0, float(nhiet_do)),
+                stream=True,
+            ):
+                choices = chunk.get("choices") or [{}]
+                piece = str(choices[0].get("text") or "")
+                if piece:
+                    yield piece
+
+
 def _create_backend(model_path: str, engine: str, loras_json: str = "") -> Any:
-    if engine == "edge":
+    eng = (engine or "edge").strip().lower()
+    if eng == "edge":
         p = Path(model_path) if model_path and model_path != "micro-core-edge" else None
         return DongCoSuyLuanEdge(duong_dan_mo_hinh=p if (p and p.exists()) else None)
+    if eng == "mlx":
+        return _LoadedMLXRuntime(model_path, loras_json=loras_json)
+    if eng == "llama_cpp":
+        return _LoadedLlamaCppRuntime(model_path)
     return _LoadedTransformerRuntime(model_path, loras_json=loras_json)
 
 
@@ -241,10 +378,15 @@ def build_inference_app(
 
     @app.get("/health")
     async def health() -> Dict[str, Any]:
+        from evonet_studio.core.hardware import detect_accelerator_topology, resolve_runtime_policy
+
+        topo = detect_accelerator_topology()
         return {
             "status": "ok",
             "engine": engine,
             "model": model_path,
+            "accelerator_backend": topo.primary_backend.value,
+            "runtime_policy": resolve_runtime_policy(topo).to_dict(),
             "challenger_loaded": challenger_backend is not None,
             "ab_split": ab_split if challenger_backend is not None else 0,
             "auth_enabled": bool(expected_api_key),
@@ -536,10 +678,65 @@ def build_inference_app(
     return app
 
 
+def build_vllm_launch_config(
+    *,
+    model_path: str,
+    host: str = "0.0.0.0",
+    port: int = 8000,
+    accelerator_backend: str = "auto",
+    tensor_parallel_size: int = 1,
+) -> Dict[str, Any]:
+    """Build accelerator-aware vLLM OpenAI server argv + environment variables (CUDA / ROCm / TPU / XPU)."""
+    from evonet_studio.core.hardware import AcceleratorBackend, detect_accelerator_topology, normalize_backend
+
+    if str(accelerator_backend or "auto").strip().lower() in ("", "auto"):
+        topo = detect_accelerator_topology()
+        accel = topo.primary_backend
+        tp = max(1, int(tensor_parallel_size or 1))
+    else:
+        accel = normalize_backend(accelerator_backend)
+        tp = max(1, int(tensor_parallel_size or 1))
+
+    target_map = {
+        AcceleratorBackend.CUDA: "cuda",
+        AcceleratorBackend.ROCM: "rocm",
+        AcceleratorBackend.TPU_XLA: "tpu",
+        AcceleratorBackend.XPU: "xpu",
+        AcceleratorBackend.NEURON: "neuron",
+        AcceleratorBackend.CPU: "cpu",
+    }
+    vllm_target = target_map.get(accel, "cuda")
+    env_vars: Dict[str, str] = {"VLLM_TARGET_DEVICE": vllm_target}
+    argv = ["vllm", "--model", model_path, "--host", host, "--port", str(int(port))]
+
+    if accel == AcceleratorBackend.TPU_XLA:
+        env_vars["PJRT_DEVICE"] = "TPU"
+        env_vars["XLA_USE_BF16"] = "1"
+        argv.extend(["--dtype", "bfloat16", "--tensor-parallel-size", str(tp)])
+    elif accel == AcceleratorBackend.ROCM:
+        argv.extend(["--dtype", "bfloat16"])
+        if tp > 1:
+            argv.extend(["--tensor-parallel-size", str(tp)])
+    elif tp > 1:
+        argv.extend(["--tensor-parallel-size", str(tp)])
+
+    return {
+        "accelerator_backend": accel.value,
+        "vllm_target_device": vllm_target,
+        "env": env_vars,
+        "argv": argv,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="EvoNet-Studio Native API Server (vietnamese-ai v31.3.0)")
     parser.add_argument("--model", type=str, default="micro-core-edge", help="Model path or GGUF path")
-    parser.add_argument("--engine", type=str, default="edge", choices=["edge", "native", "vllm"])
+    parser.add_argument(
+        "--engine",
+        type=str,
+        default="edge",
+        choices=["edge", "native", "vllm", "vllm_tpu", "mlx", "llama_cpp"],
+    )
     parser.add_argument("--host", type=str, default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--loras", type=str, default="", help="JSON mapping expert name -> LoRA path")
@@ -550,15 +747,28 @@ def main() -> None:
 
     print(f"[*] Starting EvoNet API Server on {args.host}:{args.port} using engine '{args.engine}'...")
 
-    if args.engine == "vllm":
+    if args.engine in ("vllm", "vllm_tpu"):
+        launch_cfg = build_vllm_launch_config(
+            model_path=args.model,
+            host=args.host,
+            port=args.port,
+            accelerator_backend="tpu_xla" if args.engine == "vllm_tpu" else "auto",
+        )
+        for k, v in launch_cfg["env"].items():
+            os.environ.setdefault(k, v)
+        vllm_target = launch_cfg["vllm_target_device"]
         try:
             import vllm.entrypoints.openai.api_server
 
-            sys.argv = ["vllm", "--model", args.model, "--host", args.host, "--port", str(args.port)]
+            sys.argv = list(launch_cfg["argv"])
             vllm.entrypoints.openai.api_server.main()
             return
         except ImportError:
-            print("[!] vLLM is not installed. Install requirements-gpu.txt or use --engine edge.")
+            print(
+                f"[!] vLLM (target={vllm_target}) is not installed. "
+                "Install the matching accelerator stack (requirements-gpu.txt / rocm/vllm / vllm/vllm-tpu) "
+                "or use --engine edge | mlx | llama_cpp."
+            )
             sys.exit(1)
 
     import uvicorn

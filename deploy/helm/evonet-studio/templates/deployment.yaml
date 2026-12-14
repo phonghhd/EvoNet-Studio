@@ -106,10 +106,16 @@ spec:
             requests:
               cpu: {{ .Values.resources.requests.cpu }}
               memory: {{ .Values.resources.requests.memory }}
+              {{- $accelKey := include "evonet-studio.acceleratorResourceKey" (.Values.accelerator.type | default "none") }}
+              {{- if and $accelKey (gt (int (.Values.accelerator.count | default 0)) 0) }}
+              {{ $accelKey }}: {{ .Values.accelerator.count }}
+              {{- end }}
             limits:
               cpu: {{ .Values.resources.limits.cpu }}
               memory: {{ .Values.resources.limits.memory }}
-              {{- if .Values.gpu.enabled }}
+              {{- if and $accelKey (gt (int (.Values.accelerator.count | default 0)) 0) }}
+              {{ $accelKey }}: {{ .Values.accelerator.count }}
+              {{- else if .Values.gpu.enabled }}
               nvidia.com/gpu: {{ .Values.gpu.count }}
               {{- end }}
           {{- if or .Values.persistence.enabled .Values.license.existingSecret }}

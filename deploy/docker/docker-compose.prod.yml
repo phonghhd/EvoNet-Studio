@@ -21,6 +21,11 @@ services:
       - EVONET_TRUST_PROXY=true
       - EVONET_ENABLE_SWAGGER=false
       - EVONET_ENFORCE_MONOTONIC_CLOCK=true
+      - EVONET_STRICT_PRODUCTION=${EVONET_STRICT_PRODUCTION:-true}
+      - EVONET_CLUSTER_TOKEN=${EVONET_CLUSTER_TOKEN:-}
+      - EVONET_EMBEDDING_PROVIDER=${EVONET_EMBEDDING_PROVIDER:-ollama}
+      - EVONET_EMBEDDING_URL=${EVONET_EMBEDDING_URL:-http://ollama:11434}
+      - EVONET_EMBEDDING_MODEL=${EVONET_EMBEDDING_MODEL:-bge-m3}
       - EVONET_ADMIN_PASSWORD=${EVONET_ADMIN_PASSWORD:?Set EVONET_ADMIN_PASSWORD in .env}
       - EVONET_MASTER_KEY=${EVONET_MASTER_KEY:-}
       - EVONET_AUDIT_HMAC_KEY=${EVONET_AUDIT_HMAC_KEY:-}
@@ -43,6 +48,18 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
+    networks:
+      - evonet-net
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: evonet-ollama
+    restart: unless-stopped
+    profiles: ["local-llm"]
+    expose:
+      - "11434"
+    volumes:
+      - ollama_models:/root/.ollama
     networks:
       - evonet-net
 
@@ -73,6 +90,7 @@ services:
 volumes:
   evonet_data:
   evonet_outputs:
+  ollama_models:
   caddy_data:
   caddy_config:
 

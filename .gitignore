@@ -38,6 +38,8 @@ dataset/
 tmp_pip/
 logs/
 nohup.out
+node_modules/
+frontend/node_modules/
 
 # Enterprise Edition (Bảo mật - KHÔNG PUSH LÊN PUBLIC GITHUB)
 license.key
@@ -62,6 +64,9 @@ auth/
 data/
 .master.key
 *.evobak
+backups/
+*.tar.gz.enc
+*.tar.gz.sha256
 *.vaidb
 *.onnx
 *.onnx.json

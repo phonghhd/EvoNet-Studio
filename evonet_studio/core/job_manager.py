@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import threading
 import time
 import traceback
@@ -12,6 +13,13 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Dict, Iterator, List, Optional, Tuple
+
+from evonet_studio.core.hardware import (
+    AcceleratorBackend,
+    build_device_isolation_env,
+    normalize_backend,
+    visible_env_for_backend,
+)
 
 
 _SENSITIVE_JOB_KEYS = frozenset(
@@ -28,6 +36,11 @@ _SENSITIVE_JOB_KEYS = frozenset(
         "bot_token",
         "webhook_secret",
         "portal_token",
+        "hf_token",
+        "cluster_token",
+        "cluster_token_sha256",
+        "secret_key",
+        "signing_secret",
     }
 )
 
@@ -101,10 +114,14 @@ class JobRecord:
 
 class GPUScheduler:
     """
-    Thread-safe Multi-GPU lane allocator separating Interactive Inference from Heavy Training jobs.
+    Thread-safe Multi-Accelerator lane allocator separating Interactive Inference from Heavy Training jobs.
 
-    - On servers with >= 2 GPUs (when EVONET_RESERVE_GPU0_FOR_INFERENCE != 'false'), GPU 0 is
-      reserved exclusively for Inference/vLLM/Chat while GPUs 1..N-1 serve queued training jobs.
+    Supports NVIDIA CUDA (`CUDA_VISIBLE_DEVICES`), AMD ROCm (`HIP_VISIBLE_DEVICES` / `ROCR_VISIBLE_DEVICES`),
+    Intel XPU (`ZE_AFFINITY_MASK`), Google Cloud TPU (`TPU_VISIBLE_CHIPS` + `PJRT_DEVICE=TPU`),
+    AWS Neuron (`NEURON_RT_VISIBLE_CORES`), and Apple Silicon MPS.
+
+    - On servers with >= 2 devices (when EVONET_RESERVE_GPU0_FOR_INFERENCE != 'false'), Device 0 is
+      reserved exclusively for Inference/vLLM/Chat while Devices 1..N-1 serve queued training jobs.
     - Respects explicit EVONET_TRAINING_GPUS (e.g. '1,2,3') for custom topologies.
     """
 
@@ -114,13 +131,16 @@ class GPUScheduler:
         *,
         reserve_inference_gpu0: Optional[bool] = None,
         training_gpus: Optional[List[int]] = None,
+        backend: Any = AcceleratorBackend.CUDA,
     ) -> None:
         self._cond = threading.Condition()
         self._allocated: Dict[int, str] = {}
+        self._backend: AcceleratorBackend = normalize_backend(backend)
         self.reconfigure(
             total_gpus=total_gpus,
             reserve_inference_gpu0=reserve_inference_gpu0,
             training_gpus=training_gpus,
+            backend=backend,
         )
 
     def reconfigure(
@@ -129,6 +149,7 @@ class GPUScheduler:
         *,
         reserve_inference_gpu0: Optional[bool] = None,
         training_gpus: Optional[List[int]] = None,
+        backend: Optional[Any] = None,
     ) -> None:
         env_sim = os.environ.get("EVONET_SIMULATED_GPUS", "").strip()
         eff_total = max(0, int(total_gpus))
@@ -156,6 +177,10 @@ class GPUScheduler:
                     explicit_pool = sorted(set(parsed))
 
         with self._cond:
+            if backend is not None:
+                self._backend = normalize_backend(backend)
+            elif eff_total > 0 and self._backend == AcceleratorBackend.CPU:
+                self._backend = AcceleratorBackend.CUDA
             self._total_gpus = eff_total
             if explicit_pool is not None:
                 self._training_pool = explicit_pool
@@ -174,12 +199,33 @@ class GPUScheduler:
             self._cond.notify_all()
 
     @property
+    def backend(self) -> AcceleratorBackend:
+        with self._cond:
+            return self._backend
+
+    @property
+    def visible_env_var(self) -> str:
+        with self._cond:
+            return visible_env_for_backend(self._backend)
+
+    def build_device_env(
+        self,
+        device_id: Optional[int],
+        *,
+        base_env: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, str]:
+        """Return process-level isolation env variables binding a subprocess worker to `device_id`."""
+        with self._cond:
+            b = self._backend
+        return build_device_isolation_env(b, device_id, base_env=base_env)
+
+    @property
     def training_pool_size(self) -> int:
         with self._cond:
             return len(self._training_pool)
 
     def acquire(self, job_id: str, *, cancel_check: Optional[Callable[[], bool]] = None) -> Optional[int]:
-        """Acquire an exclusive training GPU index for `job_id` (returns None on CPU-only hosts)."""
+        """Acquire an exclusive training accelerator index for `job_id` (returns None on CPU-only hosts)."""
         with self._cond:
             if not self._training_pool:
                 return None
@@ -193,7 +239,7 @@ class GPUScheduler:
                 self._cond.wait(timeout=0.25)
 
     def release(self, job_id: str) -> Optional[int]:
-        """Release any GPU currently assigned to `job_id`."""
+        """Release any accelerator currently assigned to `job_id`."""
         with self._cond:
             freed: Optional[int] = None
             for gid, owner_jid in list(self._allocated.items()):
@@ -209,6 +255,8 @@ class GPUScheduler:
             free = [g for g in self._training_pool if g not in self._allocated]
             return {
                 "total_gpus": self._total_gpus,
+                "accelerator_backend": self._backend.value,
+                "visible_env_var": visible_env_for_backend(self._backend),
                 "inference_reserved_gpus": list(self._inference_reserved),
                 "training_pool_gpus": list(self._training_pool),
                 "allocated": {str(k): v for k, v in self._allocated.items()},
@@ -217,13 +265,19 @@ class GPUScheduler:
             }
 
 
+# Modern multi-vendor alias (preserves full backwards compatibility with `GPUScheduler`)
+AcceleratorScheduler = GPUScheduler
+
+
 class JobContext:
-    """Handle passed into background job functions to report logs, metrics, GPU lane, and cancellation."""
+    """Handle passed into background job functions to report logs, metrics, accelerator isolation env, and cancellation."""
 
     def __init__(self, manager: "JobManager", job_id: str) -> None:
         self._manager = manager
         self.job_id = job_id
         self.assigned_gpu_id: Optional[int] = None
+        self.assigned_accelerator_backend: str = AcceleratorBackend.CPU.value
+        self.device_env: Dict[str, str] = {}
 
     def log(self, message: str) -> None:
         self._manager.append_log(self.job_id, message)
@@ -240,6 +294,13 @@ class JobContext:
             metrics=metrics,
             loss_point=loss_point,
         )
+
+    def register_subprocess(self, proc: Any) -> None:
+        """Register an isolated worker subprocess so `cancel()` terminates its process group immediately."""
+        self._manager.register_job_process(self.job_id, proc)
+
+    def unregister_subprocess(self, proc: Any = None) -> None:
+        self._manager.unregister_job_process(self.job_id, proc)
 
     @property
     def is_cancelled(self) -> bool:
@@ -280,10 +341,11 @@ class JobManager:
     ) -> None:
         self._jobs: Dict[str, JobRecord] = {}
         self._order: List[str] = []
+        self._active_procs: Dict[str, Any] = {}
         self._lock = threading.RLock()
         self._max_jobs = max(1, int(max_jobs))
         self._storage_path = Path(storage_path) if storage_path else None
-        self.gpu_scheduler = gpu_scheduler or GPUScheduler(total_gpus=0)
+        self.gpu_scheduler = gpu_scheduler or GPUScheduler(total_gpus=0, backend=AcceleratorBackend.CPU)
         heavy_cap = max_concurrent_heavy_jobs
         if heavy_cap is None:
             try:
@@ -300,13 +362,59 @@ class JobManager:
         *,
         reserve_inference_gpu0: Optional[bool] = None,
         training_gpus: Optional[List[int]] = None,
+        backend: Optional[Any] = None,
     ) -> Dict[str, Any]:
         self.gpu_scheduler.reconfigure(
             total_gpus=total_gpus,
             reserve_inference_gpu0=reserve_inference_gpu0,
             training_gpus=training_gpus,
+            backend=backend,
         )
         return self.gpu_scheduler.status()
+
+    @staticmethod
+    def _terminate_process_group(proc: Any) -> None:
+        """Terminate an isolated worker subprocess (and its entire process group on POSIX) to free VRAM/HBM immediately."""
+        if proc is None:
+            return
+        try:
+            if proc.poll() is not None:
+                return
+            if os.name != "nt" and hasattr(os, "killpg"):
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                except Exception:
+                    proc.terminate()
+            else:
+                proc.terminate()
+            try:
+                proc.wait(timeout=3.0)
+            except Exception:
+                if os.name != "nt" and hasattr(os, "killpg"):
+                    try:
+                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    except Exception:
+                        proc.kill()
+                else:
+                    proc.kill()
+        except Exception:
+            pass
+
+    def register_job_process(self, job_id: str, proc: Any) -> None:
+        should_kill = False
+        with self._lock:
+            self._active_procs[job_id] = proc
+            job = self._jobs.get(job_id)
+            if job is not None and job.cancel_requested:
+                should_kill = True
+        if should_kill:
+            self._terminate_process_group(proc)
+
+    def unregister_job_process(self, job_id: str, proc: Any = None) -> None:
+        with self._lock:
+            existing = self._active_procs.get(job_id)
+            if proc is None or existing is proc:
+                self._active_procs.pop(job_id, None)
 
     def _load_persisted(self) -> None:
         if not self._storage_path or not self._storage_path.exists():
@@ -418,11 +526,25 @@ class JobManager:
                         cancel_check=lambda: self.is_cancelled(job_id),
                     )
                     if gpu_assigned is not None:
+                        accel_backend = self.gpu_scheduler.backend.value
+                        dev_env = self.gpu_scheduler.build_device_env(gpu_assigned)
                         ctx.assigned_gpu_id = gpu_assigned
+                        ctx.assigned_accelerator_backend = accel_backend
+                        ctx.device_env = dict(dev_env)
+                        env_var = self.gpu_scheduler.visible_env_var or "EVONET_ASSIGNED_DEVICE_ID"
                         with self._lock:
                             record.params["assigned_gpu_id"] = gpu_assigned
-                            record.params["cuda_visible_devices"] = str(gpu_assigned)
-                        ctx.log(f"GPU Scheduler assigned dedicated GPU #{gpu_assigned} (CUDA_VISIBLE_DEVICES={gpu_assigned})")
+                            record.params["assigned_accelerator_backend"] = accel_backend
+                            record.params["device_isolation_env"] = dict(dev_env)
+                            if "CUDA_VISIBLE_DEVICES" in dev_env:
+                                record.params["cuda_visible_devices"] = dev_env["CUDA_VISIBLE_DEVICES"]
+                        ctx.log(
+                            f"Accelerator Scheduler assigned dedicated {accel_backend.upper()} device #{gpu_assigned} "
+                            f"({env_var}={gpu_assigned})"
+                        )
+                else:
+                    ctx.assigned_accelerator_backend = self.gpu_scheduler.backend.value
+                    ctx.device_env = self.gpu_scheduler.build_device_env(None)
                 with self._lock:
                     if record.cancel_requested:
                         record.status = "cancelled"
@@ -462,6 +584,7 @@ class JobManager:
                         ctx.log(tb)
                         self._persist()
             finally:
+                self.unregister_job_process(job_id)
                 if gpu_assigned is not None:
                     self.gpu_scheduler.release(job_id)
                 if acquired:
@@ -502,14 +625,18 @@ class JobManager:
                 job.loss_history.append(loss_point)
 
     def cancel(self, job_id: str) -> bool:
+        proc_to_kill: Any = None
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None:
                 return False
             job.cancel_requested = True
+            proc_to_kill = self._active_procs.get(job_id)
             if job.status == "pending":
                 job.status = "cancelled"
                 job.finished_at = time.time()
+        if proc_to_kill is not None:
+            threading.Thread(target=self._terminate_process_group, args=(proc_to_kill,), daemon=True).start()
         self._persist()
         return True
 

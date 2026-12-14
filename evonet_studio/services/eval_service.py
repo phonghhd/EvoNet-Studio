@@ -58,6 +58,7 @@ class EvalService:
         sample_limit: int = 8,
         with_baseline_bootstrap: bool = True,
         min_pass_score: float = 0.65,
+        baseline_model_path: str = "",
     ) -> Dict[str, Any]:
         def _candidate_fn(question: str) -> Dict[str, Any]:
             # Protect candidate with vietnamese-ai Firewall + RAG grounding
@@ -72,11 +73,37 @@ class EvalService:
             return {"tra_loi": ans, "nguon": res.get("sources", [])}
 
         if with_baseline_bootstrap:
-            def _baseline_fn(question: str) -> Dict[str, Any]:
-                return {
-                    "tra_loi": "Xin lỗi, tôi chưa có căn cứ chi tiết cho câu hỏi này.",
-                    "nguon": [],
-                }
+            resolved_base_path = (baseline_model_path or "").strip()
+            baseline_source = "explicit_baseline" if resolved_base_path else ""
+            if not resolved_base_path and self.deploy_service is not None:
+                try:
+                    prod_meta = self.deploy_service.resolve_production_model()
+                    if prod_meta and prod_meta.get("artifact_path"):
+                        resolved_base_path = str(prod_meta["artifact_path"])
+                        baseline_source = f"registry:@production:{prod_meta.get('name', 'model')}@{prod_meta.get('version', 'latest')}"
+                except Exception:
+                    resolved_base_path = ""
+
+            has_real_baseline = bool(resolved_base_path and os.path.exists(resolved_base_path))
+            if not has_real_baseline and self.config.strict_production:
+                raise RuntimeError(
+                    "Chế độ Production (EVONET_STRICT_PRODUCTION=true) yêu cầu có mô hình @production "
+                    "trong Model Registry hoặc truyền `baseline_model_path` thật để chạy Eval Gate Bootstrap — "
+                    "không dùng baseline trả lời trống giả."
+                )
+
+            if has_real_baseline:
+                def _baseline_fn(question: str) -> Dict[str, Any]:
+                    pred, _bk, _real = self._infer_candidate_for_eval(question, resolved_base_path)
+                    return {"tra_loi": pred, "nguon": []}
+            else:
+                baseline_source = "offline_null_baseline"
+
+                def _baseline_fn(question: str) -> Dict[str, Any]:
+                    return {
+                        "tra_loi": "Xin lỗi, tôi chưa có căn cứ chi tiết cho câu hỏi này.",
+                        "nguon": [],
+                    }
 
             decision = self.eval_gate.so_sanh_va_quyet_dinh(
                 ung_vien=_candidate_fn,
@@ -84,7 +111,10 @@ class EvalService:
                 gioi_han_mau=max(2, int(sample_limit)),
                 nguong_dat=float(min_pass_score),
             )
-            return decision.to_dict()
+            out = decision.to_dict()
+            out["used_real_baseline"] = has_real_baseline
+            out["baseline_source"] = baseline_source
+            return out
 
         raw_scores = self.eval_gate.danh_gia_mot_mo_hinh(_candidate_fn, gioi_han_mau=max(2, int(sample_limit)))
         failed_cases: List[Dict[str, Any]] = []
@@ -154,7 +184,66 @@ class EvalService:
     # ------------------------------------------------------------------
     # Built-in Vietnamese LLM Benchmarks + Optional lm-eval
     # ------------------------------------------------------------------
-    def run_vietnamese_benchmark(self, tasks: Optional[List[str]] = None) -> Dict[str, Any]:
+    def run_vietnamese_benchmark(
+        self,
+        tasks: Optional[List[str]] = None,
+        model_path: str = "",
+    ) -> Dict[str, Any]:
+        selected = tasks or ["perplexity", "generation", "speed"]
+        harness_tasks = self.lm_harness.danh_sach_tasks()
+
+        # Prefer benchmarking a REAL loaded model (MLX / HF / API / GGUF checkpoint) when present
+        has_real_agent_llm = False
+        if self.agent_service is not None:
+            info = getattr(self.agent_service, "loaded_model_info", {}) or {}
+            bk = str(info.get("backend") or "")
+            has_real_agent_llm = bk.startswith(("transformers", "api:", "mlx"))
+        has_real_ckpt = bool(model_path and os.path.exists(model_path))
+
+        if has_real_agent_llm or has_real_ckpt:
+            import time as _time
+
+            probes = [
+                "Tóm tắt ngắn gọn khái niệm học máy có giám sát bằng tiếng Việt.",
+                "Thời giờ làm việc bình thường theo Bộ luật Lao động Việt Nam 2019 là bao nhiêu?",
+                "Nêu 2 lợi ích chính của kỹ thuật LoRA khi tinh chỉnh mô hình ngôn ngữ lớn.",
+            ]
+            latencies_ms: List[float] = []
+            gen_samples: List[Dict[str, Any]] = []
+            total_words = 0
+            used_backend = "unknown"
+            for q in probes:
+                t0 = _time.perf_counter()
+                ans, used_backend, _is_real = self._infer_candidate_for_eval(q, model_path)
+                dt_ms = round((_time.perf_counter() - t0) * 1000.0, 2)
+                latencies_ms.append(dt_ms)
+                wc = len(str(ans or "").split())
+                total_words += wc
+                gen_samples.append({"prompt": q, "response": str(ans or "")[:240], "latency_ms": dt_ms, "words": wc})
+            total_sec = max(1e-4, sum(latencies_ms) / 1000.0)
+            avg_ms = round(sum(latencies_ms) / max(1, len(latencies_ms)), 2)
+            return {
+                "is_demo_micro_model": False,
+                "evaluated_real_model": True,
+                "inference_backend": used_backend,
+                "benchmark_results": {
+                    "speed": {
+                        "avg_latency_ms": avg_ms,
+                        "approx_words_per_sec": round(total_words / total_sec, 2),
+                        "probes_count": len(probes),
+                    },
+                    "generation": {"samples": gen_samples},
+                },
+                "available_lm_harness_tasks": harness_tasks,
+            }
+
+        if self.config.strict_production:
+            raise RuntimeError(
+                "Chế độ Production (EVONET_STRICT_PRODUCTION=true) yêu cầu kết nối mô hình LLM thật "
+                "(Ollama/vLLM/API/HF/MLX) hoặc truyền `model_path` hợp lệ để chạy Vietnamese Benchmark — "
+                "không chạy benchmark trên model demo 3 câu."
+            )
+
         llm = VietnameseLLM()
         llm.huan_luyen(
             [
@@ -163,10 +252,11 @@ class EvalService:
                 "EvoNet-Studio tích hợp đầy đủ quy trình huấn luyện và kiểm định an toàn.",
             ]
         )
-        selected = tasks or ["perplexity", "generation", "speed"]
         bench_res = self.bench_runner.chay(llm, benchmarks=selected)
-        harness_tasks = self.lm_harness.danh_sach_tasks()
         return {
+            "is_demo_micro_model": True,
+            "evaluated_real_model": False,
+            "warning": "Chưa nạp mô hình LLM thật — đang chạy benchmark minh họa trên VietnameseLLM Micro-Core (3 câu mẫu).",
             "benchmark_results": bench_res,
             "available_lm_harness_tasks": harness_tasks,
         }
@@ -273,7 +363,7 @@ class EvalService:
         if self.agent_service is not None:
             info = getattr(self.agent_service, "loaded_model_info", {}) or {}
             backend_name = str(info.get("backend") or "edge")
-            is_real_loaded = backend_name.startswith(("transformers", "api:")) or (
+            is_real_loaded = backend_name.startswith(("transformers", "api:", "mlx")) or (
                 bool(model_path) and os.path.exists(model_path)
             )
             reply = ""
@@ -315,7 +405,13 @@ class EvalService:
                     if len(rows) >= max(1, int(sample_size)):
                         break
 
+        used_real_dataset = bool(rows)
         if not rows:
+            if self.config.strict_production:
+                raise ValueError(
+                    "Chế độ Production (EVONET_STRICT_PRODUCTION=true) yêu cầu file `dataset_path` đánh giá thật "
+                    "(.jsonl/.json/.txt) — không sử dụng bộ 2 câu hỏi mẫu cứng."
+                )
             rows = [
                 {
                     "prompt": "Thời giờ làm việc bình thường theo Bộ luật Lao động 2019 là bao nhiêu?",
@@ -342,6 +438,11 @@ class EvalService:
                     )
                 except Exception:
                     wrapper = None
+            if wrapper is None and self.config.strict_production:
+                raise RuntimeError(
+                    "LLM-as-a-Judge ở chế độ Production yêu cầu Judge API thật (Gemini/OpenAI/Ollama/vLLM) — "
+                    "không rơi về chấm điểm heuristic từ vựng."
+                )
 
             samples_out: List[Dict[str, Any]] = []
             scores: List[float] = []
@@ -394,6 +495,8 @@ class EvalService:
                 "model": model_path,
                 "inference_backend": used_backend,
                 "evaluated_real_checkpoint": evaluated_real and checkpoint_exists,
+                "used_real_dataset": used_real_dataset,
+                "used_real_judge": wrapper is not None,
                 "provider": judge_provider,
                 "judge_model": judge_model,
                 "average_score": avg_score,

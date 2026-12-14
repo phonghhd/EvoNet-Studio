@@ -16,7 +16,7 @@
         -Server
     }
 
-    reverse_proxy evonet-enterprise:8080 {
+    reverse_proxy {$EVONET_UPSTREAM:evonet-enterprise:8080} {
         # Disable response buffering so OpenAI SSE / Job SSE tokens stream in real time
         flush_interval -1
         header_up X-Forwarded-Proto {scheme}

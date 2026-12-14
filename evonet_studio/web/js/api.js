@@ -1,5 +1,5 @@
 // API & SSE utilities + Zero-Dependency Canvas renderers for EvoNet-Studio Pro
-import { uiConfirm as _uiConfirm, uiPrompt as _uiPrompt } from "./ui_dialogs.js?v=2.11";
+import { uiConfirm as _uiConfirm, uiPrompt as _uiPrompt } from "./ui_dialogs.js?v=3.0";
 
 export const uiConfirm = _uiConfirm;
 export const uiPrompt = _uiPrompt;

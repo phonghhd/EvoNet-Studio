@@ -27,3 +27,18 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/name: {{ include "evonet-studio.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
+
+{{- define "evonet-studio.acceleratorResourceKey" -}}
+{{- $t := lower (default "none" .) -}}
+{{- if or (eq $t "nvidia") (eq $t "cuda") -}}
+nvidia.com/gpu
+{{- else if or (eq $t "amd") (eq $t "rocm") -}}
+amd.com/gpu
+{{- else if or (eq $t "intel") (eq $t "xpu") -}}
+gpu.intel.com/xe
+{{- else if or (eq $t "tpu") (eq $t "tpu_xla") -}}
+google.com/tpu
+{{- else if eq $t "neuron" -}}
+aws.amazon.com/neuron
+{{- end -}}
+{{- end -}}

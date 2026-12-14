@@ -50,11 +50,16 @@ def build_deploy_router(rctx: StudioRouteContext) -> APIRouter:
     # ------------------------------------------------------------------
     @router.post("/api/eval/gate")
     def api_eval_gate(req: EvalGateReq) -> Dict[str, Any]:
-        return studio_engine.eval.run_eval_gate(
-            sample_limit=req.sample_limit,
-            with_baseline_bootstrap=req.with_baseline_bootstrap,
-            min_pass_score=req.min_pass_score,
-        )
+        safe_base = _guard_model_or_path(req.baseline_model_path, allow_empty=True)
+        try:
+            return studio_engine.eval.run_eval_gate(
+                sample_limit=req.sample_limit,
+                with_baseline_bootstrap=req.with_baseline_bootstrap,
+                min_pass_score=req.min_pass_score,
+                baseline_model_path=safe_base,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
 
     @router.post("/api/eval/firewall")
     def api_eval_firewall(req: FirewallTestReq) -> Dict[str, Any]:
@@ -66,7 +71,11 @@ def build_deploy_router(rctx: StudioRouteContext) -> APIRouter:
 
     @router.post("/api/eval/benchmark/vn")
     def api_eval_vn_benchmark(req: VnBenchmarkReq) -> Dict[str, Any]:
-        return studio_engine.eval.run_vietnamese_benchmark(tasks=req.tasks)
+        safe_model = _guard_model_or_path(req.model_path, allow_empty=True)
+        try:
+            return studio_engine.eval.run_vietnamese_benchmark(tasks=req.tasks, model_path=safe_model)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
 
     @router.post("/api/eval/benchmark/comparative")
     def api_eval_comparative() -> Dict[str, Any]:
@@ -90,16 +99,21 @@ def build_deploy_router(rctx: StudioRouteContext) -> APIRouter:
     def api_eval_evaluate(req: EvaluateModelReq) -> Dict[str, Any]:
         safe_model = _guard_model_or_path(req.model_path)
         safe_ds = _guard_path(req.dataset_path) if req.dataset_path else ""
-        return studio_engine.eval.evaluate_model(
-            model_path=safe_model,
-            dataset_path=safe_ds,
-            method=req.method,
-            metric_name=req.metric_name,
-            judge_provider=req.judge_provider,
-            judge_model=req.judge_model,
-            api_key=req.api_key,
-            sample_size=req.sample_size,
-        )
+        try:
+            return studio_engine.eval.evaluate_model(
+                model_path=safe_model,
+                dataset_path=safe_ds,
+                method=req.method,
+                metric_name=req.metric_name,
+                judge_provider=req.judge_provider,
+                judge_model=req.judge_model,
+                api_key=req.api_key,
+                sample_size=req.sample_size,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
 
     @router.post("/api/arena/fight")
     def api_arena_fight(req: ArenaFightReq) -> Dict[str, Any]:
@@ -230,12 +244,26 @@ def build_deploy_router(rctx: StudioRouteContext) -> APIRouter:
     @router.post("/api/export/gguf")
     def api_export_gguf(req: ExportGgufReq) -> Dict[str, Any]:
         safe_path = _guard_write_path(req.model_path)
-        return studio_engine.deploy.export_gguf(safe_path, quantization=req.quantization)
+        try:
+            return studio_engine.deploy.export_gguf(
+                safe_path,
+                quantization=req.quantization,
+                allow_placeholder=req.allow_placeholder,
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     @router.post("/api/export/gguf-matrix")
     def api_export_gguf_matrix(req: ExportGgufMatrixReq) -> Dict[str, Any]:
         safe_path = _guard_write_path(req.model_path)
-        return studio_engine.deploy.export_gguf_matrix(safe_path, quantizations=req.quantizations)
+        try:
+            return studio_engine.deploy.export_gguf_matrix(safe_path, quantizations=req.quantizations)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     @router.get("/api/deploy/storage")
     def api_deploy_storage_list() -> Dict[str, Any]:
@@ -252,11 +280,28 @@ def build_deploy_router(rctx: StudioRouteContext) -> APIRouter:
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
+    @router.get("/api/deploy/export-toolchains")
+    def api_deploy_export_toolchains() -> Dict[str, Any]:
+        return studio_engine.deploy.get_export_toolchain_status()
+
     @router.post("/api/export/onnx")
     def api_export_onnx(req: ExportOnnxReq) -> Dict[str, Any]:
         safe_model = _guard_path(req.model_path) if req.model_path else str(studio_engine.config.outputs_dir / "evonet_model")
         safe_out = _guard_write_path(req.output_path) if req.output_path else _guard_write_path(f"{safe_model}.onnx")
-        return studio_engine.deploy.export_onnx(model_path=safe_model, output_path=safe_out)
+        try:
+            return studio_engine.deploy.export_onnx(
+                model_path=safe_model,
+                output_path=safe_out,
+                target_ep=req.target_ep,
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except NotImplementedError as exc:
+            raise HTTPException(status_code=501, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(status_code=500, detail=str(exc))
 
     @router.get("/api/edge/catalog")
     def api_edge_catalog() -> Dict[str, Any]:
@@ -310,6 +355,12 @@ def build_deploy_router(rctx: StudioRouteContext) -> APIRouter:
 
     @router.post("/api/deploy/start")
     def api_deploy_start(req: DeployStartReq) -> Dict[str, Any]:
+        clean_engine = (req.engine_type or "edge").strip().lower()
+        if clean_engine not in ("edge", "native", "vllm", "vllm_tpu", "mlx", "llama_cpp"):
+            raise HTTPException(
+                status_code=400,
+                detail="Unsupported engine_type. Choose: edge, native, vllm, vllm_tpu, mlx, llama_cpp.",
+            )
         safe_model = _guard_model_or_path(req.model_path)
         safe_path_b = _guard_model_or_path(req.path_b, allow_empty=True) if req.ab_enable and req.path_b else ""
         safe_loras_json = ""
@@ -327,7 +378,7 @@ def build_deploy_router(rctx: StudioRouteContext) -> APIRouter:
             safe_loras_json = json.dumps(validated_loras)
         return studio_engine.deploy.start_server(
             model_path=safe_model,
-            engine_type=req.engine_type,
+            engine_type=clean_engine,
             port=req.port,
             loras_json=safe_loras_json,
             ab_enable=req.ab_enable,

@@ -173,7 +173,7 @@ def build_chat_router(rctx: StudioRouteContext) -> APIRouter:
         provider_norm = (req.provider or "").lower().strip()
         allow_priv = (provider_norm or backend_norm) not in ("openai", "gemini", "anthropic")
         safe_base_url = _validate_external_base_url(req.base_url, allow_private=allow_priv)
-        if backend_norm in ("edge", "transformers", "lora", "hf", "auto") and not req.provider:
+        if backend_norm in ("edge", "transformers", "lora", "hf", "auto", "mlx") and not req.provider:
             safe_model = _guard_model_or_path(req.model_path)
         else:
             safe_model = (req.model_path or "").strip()
@@ -224,6 +224,16 @@ def build_chat_router(rctx: StudioRouteContext) -> APIRouter:
         citations: List[Dict[str, Any]] = []
         dlp_action = "allow"
         clean_tid = (req.tenant_id or "").strip()
+
+        # Validate multimodal Vision image attachments upfront (fail-fast HTTP 400 on malformed/oversized images)
+        norm_images: List[Dict[str, Any]] = []
+        if req.images:
+            from evonet_studio.services.agent_tool_runtime import normalize_vision_images
+
+            try:
+                norm_images = normalize_vision_images(req.images)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
 
         # Enterprise DLP + AI Firewall + Tenant RAG hook (runs for ALL Enterprise chats, both global and tenant-scoped!)
         ent_hook = getattr(app.state, "enterprise_chat_rag_hook", None)
@@ -309,6 +319,9 @@ def build_chat_router(rctx: StudioRouteContext) -> APIRouter:
                         rag_context_override=rag_context_override,
                         top_p=req.top_p,
                         repetition_penalty=req.repetition_penalty,
+                        images=norm_images or None,
+                        response_schema=req.response_schema,
+                        response_schema_name=req.response_schema_name,
                     ):
                         if cancel_ev.is_set():
                             break
@@ -362,6 +375,17 @@ def build_chat_router(rctx: StudioRouteContext) -> APIRouter:
                             dlp_action = str(eg_res["dlp_action"])
                         yield _sse_frame("token", {"text": last_text})
 
+                    struct_meta: Dict[str, Any] = {
+                        "structured_valid": None,
+                        "parsed_json": None,
+                        "schema_errors": [],
+                    }
+                    if req.response_schema:
+                        struct_meta = studio_engine.agents.validate_structured_response(last_text, req.response_schema)
+                        if struct_meta.get("structured_valid") and struct_meta.get("text"):
+                            last_text = str(struct_meta["text"])
+                            yield _sse_frame("token", {"text": last_text})
+
                     model_info = studio_engine.agents.get_loaded_model_info(sess_key)
                     served_model = str(model_info.get("model") or model_info.get("backend") or "edge")
                     root_sp.set_usage(
@@ -371,6 +395,7 @@ def build_chat_router(rctx: StudioRouteContext) -> APIRouter:
                     )
                     root_sp.set_attribute("dlp_action", dlp_action)
                     root_sp.set_attribute("citation_count", len(citations))
+                    root_sp.set_attribute("vision_count", len(norm_images))
                     if chat_id:
                         await anyio.to_thread.run_sync(
                             lambda: studio_engine.agents.append_chat_message(
@@ -393,6 +418,10 @@ def build_chat_router(rctx: StudioRouteContext) -> APIRouter:
                             "tenant_id": clean_tid or None,
                             "dlp_action": dlp_action,
                             "trace_id": trace_id,
+                            "vision_count": len(norm_images),
+                            "structured_valid": struct_meta.get("structured_valid"),
+                            "parsed_json": struct_meta.get("parsed_json"),
+                            "schema_errors": struct_meta.get("schema_errors") or [],
                         },
                     )
                 finally:
@@ -463,7 +492,10 @@ def build_chat_router(rctx: StudioRouteContext) -> APIRouter:
     @router.post("/api/agents/swarm")
     def api_run_swarm(req: SwarmReq) -> Dict[str, Any]:
         safe_model = _guard_model_or_path(req.model_path, allow_empty=True)
-        return studio_engine.agents.run_swarm(req.task, model_path=safe_model)
+        try:
+            return studio_engine.agents.run_swarm(req.task, model_path=safe_model)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
 
     def _req_actor(request: Request) -> str:
         ent_user = getattr(request.state, "user", None)

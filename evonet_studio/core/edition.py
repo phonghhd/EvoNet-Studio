@@ -22,7 +22,10 @@ from vietnamese_ai.crypto.schnorr import (
 )
 
 from evonet_studio.core.ed25519_license import (
+    VALID_BINDING_MODES,
+    detect_cloud_cluster_identity,
     get_or_create_node_id,
+    verify_cluster_token_binding,
     verify_ed25519_envelope_raw,
 )
 
@@ -222,6 +225,7 @@ def verify_license_envelope_oss(
     expected_mac: Optional[str] = None,
     ed25519_public_key_hex: Optional[str] = None,
     expected_node_id: Optional[str] = None,
+    expected_cluster_token: Optional[str] = None,
 ) -> Tuple[bool, Any]:
     """Cryptographically verify an Ed25519 v3 or Schnorr RFC5114 v2 license.key in Verify-Only mode (OSS-safe)."""
     cleaned = (raw_text or "").strip()
@@ -298,9 +302,18 @@ def verify_license_envelope_oss(
         return False, f"License expired on {exp_dt.strftime('%Y-%m-%d')}."
 
     binding_mode = str(payload.get("binding_mode") or "mac").strip().lower()
+    if binding_mode not in VALID_BINDING_MODES:
+        return False, f"Unsupported license binding_mode '{binding_mode}'."
     if binding_mode == "org_floating":
         if not str(payload.get("company_name") or "").strip():
             return False, "org_floating license requires a non-empty company_name."
+    elif binding_mode == "cluster_token":
+        tok_ok, tok_err = verify_cluster_token_binding(
+            str(payload.get("cluster_token_sha256") or ""),
+            current_token=expected_cluster_token,
+        )
+        if not tok_ok:
+            return False, tok_err
     elif binding_mode == "node_id":
         bound_node = str(payload.get("node_id") or "").strip()
         cur_node = (expected_node_id or get_or_create_node_id()).strip()

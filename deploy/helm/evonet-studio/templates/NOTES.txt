@@ -33,6 +33,5 @@ For multi-replica HA (Beta), either:
 {{- end }}
 {{- if eq .Values.ha.vectorBackend "pgvector" }}
 
-NOTE: `ha.vectorBackend=pgvector` is currently a planned backend (not yet production-implemented).
-Use `vaidb` (single-node GA) or `qdrant` (cluster-shared Beta) instead.
+INFO: `ha.vectorBackend=pgvector` requires PostgreSQL with the `pgvector` extension (`CREATE EXTENSION vector`) and `EVONET_DATABASE_URL` + `psycopg[binary]`.
 {{- end }}

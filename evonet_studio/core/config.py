@@ -28,6 +28,7 @@ class StudioConfig:
     data_dir: Path = field(default_factory=lambda: Path("data"))
     offline_mode: bool = False
     low_memory_mode: bool = False
+    strict_production: bool = False
     default_host: str = "0.0.0.0"
     default_port: int = 7860
     api_server_port: int = 8000
@@ -76,6 +77,9 @@ class StudioConfig:
             self.data_dir = (self.base_dir / self.data_dir).resolve()
         if os.environ.get("EVONET_OFFLINE", "").lower() in ("1", "true", "yes"):
             self.offline_mode = True
+        strict_env = os.environ.get("EVONET_STRICT_PRODUCTION", "").strip().lower()
+        if strict_env in ("1", "true", "yes"):
+            self.strict_production = True
         low_mem_env = os.environ.get("EVONET_LOW_MEMORY", "").strip().lower()
         if low_mem_env in ("1", "true", "yes"):
             self.low_memory_mode = True
@@ -125,6 +129,10 @@ class StudioConfig:
     def edge_models_dir(self) -> Path:
         return self.data_dir / "edge_models"
 
+    @property
+    def embeddings_dir(self) -> Path:
+        return self.data_dir / "models" / "embeddings"
+
     def ensure_directories(self) -> None:
         for path in (
             self.outputs_dir,
@@ -139,6 +147,7 @@ class StudioConfig:
             self.audit_dir,
             self.saas_dir,
             self.edge_models_dir,
+            self.embeddings_dir,
         ):
             path.mkdir(parents=True, exist_ok=True)
 
@@ -163,6 +172,7 @@ class StudioConfig:
             self.datalake_dir.resolve(),
             (self.data_dir / "uploads").resolve(),
             self.edge_models_dir.resolve(),
+            self.embeddings_dir.resolve(),
             (self.base_dir / "dataset").resolve(),
         ]
 

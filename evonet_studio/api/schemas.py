@@ -102,6 +102,20 @@ class StartTrainingReq(BaseModel):
     use_chunked_ce: bool = True
     use_sequence_packing: bool = True
     use_galore: bool = False
+    training_backend: str = "auto"
+    strict_hardware_check: bool = False
+    allow_sample_dataset: bool = False
+    target_accelerator: str = "auto"
+
+
+class ValidateTrainingConfigReq(BaseModel):
+    training_backend: str = "auto"
+    accelerator_backend: str = "auto"
+    accel_mode: str = "auto"
+    is_distributed: bool = False
+    is_bitnet: bool = False
+    use_sequence_packing: bool = True
+    strict: bool = False
 
 
 class EstimateVramReq(BaseModel):
@@ -116,6 +130,8 @@ class EstimateVramReq(BaseModel):
     quant_4bit: bool = True
     use_chunked_ce: bool = True
     use_galore: bool = False
+    accelerator_backend: str = "auto"
+    num_chips: int = Field(default=1, ge=1, le=64)
 
 
 class DataRecipeReq(BaseModel):
@@ -190,6 +206,13 @@ class RemoteGPUReq(BaseModel):
 class RagIngestTextReq(BaseModel):
     doc_id: str = "doc_studio"
     text: str
+    max_chars: Optional[int] = Field(default=None, ge=120, le=10000)
+
+
+class RagEmbeddingSetupReq(BaseModel):
+    preset_or_path: str = "multilingual-e5-small-int8"
+    auto_reindex: bool = True
+    hf_token: str = ""
 
 
 class RagQueryReq(BaseModel):
@@ -302,6 +325,9 @@ class ChatStreamReq(BaseModel):
     top_p: float = Field(default=0.9, ge=0.05, le=1.0)
     repetition_penalty: float = Field(default=1.1, ge=1.0, le=2.0)
     tenant_id: Optional[str] = None
+    images: List[Dict[str, Any]] = Field(default_factory=list)
+    response_schema: Optional[Dict[str, Any]] = None
+    response_schema_name: str = "structured_response"
 
 
 class OptimizePromptReq(BaseModel):
@@ -345,6 +371,7 @@ class EvalGateReq(BaseModel):
     sample_limit: int = Field(default=6, ge=1, le=500)
     with_baseline_bootstrap: bool = True
     min_pass_score: float = Field(default=0.65, ge=0.0, le=1.0)
+    baseline_model_path: str = ""
 
 
 class FirewallTestReq(BaseModel):
@@ -353,6 +380,7 @@ class FirewallTestReq(BaseModel):
 
 class VnBenchmarkReq(BaseModel):
     tasks: List[str] = ["perplexity", "generation", "speed"]
+    model_path: str = ""
 
 
 class LmEvalReq(BaseModel):
@@ -421,11 +449,19 @@ class MergeLoraReq(BaseModel):
 class ExportGgufReq(BaseModel):
     model_path: str = "outputs/merged_model"
     quantization: str = "q4_k_m"
+    allow_placeholder: Optional[bool] = None
 
 
 class ExportOnnxReq(BaseModel):
     model_path: str = "outputs/evonet_model"
     output_path: str = ""
+    target_ep: str = "auto"
+
+
+class ClusterJobEnqueueReq(BaseModel):
+    job_type: str = "training"
+    target_accelerator: str = "any"
+    spec: Dict[str, Any] = {}
 
 
 class EdgePullReq(BaseModel):
@@ -452,6 +488,7 @@ class DistributedTrainingPlanReq(BaseModel):
     master_port: int = Field(default=29500, ge=1024, le=65535)
     image: str = "ghcr.io/phonghhd/evonet-enterprise:v2-gpu"
     namespace: str = "evonet-ai"
+    accelerator_type: str = "nvidia"
 
 
 class PushOllamaReq(BaseModel):

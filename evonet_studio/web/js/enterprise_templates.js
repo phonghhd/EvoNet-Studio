@@ -1,24 +1,47 @@
 /**
  * Enterprise Command Center HTML Shell Template (Zero-CDN native ES module)
  */
-export function buildEnterpriseShellHtml({ extraChannelOptions = "" } = {}) {
+import { esc } from "./api.js?v=3.0";
+
+export function buildEnterpriseShellHtml({
+  shareBaseUrl = typeof window !== "undefined" ? window.location.origin : "",
+  extraChannelOptions = "",
+} = {}) {
   return `
     <div id="ent-role-banner" class="ent-role-banner" style="display:none;">
       <div id="ent-role-banner-text" style="flex:1 1 380px;min-width:0;"></div>
       <button type="button" class="btn btn-sm btn-outline" id="btn-ent-role-switch-admin" style="flex-shrink:0;white-space:nowrap;">🔄 Chuyển sang tài khoản Admin</button>
     </div>
 
-    <div class="subtabs ent-subtabs" id="ent-subtabs-bar">
-      <button class="subtab-btn active" data-sub="ent-auth" id="ent-tab-btn-auth">🔐 Bản quyền &amp; Bảo mật</button>
-      <button class="subtab-btn" data-sub="ent-analytics" data-admin-only="1">📊 Analytics &amp; Chi phí</button>
-      <button class="subtab-btn" data-sub="ent-users" data-admin-only="1">👥 User &amp; RBAC <span id="ent-tab-users-cnt" style="opacity:.8;"></span></button>
-      <button class="subtab-btn" data-sub="ent-keys" data-admin-only="1">🔑 API Keys &amp; Gateway <span id="ent-tab-keys-cnt" style="opacity:.8;"></span></button>
-      <button class="subtab-btn" data-sub="ent-tenants" id="ent-tab-btn-tenants">🏢 Multi-Tenant &amp; Audit</button>
-      <button class="subtab-btn" data-sub="ent-pii" data-admin-only="1">🛡️ DLP Policy &amp; PII</button>
-      <button class="subtab-btn" data-sub="ent-bots" data-admin-only="1">🤖 Omnichannel Bots</button>
-      <button class="subtab-btn" data-sub="ent-solutions">⚖️ Giải pháp VN</button>
-      <button class="subtab-btn" data-sub="ent-ops" id="ent-tab-btn-ops">🔌 MCP Hub &amp; Vận hành</button>
-    </div>
+    <div class="ent-console-layout">
+      <aside class="subtabs ent-subtabs ent-sub-sidebar" id="ent-subtabs-bar" aria-label="Enterprise Console Navigation">
+        <div class="ent-nav-group">
+          <div class="ent-nav-group-title">Bản quyền &amp; Phân tích</div>
+          <button class="subtab-btn active" data-sub="ent-auth" id="ent-tab-btn-auth">🔐 Bản quyền &amp; Bảo mật</button>
+          <button class="subtab-btn" data-sub="ent-analytics" data-admin-only="1">📊 Analytics &amp; Chi phí</button>
+        </div>
+
+        <div class="ent-nav-group">
+          <div class="ent-nav-group-title">Bảo mật &amp; Truy cập</div>
+          <button class="subtab-btn" data-sub="ent-users" data-admin-only="1">👥 User &amp; RBAC <span id="ent-tab-users-cnt" style="opacity:.8;"></span></button>
+          <button class="subtab-btn" data-sub="ent-keys" data-admin-only="1">🔑 API Keys &amp; Gateway <span id="ent-tab-keys-cnt" style="opacity:.8;"></span></button>
+          <button class="subtab-btn" data-sub="ent-pii" data-admin-only="1">🛡️ DLP Policy &amp; PII</button>
+        </div>
+
+        <div class="ent-nav-group">
+          <div class="ent-nav-group-title">Dữ liệu &amp; Kênh</div>
+          <button class="subtab-btn" data-sub="ent-tenants" id="ent-tab-btn-tenants">🏢 Multi-Tenant &amp; Audit</button>
+          <button class="subtab-btn" data-sub="ent-bots" data-admin-only="1">🤖 Omnichannel Bots</button>
+        </div>
+
+        <div class="ent-nav-group">
+          <div class="ent-nav-group-title">Giải pháp &amp; Vận hành</div>
+          <button class="subtab-btn" data-sub="ent-solutions">⚖️ Giải pháp VN</button>
+          <button class="subtab-btn" data-sub="ent-ops" id="ent-tab-btn-ops">🔌 MCP Hub &amp; Vận hành</button>
+        </div>
+      </aside>
+
+      <div class="ent-console-main">
 
     <!-- Sub 1: License Hero, Security Status, Active Session & Offline/Portal Actions -->
     <div class="subpanel active" id="sub-ent-auth">
@@ -1001,6 +1024,8 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
             </div>
           </div>
         </div>
+      </div>
+    </div>
       </div>
     </div>
 `;

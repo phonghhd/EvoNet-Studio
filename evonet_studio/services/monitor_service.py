@@ -22,6 +22,12 @@ from vietnamese_ai.utils.feature_status import bao_cao_ranh_gioi_he_thong
 
 from evonet_studio.core.config import StudioConfig
 from evonet_studio.core.crypto_vault import SecretVault
+from evonet_studio.core.hardware import (
+    AcceleratorBackend,
+    detect_accelerator_topology,
+    normalize_backend,
+    resolve_runtime_policy,
+)
 from evonet_studio.core.win_compat import get_windows_memory_mb
 
 
@@ -80,6 +86,26 @@ class MonitorService:
             self._cost_sessions = []
             self._load_usage()
 
+    def get_accelerator_topology(
+        self,
+        *,
+        nvml_devices: Optional[List[Dict[str, Any]]] = None,
+        ram_total_gb: float = 0.0,
+        ram_available_gb: float = 0.0,
+    ) -> Any:
+        """Discover normalized multi-vendor accelerator topology (CUDA, ROCm, MPS, XPU, TPU, Neuron, CPU)."""
+        raw_nvml = nvml_devices
+        if raw_nvml is None:
+            try:
+                raw_nvml = self.gpu_monitor.lay_thong_tin_tat_ca_gpu() or []
+            except Exception:
+                raw_nvml = []
+        return detect_accelerator_topology(
+            nvml_devices=raw_nvml,
+            ram_total_gb=ram_total_gb,
+            ram_available_gb=ram_available_gb,
+        )
+
     def get_system_stats(self) -> Dict[str, Any]:
         sys_info = self.sys_monitor.lay_thong_tin()
         ram_total_mb = float(sys_info.get("ram_tong_mb", 0) or 0)
@@ -88,6 +114,7 @@ class MonitorService:
             ram_total_mb, ram_used_mb = get_windows_memory_mb()
         ram_total_gb = round(ram_total_mb / 1024.0, 2)
         ram_used_gb = round(ram_used_mb / 1024.0, 2)
+        ram_avail_gb = max(0.0, round(ram_total_gb - ram_used_gb, 2))
         ram_percent = round((ram_used_mb / ram_total_mb) * 100.0, 1) if ram_total_mb > 0 else 0.0
 
         raw_gpus = []
@@ -96,35 +123,27 @@ class MonitorService:
         except Exception:
             raw_gpus = []
 
-        gpus: List[Dict[str, Any]] = []
-        total_power_w = 0.0
-        for g in raw_gpus:
-            vram_used_mb = float(g.get("vram_su_dung_mb", g.get("vram_used_mb", 0)) or 0)
-            vram_total_mb = float(g.get("vram_tong_mb", g.get("vram_total_mb", 0)) or 0)
-            power_w = float(g.get("cong_suat_w", g.get("power_w", 0)) or 0)
-            total_power_w += power_w
-            gpus.append(
-                {
-                    "id": g.get("id", len(gpus)),
-                    "name": g.get("ten", g.get("name", "NVIDIA GPU")),
-                    "vram_used": round(vram_used_mb / 1024.0, 2),
-                    "vram_total": round(vram_total_mb / 1024.0, 2),
-                    "temp": g.get("nhiet_do_c", g.get("temp", 0)),
-                    "util": g.get("tai_phan_tram", g.get("util", 0)),
-                    "power_w": power_w,
-                }
-            )
+        topology = self.get_accelerator_topology(
+            nvml_devices=raw_gpus,
+            ram_total_gb=ram_total_gb,
+            ram_available_gb=ram_avail_gb,
+        )
+        gpus: List[Dict[str, Any]] = [d.to_legacy_gpu_dict() for d in topology.devices]
+        total_power_w = sum(float(d.power_w or 0.0) for d in topology.devices)
 
         if not gpus:
             gpus = [
                 {
                     "id": 0,
-                    "name": "No NVIDIA GPU detected (CPU/Edge Mode)",
+                    "name": "No Accelerator GPU/TPU detected (CPU/Edge Mode)",
                     "vram_used": 0.0,
                     "vram_total": 0.0,
                     "temp": 0,
                     "util": 0,
                     "power_w": 0.0,
+                    "backend": AcceleratorBackend.CPU.value,
+                    "vendor": "cpu",
+                    "memory_kind": "ram",
                 }
             ]
 
@@ -137,9 +156,24 @@ class MonitorService:
             "ram_total": ram_total_gb,
             "ram_percent": ram_percent,
             "gpus": gpus,
+            "accelerator": topology.to_dict(),
             "cost": self.get_cost_report(),
             "uptime_seconds": round(time.time() - self._started_at, 1),
         }
+
+    def _resolve_hourly_rate_usd(self, accelerator_backend: str = "") -> float:
+        backend = normalize_backend(accelerator_backend) if accelerator_backend else self.get_accelerator_topology().primary_backend
+        if backend == AcceleratorBackend.TPU_XLA:
+            env_rate = os.environ.get("EVONET_TPU_HOURLY_RATE_USD", "").strip()
+            if env_rate:
+                try:
+                    return max(0.0, float(env_rate))
+                except ValueError:
+                    pass
+            topo = self.get_accelerator_topology()
+            chips = max(1, topo.device_count) if topo.primary_backend == AcceleratorBackend.TPU_XLA else 1
+            return round(1.20 * chips, 4)
+        return float(self.config.gpu_hourly_rate_usd)
 
     def record_training_cost(
         self,
@@ -147,8 +181,13 @@ class MonitorService:
         hourly_rate_usd: float | None = None,
         *,
         label: str = "training",
+        accelerator_backend: str = "",
     ) -> float:
-        rate = self.config.gpu_hourly_rate_usd if hourly_rate_usd is None else float(hourly_rate_usd)
+        rate = (
+            self._resolve_hourly_rate_usd(accelerator_backend)
+            if hourly_rate_usd is None
+            else float(hourly_rate_usd)
+        )
         hrs = max(0.0, float(elapsed_hours))
         cost = hrs * max(0.0, rate)
         with self._lock:
@@ -158,6 +197,7 @@ class MonitorService:
                 {
                     "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     "label": str(label or "training")[:80],
+                    "accelerator_backend": str(accelerator_backend or "auto"),
                     "hours": round(hrs, 6),
                     "rate_usd": round(max(0.0, rate), 4),
                     "cost_usd": round(cost, 6),
@@ -174,12 +214,15 @@ class MonitorService:
 
     def get_cost_report(self) -> Dict[str, Any]:
         engine_report = self.cost_engine.lay_bao_cao_chi_phi()
+        topo = self.get_accelerator_topology()
         with self._lock:
             return {
                 "estimated_gpu_usd": round(self.total_gpu_cost_usd, 4),
                 "estimated_gpu_usd_display": self.get_gpu_cost_display(),
                 "training_hours": round(self.training_hours, 4),
                 "recorded_sessions": len(self._cost_sessions),
+                "accelerator_backend": topo.primary_backend.value,
+                "effective_hourly_rate_usd": self._resolve_hourly_rate_usd(topo.primary_backend.value),
                 "power_kwh": engine_report.get("tong_kwh", 0.0),
                 "electricity_vnd": engine_report.get("chi_phi_dien_vnd", 0.0),
                 "rental_vnd": engine_report.get("chi_phi_thue_vnd", 0.0),
@@ -195,11 +238,41 @@ class MonitorService:
         stats = self.get_system_stats()
         deps_status = {}
         # Use find_spec() instead of eager __import__() to avoid multi-second torch/transformers/vllm startup overhead
-        for mod in ("numpy", "fastapi", "uvicorn", "pypdf", "networkx", "torch", "transformers", "peft", "trl", "unsloth", "vllm"):
+        for mod in (
+            "numpy",
+            "fastapi",
+            "uvicorn",
+            "pypdf",
+            "networkx",
+            "onnxruntime",
+            "tokenizers",
+            "torch",
+            "transformers",
+            "peft",
+            "trl",
+            "accelerate",
+            "bitsandbytes",
+            "unsloth",
+            "vllm",
+            "mlx",
+            "mlx_lm",
+            "torch_xla",
+            "optimum",
+        ):
             try:
                 deps_status[mod] = importlib.util.find_spec(mod) is not None
             except Exception:
                 deps_status[mod] = False
+
+        accel_info = stats.get("accelerator") or {}
+        primary_backend = normalize_backend(accel_info.get("primary_backend", "cpu"))
+        policy = resolve_runtime_policy(
+            primary_backend,
+            has_bnb=deps_status.get("bitsandbytes", False),
+            has_unsloth=deps_status.get("unsloth", False),
+            has_mlx=deps_status.get("mlx", False) or deps_status.get("mlx_lm", False),
+            has_torch_xla=deps_status.get("torch_xla", False),
+        )
 
         return {
             "studio_version": "2.0.0-native",
@@ -209,11 +282,15 @@ class MonitorService:
             "offline_mode": self.config.offline_mode,
             "low_memory_mode": self.config.low_memory_mode,
             "dependencies": deps_status,
+            "accelerator": accel_info,
+            "runtime_policy": policy.to_dict(),
             "hardware": {
                 "cpu_percent": stats["cpu_percent"],
                 "ram_used_gb": stats["ram_used"],
                 "ram_total_gb": stats["ram_total"],
                 "gpu_count": sum(1 for g in stats["gpus"] if g["vram_total"] > 0),
+                "accelerator_backend": primary_backend.value,
+                "accelerator_vendor": accel_info.get("vendor", "cpu"),
                 "gpus": stats["gpus"],
             },
             "hardware_profile": self.classify_hardware_profile(stats),
@@ -221,10 +298,10 @@ class MonitorService:
         }
 
     # ------------------------------------------------------------------
-    # Phase P5: Hardware Advisor, Local LLM Runtime Discovery & Doctor
+    # Phase P5 + Multi-Accelerator HAL: Hardware Advisor, Local Runtime Discovery & Doctor
     # ------------------------------------------------------------------
     def classify_hardware_profile(self, stats: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Classify host hardware into actionable tiers with tailored Vietnamese model & preset advice."""
+        """Classify host hardware (CUDA, ROCm, Apple MPS, Intel XPU, Google TPU, CPU) into actionable tiers."""
         st = stats or self.get_system_stats()
         ram_total = float(st.get("ram_total", 0.0) or 0.0)
         ram_used = float(st.get("ram_used", 0.0) or 0.0)
@@ -234,31 +311,79 @@ class MonitorService:
         total_vram = round(sum(float(g.get("vram_total", 0.0) or 0.0) for g in gpus), 2)
         cpu_cores = os.cpu_count() or 1
 
-        if max_vram >= 22.0:
+        accel_meta = st.get("accelerator") if isinstance(st.get("accelerator"), dict) else {}
+        inferred_backend_raw = (
+            accel_meta.get("primary_backend")
+            or (gpus[0].get("backend") if gpus and isinstance(gpus[0], dict) and gpus[0].get("backend") else ("cuda" if gpus else "cpu"))
+        )
+        backend = normalize_backend(inferred_backend_raw)
+        vendor = str(
+            accel_meta.get("vendor")
+            or (gpus[0].get("vendor") if gpus and isinstance(gpus[0], dict) and gpus[0].get("vendor") else ("nvidia" if gpus else "cpu"))
+        )
+        mem_kind = str(
+            accel_meta.get("memory_kind")
+            or (gpus[0].get("memory_kind") if gpus and isinstance(gpus[0], dict) and gpus[0].get("memory_kind") else ("vram" if gpus else "ram"))
+        )
+        policy = resolve_runtime_policy(backend)
+
+        if backend == AcceleratorBackend.TPU_XLA and gpus:
+            tier = "tpu_accelerator"
+            label = f"Google Cloud TPU ({len(gpus)} chip • {total_vram:.1f} GB HBM)"
+            rec_models = ["qwen3:30b-a3b", "gemma3:27b", "qwen3:14b"] if total_vram >= 32.0 else ["qwen3:8b", "gemma3:4b", "qwen3:14b"]
+            rec_preset = "balanced_dora_16gb"
+            advice = (
+                "Google Cloud TPU (PyTorch/XLA): chạy tối ưu BF16 native với Static Sequence Packing & XLA FSDP/SPMD "
+                "(tự động tắt bitsandbytes/Unsloth CUDA); khuyến nghị serving bằng vLLM-TPU."
+            )
+        elif backend == AcceleratorBackend.MPS and gpus:
+            tier = "apple_silicon_unified"
+            label = f"Apple Silicon Metal/MPS ({max_vram:.1f} GB Unified GPU Budget / {ram_total:.1f} GB RAM)"
+            if max_vram >= 24.0:
+                rec_models = ["qwen3:30b-a3b", "gemma3:27b", "qwen3:14b"]
+                rec_preset = "balanced_dora_16gb"
+            elif max_vram >= 12.0:
+                rec_models = ["qwen3:8b", "gemma3:12b", "deepseek-r1:8b"]
+                rec_preset = "fast_lora_sft_8gb"
+            else:
+                rec_models = ["qwen3:4b", "gemma3:4b", "phi4-mini"]
+                rec_preset = "fast_lora_sft_8gb"
+            advice = (
+                "Apple Silicon Unified Memory: tự động tắt bitsandbytes CUDA, chạy FP16/BF16 trên MPS; "
+                "khuyến nghị cài `pip install -e '.[mps]'` (mlx-lm) hoặc nối Ollama Metal cho tốc độ tối đa."
+            )
+        elif max_vram >= 22.0:
             tier = "workstation_24gb_plus"
-            label = f"GPU Workstation / Server ({len(gpus)} GPU • {total_vram:.1f} GB VRAM)"
+            tag = "AMD ROCm" if backend == AcceleratorBackend.ROCM else ("Intel XPU" if backend == AcceleratorBackend.XPU else "GPU")
+            label = f"{tag} Workstation / Server ({len(gpus)} GPU • {total_vram:.1f} GB {mem_kind.upper()})"
             rec_models = ["qwen3:30b-a3b", "gemma3:27b", "mistral-small3.1"]
             rec_preset = "balanced_dora_16gb"
-            advice = "Đủ lực chạy vLLM/Ollama Qwen3-30B-A3B / Gemma 3 27B cục bộ và Fine-tune LoRA/DoRA/GRPO trực tiếp."
+            advice = (
+                "AMD ROCm / HIP Workstation: chạy BF16/FP16 với HF Accelerate + vLLM-ROCm (tự tắt kernel Unsloth/BnB CUDA mặc định)."
+                if backend == AcceleratorBackend.ROCM
+                else "Đủ lực chạy vLLM/Ollama Qwen3-30B-A3B / Gemma 3 27B cục bộ và Fine-tune LoRA/DoRA/GRPO trực tiếp."
+            )
         elif max_vram >= 14.0:
             tier = "mid_gpu_16gb"
-            label = f"GPU Tầm trung ({max_vram:.1f} GB VRAM)"
+            tag = "AMD ROCm" if backend == AcceleratorBackend.ROCM else ("Intel XPU" if backend == AcceleratorBackend.XPU else "GPU")
+            label = f"{tag} Tầm trung ({max_vram:.1f} GB {mem_kind.upper()})"
             rec_models = ["qwen3:14b", "gemma3:12b", "deepseek-r1:14b"]
             rec_preset = "balanced_dora_16gb"
-            advice = "Tối ưu cho QLoRA 8B–14B (Qwen3/Gemma 3/DeepSeek-R1 + Chunked CE/GaLore) và Ollama 12B–14B tốc độ cao."
+            advice = "Tối ưu cho QLoRA/LoRA 8B–14B (Qwen3/Gemma 3/DeepSeek-R1 + Chunked CE/GaLore) và Ollama 12B–14B tốc độ cao."
         elif max_vram >= 6.0:
             tier = "entry_gpu_8gb"
-            label = f"GPU Cá nhân ({max_vram:.1f} GB VRAM)"
+            tag = "AMD ROCm" if backend == AcceleratorBackend.ROCM else ("Intel XPU" if backend == AcceleratorBackend.XPU else "GPU")
+            label = f"{tag} Cá nhân ({max_vram:.1f} GB {mem_kind.upper()})"
             rec_models = ["qwen3:8b", "gemma3:4b", "deepseek-r1:8b"]
             rec_preset = "fast_lora_sft_8gb"
-            advice = "Nên dùng preset fast_lora_sft_8gb (4-bit QLoRA + Chunked CE) và Ollama Qwen3 4B–8B / Gemma 3 4B."
+            advice = "Nên dùng preset fast_lora_sft_8gb (LoRA + Chunked CE) và Ollama Qwen3 4B–8B / Gemma 3 4B."
         else:
             tier = "cpu_edge"
             label = f"CPU / Edge Laptop ({cpu_cores} cores • {ram_total:.1f} GB RAM)"
             rec_models = ["qwen3:1.7b", "qwen3:4b", "phi4-mini"] if ram_total >= 8.0 else ["qwen3:0.6b", "qwen3:1.7b"]
             rec_preset = "fast_lora_sft_8gb"
             advice = (
-                "Không có NVIDIA GPU: khuyến nghị nối Ollama cục bộ (Qwen3 0.6B–4B) hoặc dùng Privacy Proxy "
+                "Chưa phát hiện GPU/TPU tăng tốc: khuyến nghị nối Ollama cục bộ (Qwen3 0.6B–4B) hoặc dùng Privacy Proxy "
                 "(tự che PII Nghị định 13 trước khi gọi Gemini 2.5 / GPT-4.1) cho RAG, Chat và trích xuất tài liệu."
             )
 
@@ -266,6 +391,9 @@ class MonitorService:
         return {
             "tier": tier,
             "label": label,
+            "accelerator_backend": backend.value,
+            "accelerator_vendor": vendor,
+            "memory_kind": mem_kind,
             "cpu_cores": cpu_cores,
             "ram_total_gb": round(ram_total, 2),
             "ram_available_gb": ram_avail,
@@ -276,6 +404,7 @@ class MonitorService:
             "low_memory_active": bool(self.config.low_memory_mode),
             "recommended_ollama_models": rec_models,
             "recommended_lora_preset": rec_preset,
+            "runtime_policy": policy.to_dict(),
             "advice": advice,
         }
 
@@ -314,9 +443,27 @@ class MonitorService:
             },
             {
                 "id": "vllm",
-                "name": "vLLM / EvoNet Local OpenAI Server",
+                "name": "vLLM (CUDA / ROCm / TPU) / EvoNet Local OpenAI Server",
                 "probe_url": "http://127.0.0.1:8000/v1/models",
                 "base_url": "http://127.0.0.1:8000/v1",
+                "gateway_mode": "vllm",
+                "chat_backend": "openai_compat",
+                "kind": "openai",
+            },
+            {
+                "id": "mlx_lm",
+                "name": "Apple MLX-LM Local Server (Metal Unified Memory)",
+                "probe_url": "http://127.0.0.1:8080/v1/models",
+                "base_url": "http://127.0.0.1:8080/v1",
+                "gateway_mode": "vllm",
+                "chat_backend": "openai_compat",
+                "kind": "openai",
+            },
+            {
+                "id": "llama_server",
+                "name": "llama.cpp Server (CUDA / ROCm / Metal / Vulkan / CPU)",
+                "probe_url": "http://127.0.0.1:8081/v1/models",
+                "base_url": "http://127.0.0.1:8081/v1",
                 "gateway_mode": "vllm",
                 "chat_backend": "openai_compat",
                 "kind": "openai",
@@ -467,12 +614,13 @@ class MonitorService:
                 "Chạy: pip install -r requirements.txt",
             )
         elif opt_missing:
+            install_hint = (hw.get("runtime_policy") or {}).get("install_cmd") or "pip install -e '.[cuda]'"
             _add(
                 "dependencies",
                 "Thư viện lõi & Tùy chọn AI",
                 "ok",
                 f"Đủ 100% thư viện lõi (vietnamese-ai {getattr(vietnamese_ai, '__version__', '?')}). Chưa cài tùy chọn: {', '.join(opt_missing)}.",
-                "Tùy chọn: pip install 'vietnamese-ai[rag]' (embedding ngữ nghĩa) hoặc requirements-gpu.txt (CUDA).",
+                f"Tùy chọn: pip install 'evonet-studio[rag]' (embedding ngữ nghĩa) hoặc {install_hint} (tăng tốc {hw.get('accelerator_backend', 'cpu').upper()}).",
             )
         else:
             _add(

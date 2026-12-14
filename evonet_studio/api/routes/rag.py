@@ -53,6 +53,43 @@ def build_rag_router(rctx: StudioRouteContext) -> APIRouter:
     def api_rag_stats() -> Dict[str, Any]:
         return studio_engine.rag.get_stats()
 
+    @router.get("/api/rag/embedding/status")
+    def api_rag_embedding_status() -> Dict[str, Any]:
+        return studio_engine.rag.get_embedding_status()
+
+    @router.post("/api/rag/embedding/setup")
+    async def api_rag_embedding_setup(req: RagEmbeddingSetupReq) -> Dict[str, Any]:
+        from evonet_studio.services.rag_embeddings import ONNX_EMBEDDING_CATALOG
+
+        target = (req.preset_or_path or "").strip() or "multilingual-e5-small-int8"
+        if target not in ONNX_EMBEDDING_CATALOG:
+            # Guard arbitrary local filesystem paths against traversal outside allowed roots
+            if "/" in target or "\\" in target or ".." in target or Path(target).is_absolute():
+                target = str(_guard_path(target))
+            else:
+                target = StudioConfig.sanitize_filename(target, default="multilingual-e5-small-int8")
+        try:
+            return await anyio.to_thread.run_sync(
+                lambda: studio_engine.rag.setup_onnx_embedding(
+                    target,
+                    auto_reindex=bool(req.auto_reindex),
+                    hf_token=req.hf_token,
+                )
+            )
+        except (ValueError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc))
+
+    @router.post("/api/rag/reindex")
+    async def api_rag_reindex() -> Dict[str, Any]:
+        try:
+            return await anyio.to_thread.run_sync(studio_engine.rag.reindex_embeddings)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc))
+
     @router.post("/api/rag/ingest-text")
     def api_rag_ingest_text(req: RagIngestTextReq, request: Request) -> Dict[str, Any]:
         ingest_text = req.text
@@ -62,7 +99,12 @@ def build_rag_router(rctx: StudioRouteContext) -> APIRouter:
             dlp_res = rag_dlp_hook(request, ingest_text, f"global_rag_ingest:{req.doc_id}")
             ingest_text = str(dlp_res.get("text", ingest_text))
             dlp_action = str(dlp_res.get("dlp_action", "allow"))
-        res = studio_engine.rag.ingest_text(req.doc_id, ingest_text)
+        try:
+            res = studio_engine.rag.ingest_text(req.doc_id, ingest_text, max_chars=req.max_chars)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
         if isinstance(res, dict) and callable(rag_dlp_hook):
             res = {**res, "dlp_action": dlp_action}
         return res
@@ -130,7 +172,10 @@ def build_rag_router(rctx: StudioRouteContext) -> APIRouter:
 
     @router.post("/api/rag/query")
     def api_rag_query(req: RagQueryReq) -> Dict[str, Any]:
-        return studio_engine.rag.query(req.question, top_k=req.top_k, evaluate_ragas=req.evaluate_ragas)
+        try:
+            return studio_engine.rag.query(req.question, top_k=req.top_k, evaluate_ragas=req.evaluate_ragas)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
 
     @router.get("/api/rag/graph")
     def api_rag_graph(limit: int = 60) -> Dict[str, Any]:

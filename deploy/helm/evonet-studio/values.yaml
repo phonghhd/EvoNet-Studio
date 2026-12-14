@@ -31,6 +31,7 @@ ingress:
 
 env:
   EVONET_OFFLINE: "false"
+  EVONET_STRICT_PRODUCTION: "true"
   EVONET_ENABLE_SWAGGER: "false"
   EVONET_ENFORCE_MONOTONIC_CLOCK: "true"
   EVONET_DATA_DIR: "/app/data"
@@ -48,7 +49,7 @@ license:
   mountPath: "/app/license"
   allowActivationBoot: false
 
-# Reference an existing Kubernetes Secret holding EVONET_ADMIN_PASSWORD, EVONET_MASTER_KEY, EVONET_AUDIT_HMAC_KEY, EVONET_METRICS_TOKEN
+# Reference an existing Kubernetes Secret holding EVONET_ADMIN_PASSWORD, EVONET_MASTER_KEY, EVONET_AUDIT_HMAC_KEY, EVONET_METRICS_TOKEN, EVONET_CLUSTER_TOKEN
 # When ha.enabled=true, also include EVONET_DATABASE_URL, EVONET_REDIS_URL, EVONET_QDRANT_API_KEY, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
 existingSecret: ""
 
@@ -60,7 +61,7 @@ existingSecret: ""
 ha:
   enabled: false
   maturity: "beta"
-  vectorBackend: "vaidb" # "vaidb" (single-node GA) | "qdrant" (cluster beta) | "pgvector" (planned)
+  vectorBackend: "vaidb" # "vaidb" (single-node GA) | "qdrant" (cluster HA) | "pgvector" (PostgreSQL pgvector HA)
   qdrantUrl: ""
   s3Bucket: ""
   s3EndpointUrl: ""
@@ -68,13 +69,16 @@ ha:
     enabled: true
     minAvailable: 1
 
-# Dedicated GPU Worker Pool separated from horizontally-scaled CPU API pods [BETA]
+# Dedicated Accelerator Worker Pool separated from horizontally-scaled CPU API pods [BETA]
 gpuWorker:
   enabled: false
   maturity: "beta"
   replicas: 1
   imageTag: "v2-gpu"
+  acceleratorType: "nvidia" # nvidia | amd | intel | tpu | neuron
   gpuCount: 2
+  tpuVersion: "tpu-v5-lite-podslice"
+  tpuTopology: "2x2"
   resources:
     requests:
       cpu: 2000m
@@ -97,6 +101,13 @@ resources:
   limits:
     cpu: 4000m
     memory: 8Gi
+
+# Multi-Vendor Accelerator Configuration (replaces NVIDIA-only `gpu:` while preserving backwards compatibility)
+accelerator:
+  type: "none" # none | nvidia | amd | intel | tpu | neuron
+  count: 1
+  tpuVersion: "tpu-v5-lite-podslice"
+  tpuTopology: "1x1"
 
 gpu:
   enabled: false

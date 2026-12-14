@@ -10,7 +10,7 @@ import {
   setEntToken,
   streamJobSSE,
   toast,
-} from "./api.js?v=2.11";
+} from "./api.js?v=3.0";
 import {
   LANGUAGES,
   applyTranslations,
@@ -20,12 +20,12 @@ import {
   loadSavedLang,
   setLang,
   t,
-} from "./i18n.js?v=2.11";
-import { renderData, renderOverview, renderTraining } from "./views_part1.js?v=2.11";
-import { renderAgents, renderDeploy, renderPlayground, renderRag } from "./views_part2.js?v=2.11";
+} from "./i18n.js?v=3.0";
+import { renderData, renderOverview, renderTraining } from "./views_part1.js?v=3.0";
+import { renderAgents, renderDeploy, renderPlayground, renderRag } from "./views_part2.js?v=3.0";
 
 async function renderEnterpriseLazy(container, opts) {
-  const mod = await import("./views_enterprise.js?v=2.11");
+  const mod = await import("./views_enterprise.js?v=3.0");
   return mod.renderEnterprise(container, opts);
 }
 
@@ -176,8 +176,13 @@ async function syncHeaderStatus() {
 }
 
 async function navigate(viewKey) {
-  // Always close any lingering SSE EventSource connections and abort superseded view loads
+  // Always close any lingering SSE EventSource connections, unmount Preact trees, and abort superseded view loads
   closeAllEventStreams();
+  if (window.evoUI && typeof window.evoUI.unmountActiveView === "function") {
+    try {
+      window.evoUI.unmountActiveView();
+    } catch (_) {}
+  }
   const mySeq = ++navRenderSeq;
   if (navAbortController) {
     try {
@@ -186,7 +191,8 @@ async function navigate(viewKey) {
   }
   navAbortController = new AbortController();
 
-  const safeKey = VIEWS[viewKey] ? viewKey : "overview";
+  const normalizedKey = viewKey === "workspace" ? "playground" : viewKey;
+  const safeKey = VIEWS[normalizedKey] ? normalizedKey : "overview";
   const meta = VIEWS[safeKey];
   currentView = safeKey;
   try {
@@ -946,7 +952,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
   if (authed) {
     const hashView = (window.location.hash || "").replace(/^#/, "").trim();
-    let initialView = VIEWS[hashView] ? hashView : "overview";
+    const resolvedHash = hashView === "workspace" ? "playground" : hashView;
+    let initialView = VIEWS[resolvedHash] ? resolvedHash : "overview";
     if (window.evoEdition === "Enterprise") {
       try {
         const lic = await apiGet("/api/enterprise/license");
@@ -972,7 +979,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   }
   window.addEventListener("hashchange", () => {
-    const next = (window.location.hash || "").replace(/^#/, "").trim();
+    const raw = (window.location.hash || "").replace(/^#/, "").trim();
+    const next = raw === "workspace" ? "playground" : raw;
     if (VIEWS[next] && next !== currentView) {
       navigate(next);
     }

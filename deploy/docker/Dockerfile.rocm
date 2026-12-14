@@ -1,0 +1,57 @@
+# EvoNet-Studio AMD ROCm / HIP Production Image (Radeon RX 7000 / Instinct MI210 / MI250 / MI300X)
+# Multi-stage build, non-root UID 1000, zero NVIDIA CUDA/bitsandbytes wheels.
+#
+# Build:
+#   docker build -f deploy/docker/Dockerfile.rocm -t evonet-studio:rocm .
+# Run:
+#   docker run --rm --device=/dev/kfd --device=/dev/dri --group-add video -p 7860:7860 evonet-studio:rocm
+ARG ROCM_BASE_IMAGE=rocm/pytorch:rocm6.2.3_ubuntu22.04_py3.10_pytorch_release_2.3.0
+FROM ${ROCM_BASE_IMAGE} AS builder
+
+WORKDIR /src
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PYTHONUNBUFFERED=1
+
+COPY requirements.txt requirements-rocm.txt ./
+RUN grep -vE '^\s*(pytest|#|$)' requirements.txt > /tmp/requirements-runtime.txt && \
+    python3 -m pip install --no-cache-dir --upgrade pip wheel && \
+    python3 -m pip wheel --no-cache-dir --wheel-dir /wheels -r /tmp/requirements-runtime.txt && \
+    python3 -m pip wheel --no-cache-dir --wheel-dir /wheels -r requirements-rocm.txt
+
+FROM ${ROCM_BASE_IMAGE} AS runtime
+
+WORKDIR /app
+
+ENV PYTHONUNBUFFERED=1
+ENV EVONET_HOST="0.0.0.0"
+ENV EVONET_PORT="7860"
+ENV EVONET_DATA_DIR="/app/data"
+ENV EVONET_STRICT_PRODUCTION="true"
+ENV EVONET_ROCM_ENABLE_BNB="false"
+ENV HSA_OVERRIDE_GFX_VERSION="${HSA_OVERRIDE_GFX_VERSION:-}"
+
+COPY --from=builder /wheels /tmp/wheels
+COPY --from=builder /tmp/requirements-runtime.txt /tmp/requirements-runtime.txt
+COPY requirements-rocm.txt /tmp/requirements-rocm.txt
+
+RUN python3 -m pip install --no-cache-dir --no-index --find-links=/tmp/wheels -r /tmp/requirements-runtime.txt && \
+    python3 -m pip install --no-cache-dir --no-index --find-links=/tmp/wheels -r /tmp/requirements-rocm.txt && \
+    rm -rf /tmp/wheels /tmp/requirements-runtime.txt /tmp/requirements-rocm.txt
+
+RUN (getent group 1000 >/dev/null || groupadd -g 1000 evonet) && \
+    (id -u 1000 >/dev/null 2>&1 || useradd -m -u 1000 -g 1000 -s /usr/sbin/nologin evonet) && \
+    mkdir -p /app/data /app/outputs && \
+    chown -R 1000:1000 /app
+
+COPY --chown=1000:1000 . /app
+
+USER 1000:1000
+
+EXPOSE 7860
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7860/health', timeout=4)" || exit 1
+
+CMD ["python3", "app.py", "--host", "0.0.0.0", "--port", "7860"]

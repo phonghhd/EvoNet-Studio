@@ -1,12 +1,13 @@
 """Unified `evonet` Command-Line Interface for EvoNet-Studio v3.0.
 
 Subcommands:
-    evonet up       Start EvoNet-Studio Pro web & API server
-    evonet doctor   Run cross-platform hardware, runtime & RAG diagnostics
-    evonet gateway  Start standalone OpenAI-compatible inference API server
-    evonet traces   Inspect recent LLM traces, latency percentiles & cost
-    evonet node-id  Display persistent Node ID & machine MAC for licensing
-    evonet version  Display EvoNet-Studio & vietnamese-ai versions
+    evonet up         Start EvoNet-Studio Pro web & API server
+    evonet doctor     Run cross-platform hardware, runtime & RAG diagnostics
+    evonet gateway    Start standalone OpenAI-compatible inference API server
+    evonet rag-embed  Inspect, provision (ONNX CPU INT8), or re-index RAG embeddings
+    evonet traces     Inspect recent LLM traces, latency percentiles & cost
+    evonet node-id    Display persistent Node ID & machine MAC for licensing
+    evonet version    Display EvoNet-Studio & vietnamese-ai versions
 """
 
 from __future__ import annotations
@@ -112,6 +113,65 @@ def _cmd_gateway(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_rag_embed(args: argparse.Namespace) -> int:
+    from evonet_studio.services.rag_service import RagService
+
+    cfg = StudioConfig(
+        base_dir=Path(args.base_dir).resolve() if args.base_dir else Path.cwd(),
+        offline_mode=bool(args.offline),
+    )
+    rag = RagService(cfg)
+    try:
+        if args.setup:
+            out = rag.setup_onnx_embedding(args.setup, auto_reindex=not bool(args.no_reindex))
+        elif args.reindex:
+            out = rag.reindex_embeddings()
+        else:
+            out = rag.get_embedding_status()
+    finally:
+        rag.close()
+
+    if args.json:
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+    else:
+        st = out.get("embedding_status", out) if isinstance(out, dict) else {}
+        print(
+            f"RAG Embedding: mode={st.get('mode')} | provider={st.get('provider')} | "
+            f"backend={st.get('backend')} | dim={st.get('dim')} | "
+            f"FTS5={st.get('fts5_enabled')} ({st.get('fts5_chunk_count', 0)} chunks) | "
+            f"reindex_required={st.get('reindex_required')}"
+        )
+        if st.get("warning"):
+            print(f"  Warning: {st['warning']}")
+    return 0
+
+
+def _cmd_db_migrate(args: argparse.Namespace) -> int:
+    import sqlite3
+
+    from evonet_studio.core.config import StudioConfig
+    from evonet_studio.core.migrations import GATEWAY_SQLITE_MIGRATIONS, SQLiteMigrationRunner
+
+    cfg = StudioConfig(base_dir=Path(args.base_dir) if args.base_dir else None, offline_mode=True)
+    db_path = cfg.data_dir / "auth" / "gateway_keys.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        runner = SQLiteMigrationRunner(GATEWAY_SQLITE_MIGRATIONS)
+        res = runner.apply(conn, dry_run=bool(args.dry_run))
+    finally:
+        conn.close()
+    res["db_path"] = str(db_path)
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"[db-migrate] SQLite {db_path}: v{res['current_version']}/v{res['target_version']} "
+            f"(dry_run={res['dry_run']}, applied={res['applied_count']})"
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="evonet",
@@ -140,6 +200,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_gw.add_argument("--api-key", default="")
     p_gw.set_defaults(func=_cmd_gateway)
 
+    p_rag = sub.add_parser("rag-embed", help="Inspect, provision (ONNX CPU INT8), or re-index RAG embeddings")
+    p_rag.add_argument("--setup", default="", help="Catalog preset ID (e.g. multilingual-e5-small-int8) or local ONNX folder")
+    p_rag.add_argument("--reindex", action="store_true", help="Re-embed all existing .vaidb chunks with active embedder")
+    p_rag.add_argument("--no-reindex", action="store_true", help="Skip auto-reindexing after --setup")
+    p_rag.add_argument("--offline", action="store_true", help="Run strictly offline (air-gapped local bundle only)")
+    p_rag.add_argument("--base-dir", default="")
+    p_rag.add_argument("--json", action="store_true")
+    p_rag.set_defaults(func=_cmd_rag_embed)
+
     p_tr = sub.add_parser("traces", help="Inspect recent LLM traces, latency percentiles & cost")
     p_tr.add_argument("--limit", type=int, default=20)
     p_tr.add_argument("--status", default="", choices=["", "ok", "error"])
@@ -152,6 +221,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_nid.add_argument("--data-dir", default="")
     p_nid.add_argument("--json", action="store_true")
     p_nid.set_defaults(func=_cmd_node_id)
+
+    p_mig = sub.add_parser("db-migrate", help="Inspect or apply versioned SQLite/Postgres schema migrations")
+    p_mig.add_argument("--dry-run", action="store_true", help="Show pending migrations without modifying DB")
+    p_mig.add_argument("--base-dir", default="")
+    p_mig.add_argument("--json", action="store_true")
+    p_mig.set_defaults(func=_cmd_db_migrate)
 
     p_ver = sub.add_parser("version", help="Display EvoNet-Studio version")
     p_ver.set_defaults(func=_cmd_version)

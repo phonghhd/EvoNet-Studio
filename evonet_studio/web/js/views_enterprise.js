@@ -16,8 +16,8 @@ import {
   toast,
   uiConfirm,
   uiPrompt,
-} from "./api.js?v=2.11";
-import { buildEnterpriseShellHtml } from "./enterprise_templates.js?v=2.11";
+} from "./api.js?v=3.0";
+import { buildEnterpriseShellHtml } from "./enterprise_templates.js?v=3.0";
 
 function formatShortDate(isoStr) {
   if (!isoStr) return "-";
@@ -76,7 +76,7 @@ export async function renderEnterprise(root) {
     '<option value="slack">🟣 Slack Events API (HMAC-SHA256)</option>',
     '<option value="teams">🟦 Microsoft Teams Webhook (HMAC-SHA256)</option>',
   ].join("\n");
-  root.innerHTML = buildEnterpriseShellHtml({ extraChannelOptions });
+  root.innerHTML = buildEnterpriseShellHtml({ shareBaseUrl, extraChannelOptions });
 
   bindSubtabs(root);
 
@@ -108,6 +108,10 @@ export async function renderEnterprise(root) {
         return;
       }
       el.style.display = isAdmin ? "" : "none";
+    });
+    root.querySelectorAll(".ent-nav-group").forEach((grp) => {
+      const visibleBtns = Array.from(grp.querySelectorAll(".subtab-btn")).filter((b) => b.style.display !== "none");
+      grp.style.display = visibleBtns.length ? "" : "none";
     });
 
     const roleBanner = root.querySelector("#ent-role-banner");

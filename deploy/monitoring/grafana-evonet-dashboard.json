@@ -1,0 +1,38 @@
+{
+  "uid": "evonet-studio-prod-v3",
+  "title": "EvoNet-Studio Pro — Production LLMOps & Multi-Accelerator Observability",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "tags": ["evonet-studio", "llmops", "gpu", "tpu", "production"],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Total API Requests",
+      "gridPos": {"x": 0, "y": 0, "w": 6, "h": 4},
+      "targets": [{"expr": "evonet_requests_total", "legendFormat": "Requests"}]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Error Rate (%)",
+      "gridPos": {"x": 6, "y": 0, "w": 6, "h": 4},
+      "targets": [{"expr": "100 * (evonet_errors_total / clamp_min(evonet_requests_total, 1))", "legendFormat": "Error %"}]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Inference & API Latency (ms)",
+      "gridPos": {"x": 0, "y": 4, "w": 12, "h": 8},
+      "targets": [{"expr": "evonet_latency_avg_ms", "legendFormat": "Avg Latency (ms)"}]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Streaming & RAG Throughput",
+      "gridPos": {"x": 12, "y": 4, "w": 12, "h": 8},
+      "targets": [{"expr": "rate(evonet_requests_total[5m])", "legendFormat": "Req/sec"}]
+    }
+  ]
+}

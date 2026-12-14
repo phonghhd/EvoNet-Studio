@@ -164,13 +164,23 @@ class PostgresStateBackend:
             ) from exc
 
     def ensure_schema(self) -> int:
+        from evonet_studio.core.migrations import POSTGRES_HA_MIGRATIONS, PostgresMigrationRunner
+
         conn = self._connect()
         try:
             cur = conn.cursor()
+            if hasattr(cur, "fetchall"):
+                if hasattr(cur, "close"):
+                    cur.close()
+                mig_res = PostgresMigrationRunner(POSTGRES_HA_MIGRATIONS).apply(conn)
+                self._schema_initialized = True
+                self._migration_status = mig_res
+                return int(mig_res.get("applied_count", 0))
             for stmt in POSTGRES_SCHEMA_SQL:
                 cur.execute(stmt)
             conn.commit()
             self._schema_initialized = True
+            self._migration_status = {"engine": "postgresql", "mode": "legacy_ddl_fallback"}
             return len(POSTGRES_SCHEMA_SQL)
         finally:
             conn.close()
@@ -696,7 +706,7 @@ class QdrantVectorBackend:
 
 
 class PgVectorBackend:
-    """PostgreSQL pgvector multi-pod RAG backend metadata & schema definition (`EVONET_VECTOR_BACKEND=pgvector`)."""
+    """Live PostgreSQL pgvector multi-pod RAG vector backend (`EVONET_VECTOR_BACKEND=pgvector`)."""
 
     backend_type = "pgvector"
     SCHEMA_SQL = (
@@ -715,29 +725,199 @@ class PgVectorBackend:
         "CREATE INDEX IF NOT EXISTS idx_evonet_rag_tenant_doc ON evonet_rag_vectors (tenant_id, doc_id)",
     )
 
-    def __init__(self, dsn: str = "") -> None:
-        self.dsn = dsn
+    def __init__(
+        self,
+        dsn: str = "",
+        *,
+        vector_size: int = 384,
+        connect_fn: Optional[Callable[[str], Any]] = None,
+        auto_init: bool = False,
+    ) -> None:
+        self.dsn = str(dsn or "").strip()
+        self.vector_size = max(8, int(vector_size))
+        self._connect_fn = connect_fn
+        self._schema_initialized = False
+        if auto_init and self.is_cluster_shared():
+            self.ensure_schema()
 
-    def is_cluster_shared(self) -> bool:
-        # Honest readiness: PgVectorBackend currently provides DDL/schema metadata only (no live CRUD);
-        # use EVONET_VECTOR_BACKEND=qdrant for active multi-pod shared vector storage.
+    @staticmethod
+    def _has_pg_driver() -> bool:
+        import importlib.util
+
+        for mod in ("psycopg", "psycopg2"):
+            try:
+                if importlib.util.find_spec(mod) is not None:
+                    return True
+            except Exception:
+                continue
         return False
 
+    def _connect(self) -> Any:
+        if self._connect_fn is not None:
+            return self._connect_fn(self.dsn)
+        if not self.dsn:
+            raise RuntimeError("PgVectorBackend requires EVONET_DATABASE_URL (postgresql://...).")
+        try:
+            import psycopg  # type: ignore
+
+            return psycopg.connect(self.dsn)
+        except ImportError:
+            try:
+                import psycopg2  # type: ignore
+
+                return psycopg2.connect(self.dsn)
+            except ImportError as exc:
+                raise RuntimeError(
+                    "PgVectorBackend requires `psycopg[binary]` (or `psycopg2-binary`). "
+                    "Install via `pip install -e '.[ha]'`."
+                ) from exc
+
+    @staticmethod
+    def _vec_literal(vec: List[float]) -> str:
+        return "[" + ",".join(f"{float(x):.6f}" for x in vec) + "]"
+
+    def ensure_schema(self) -> None:
+        if self._schema_initialized:
+            return
+        conn = self._connect()
+        try:
+            cur = conn.cursor()
+            cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
+            cur.execute(
+                f"""
+                CREATE TABLE IF NOT EXISTS evonet_rag_vectors (
+                    id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL DEFAULT 'global',
+                    doc_id TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    metadata JSONB NOT NULL DEFAULT '{{}}'::jsonb,
+                    embedding vector({self.vector_size}) NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+                """.strip()
+            )
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_evonet_rag_tenant_doc ON evonet_rag_vectors (tenant_id, doc_id)"
+            )
+            conn.commit()
+            self._schema_initialized = True
+        finally:
+            conn.close()
+
+    def upsert_chunks(
+        self,
+        *,
+        tenant_id: Optional[str],
+        doc_id: str,
+        chunks: List[Tuple[str, List[float], Dict[str, Any]]],
+    ) -> Dict[str, Any]:
+        self.ensure_schema()
+        tid = (tenant_id or "global").strip() or "global"
+        conn = self._connect()
+        try:
+            cur = conn.cursor()
+            for idx, (text, vec, meta) in enumerate(chunks):
+                pid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"pgv:{tid}:{doc_id}:{idx}"))
+                meta_json = json.dumps({"doc_id": doc_id, **(meta or {})}, ensure_ascii=False)
+                cur.execute(
+                    "INSERT INTO evonet_rag_vectors (id, tenant_id, doc_id, content, metadata, embedding) "
+                    "VALUES (%s, %s, %s, %s, %s::jsonb, %s::vector) "
+                    "ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content, "
+                    "metadata = EXCLUDED.metadata, embedding = EXCLUDED.embedding",
+                    (pid, tid, doc_id, text, meta_json, self._vec_literal(vec)),
+                )
+            conn.commit()
+            return {"table": "evonet_rag_vectors", "tenant_id": tid, "upserted": len(chunks)}
+        finally:
+            conn.close()
+
+    def search(
+        self,
+        *,
+        tenant_id: Optional[str],
+        query_vector: List[float],
+        top_k: int = 5,
+    ) -> List[Dict[str, Any]]:
+        self.ensure_schema()
+        tid = (tenant_id or "global").strip() or "global"
+        qlit = self._vec_literal(query_vector)
+        conn = self._connect()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT id, doc_id, content, metadata, (1 - (embedding <=> %s::vector)) AS score "
+                "FROM evonet_rag_vectors WHERE tenant_id = %s "
+                "ORDER BY embedding <=> %s::vector ASC LIMIT %s",
+                (qlit, tid, qlit, max(1, int(top_k))),
+            )
+            rows = cur.fetchall()
+        finally:
+            conn.close()
+        hits: List[Dict[str, Any]] = []
+        for row in rows:
+            raw_meta = row[3]
+            meta_obj = json.loads(raw_meta) if isinstance(raw_meta, str) else (raw_meta or {})
+            hits.append(
+                {
+                    "id": str(row[0]),
+                    "doc_id": str(row[1]),
+                    "text": str(row[2]),
+                    "metadata": meta_obj,
+                    "score": float(row[4] or 0.0),
+                }
+            )
+        return hits
+
+    def delete_document(self, *, tenant_id: Optional[str], doc_id: str) -> Dict[str, Any]:
+        self.ensure_schema()
+        tid = (tenant_id or "global").strip() or "global"
+        conn = self._connect()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                "DELETE FROM evonet_rag_vectors WHERE tenant_id = %s AND doc_id = %s",
+                (tid, doc_id),
+            )
+            deleted = int(getattr(cur, "rowcount", 0) or 0)
+            conn.commit()
+            return {"table": "evonet_rag_vectors", "tenant_id": tid, "deleted_doc_id": doc_id, "deleted": deleted}
+        finally:
+            conn.close()
+
+    def is_cluster_shared(self) -> bool:
+        has_dsn = bool(self.dsn and self.dsn.startswith(("postgres://", "postgresql://")))
+        return bool(has_dsn and (self._connect_fn is not None or self._has_pg_driver()))
+
     def status(self) -> Dict[str, Any]:
+        redacted = re.sub(r"(postgres(?:ql)?://[^:/@\s]+:)[^@\s]+@", r"\1***@", self.dsn) if self.dsn else ""
+        driver_ok = bool(self._connect_fn is not None or self._has_pg_driver())
         return {
             "backend": self.backend_type,
-            "shared_multi_pod": False,
-            "implemented": False,
+            "shared_multi_pod": self.is_cluster_shared(),
+            "implemented": True,
+            "driver_installed": driver_ok,
             "configured": bool(self.dsn),
-            "note": "Schema metadata only; set EVONET_VECTOR_BACKEND=qdrant for live multi-pod vector storage.",
+            "dsn_masked": redacted,
+            "vector_size": self.vector_size,
+            "schema_initialized": self._schema_initialized,
         }
 
 
 # ---------------------------------------------------------------------------
-# 5. Multi-Node Distributed Training Launcher (torchrun / DeepSpeed ZeRO-3 / K8s PyTorchJob)
+# 5. Multi-Node Distributed Training Launcher (torchrun / DeepSpeed / FSDP / K8s PyTorchJob / TPU JobSet)
 # ---------------------------------------------------------------------------
 class DistributedTrainingLauncher:
-    """Generate validated, injection-safe Multi-Node GPU training launch plans & Kubeflow PyTorchJob manifests."""
+    """Generate validated, injection-safe Multi-Node / Multi-Accelerator training launch plans & K8s manifests."""
+
+    CLI_MODULE = "evonet_studio.workers.distributed_cli"
+    SUPPORTED_BACKENDS = (
+        "torchrun",
+        "deepspeed_zero3",
+        "accelerate_fsdp",
+        "k8s_pytorchjob",
+        "k8s_tpu_jobset",
+        "jax_maxtext_tpu",
+    )
 
     @staticmethod
     def build_zero3_config(*, train_micro_batch_size: int = 1, grad_accum: int = 4, fp16: bool = False) -> Dict[str, Any]:
@@ -771,24 +951,51 @@ class DistributedTrainingLauncher:
         master_port: int = 29500,
         image: str = "ghcr.io/phonghhd/evonet-enterprise:v2-gpu",
         namespace: str = "evonet-ai",
+        accelerator_type: str = "nvidia",
     ) -> Dict[str, Any]:
+        from evonet_studio.core.hardware import (
+            AcceleratorBackend,
+            k8s_resource_for_accelerator,
+            normalize_backend,
+        )
+
         mode = (backend or "torchrun").strip().lower()
-        if mode not in ("torchrun", "deepspeed_zero3", "k8s_pytorchjob"):
-            raise ValueError("Unsupported distributed backend. Choose: torchrun, deepspeed_zero3, k8s_pytorchjob.")
+        if mode not in cls.SUPPORTED_BACKENDS:
+            raise ValueError(
+                "Unsupported distributed backend. Choose: "
+                + ", ".join(cls.SUPPORTED_BACKENDS)
+                + "."
+            )
         clean_model = str(model_name or "").strip()
         clean_ds = str(dataset_path or "").strip()
         clean_out = str(output_dir or "").strip()
         clean_host = str(master_addr or "").strip()
         clean_img = str(image or "").strip()
         clean_ns = str(namespace or "evonet-ai").strip()
+        clean_accel = str(accelerator_type or "nvidia").strip().lower()
 
-        for lbl, val in (("model_name", clean_model), ("dataset_path", clean_ds), ("output_dir", clean_out), ("image", clean_img)):
+        for lbl, val in (
+            ("model_name", clean_model),
+            ("dataset_path", clean_ds),
+            ("output_dir", clean_out),
+            ("image", clean_img),
+            ("accelerator_type", clean_accel),
+        ):
             if not val or not _SAFE_ID_RE.match(val) or ".." in val:
                 raise ValueError(f"Unsafe or invalid {lbl}: '{val}'")
         if not clean_host or not _SAFE_HOST_RE.match(clean_host):
             raise ValueError(f"Invalid master_addr hostname: '{clean_host}'")
         if not _SAFE_HOST_RE.match(clean_ns):
             raise ValueError(f"Invalid Kubernetes namespace: '{clean_ns}'")
+
+        accel_backend = (
+            AcceleratorBackend.TPU_XLA
+            if mode in ("k8s_tpu_jobset", "jax_maxtext_tpu")
+            else normalize_backend(clean_accel)
+        )
+        k8s_resource_key = k8s_resource_for_accelerator(accel_backend.value)
+        if not k8s_resource_key and accel_backend != AcceleratorBackend.CPU:
+            k8s_resource_key = "nvidia.com/gpu"
 
         nnodes = max(1, min(int(num_nodes), 64))
         nproc = max(1, min(int(gpus_per_node), 16))
@@ -804,16 +1011,53 @@ class DistributedTrainingLauncher:
                 "--rdzv_backend=c10d",
                 f"--rdzv_endpoint={clean_host}:{mport}",
                 "-m",
-                "vietnamese_ai.training.distributed_cli",
+                cls.CLI_MODULE,
                 "--model",
                 clean_model,
                 "--dataset",
                 clean_ds,
                 "--output-dir",
                 clean_out,
+                "--backend",
+                accel_backend.value,
             ]
             return {
                 "backend": mode,
+                "accelerator_type": clean_accel,
+                "accelerator_backend": accel_backend.value,
+                "k8s_resource_key": k8s_resource_key,
+                "num_nodes": nnodes,
+                "gpus_per_node": nproc,
+                "total_gpus": total_gpus,
+                "command": cmd,
+                "shell_preview": " ".join(cmd),
+            }
+
+        if mode == "accelerate_fsdp":
+            cmd = [
+                "accelerate",
+                "launch",
+                f"--num_machines={nnodes}",
+                f"--num_processes={total_gpus}",
+                f"--main_process_ip={clean_host}",
+                f"--main_process_port={mport}",
+                "--use_fsdp",
+                "-m",
+                cls.CLI_MODULE,
+                "--model",
+                clean_model,
+                "--dataset",
+                clean_ds,
+                "--output-dir",
+                clean_out,
+                "--backend",
+                accel_backend.value,
+            ]
+            return {
+                "backend": mode,
+                "accelerator_type": clean_accel,
+                "accelerator_backend": accel_backend.value,
+                "k8s_resource_key": k8s_resource_key,
                 "num_nodes": nnodes,
                 "gpus_per_node": nproc,
                 "total_gpus": total_gpus,
@@ -829,7 +1073,7 @@ class DistributedTrainingLauncher:
                 f"--master_addr={clean_host}",
                 f"--master_port={mport}",
                 "-m",
-                "vietnamese_ai.training.distributed_cli",
+                cls.CLI_MODULE,
                 "--model",
                 clean_model,
                 "--dataset",
@@ -838,9 +1082,14 @@ class DistributedTrainingLauncher:
                 clean_out,
                 "--deepspeed",
                 "ds_zero3_config.json",
+                "--backend",
+                accel_backend.value,
             ]
             return {
                 "backend": mode,
+                "accelerator_type": clean_accel,
+                "accelerator_backend": accel_backend.value,
+                "k8s_resource_key": k8s_resource_key,
                 "num_nodes": nnodes,
                 "gpus_per_node": nproc,
                 "total_gpus": total_gpus,
@@ -849,29 +1098,169 @@ class DistributedTrainingLauncher:
                 "deepspeed_config": zero3_cfg,
             }
 
-        # Kubeflow Training Operator PyTorchJob v1 manifest
+        if mode == "jax_maxtext_tpu":
+            run_slug = re.sub(r"[^a-z0-9_-]", "_", f"evonet_maxtext_{uuid.uuid4().hex[:6]}")
+            maxtext_cfg = {
+                "run_name": run_slug,
+                "model_name": clean_model,
+                "dataset_path": clean_ds,
+                "base_output_directory": clean_out,
+                "dtype": "bfloat16",
+                "weight_dtype": "bfloat16",
+                "per_device_batch_size": 2,
+                "max_target_length": 2048,
+                "packing": True,
+                "ici_fsdp_parallelism": nproc,
+                "ici_tensor_parallelism": 1,
+                "dcn_data_parallelism": nnodes,
+                "enable_checkpointing": True,
+                "remat_policy": "minimal",
+                "attention": "flash",
+            }
+            cmd = [
+                "python3",
+                "-m",
+                "MaxText.train",
+                "MaxText/configs/base.yml",
+                f"run_name={run_slug}",
+                f"base_output_directory={clean_out}",
+                f"dataset_path={clean_ds}",
+                "dtype=bfloat16",
+                "weight_dtype=bfloat16",
+                "packing=true",
+                f"ici_fsdp_parallelism={nproc}",
+                f"dcn_data_parallelism={nnodes}",
+            ]
+            return {
+                "backend": mode,
+                "accelerator_type": "tpu",
+                "accelerator_backend": AcceleratorBackend.TPU_XLA.value,
+                "k8s_resource_key": "google.com/tpu",
+                "num_nodes": nnodes,
+                "gpus_per_node": nproc,
+                "total_gpus": total_gpus,
+                "command": cmd,
+                "shell_preview": " ".join(cmd),
+                "maxtext_config": maxtext_cfg,
+                "tunix_note": "For RLHF/GRPO/DPO on large JAX TPU Pod Slices, load the same BF16 Orbax checkpoint with Google Tunix.",
+            }
+
+        if mode == "k8s_tpu_jobset":
+            job_slug = re.sub(r"[^a-z0-9-]", "-", f"evonet-tpu-{uuid.uuid4().hex[:6]}")
+            tpu_container = {
+                "name": "evonet-tpu-trainer",
+                "image": clean_img,
+                "command": [
+                    "python",
+                    "-m",
+                    cls.CLI_MODULE,
+                    "--model",
+                    clean_model,
+                    "--dataset",
+                    clean_ds,
+                    "--output-dir",
+                    clean_out,
+                    "--backend",
+                    "tpu_xla",
+                    "--tpu-fsdp",
+                ],
+                "env": [
+                    {"name": "PJRT_DEVICE", "value": "TPU"},
+                    {"name": "XLA_USE_BF16", "value": "1"},
+                    {"name": "EVONET_ACCELERATOR_BACKEND", "value": "tpu_xla"},
+                ],
+                "resources": {
+                    "limits": {"google.com/tpu": nproc},
+                    "requests": {"google.com/tpu": nproc},
+                },
+                "envFrom": [{"secretRef": {"name": "evonet-studio-secrets"}}],
+            }
+            manifest = {
+                "apiVersion": "jobset.x-k8s.io/v1alpha2",
+                "kind": "JobSet",
+                "metadata": {"name": job_slug, "namespace": clean_ns},
+                "spec": {
+                    "replicatedJobs": [
+                        {
+                            "name": "tpu-slice",
+                            "replicas": 1,
+                            "template": {
+                                "spec": {
+                                    "parallelism": nnodes,
+                                    "completions": nnodes,
+                                    "completionMode": "Indexed",
+                                    "template": {
+                                        "spec": {
+                                            "restartPolicy": "OnFailure",
+                                            "containers": [tpu_container],
+                                        }
+                                    },
+                                }
+                            },
+                        }
+                    ]
+                },
+            }
+            return {
+                "backend": mode,
+                "accelerator_type": "tpu",
+                "accelerator_backend": AcceleratorBackend.TPU_XLA.value,
+                "k8s_resource_key": "google.com/tpu",
+                "num_nodes": nnodes,
+                "gpus_per_node": nproc,
+                "total_gpus": total_gpus,
+                "manifest": manifest,
+            }
+
+        # Kubeflow Training Operator PyTorchJob v1 manifest (multi-vendor GPU/accelerator aware)
         job_slug = re.sub(r"[^a-z0-9-]", "-", f"evonet-train-{uuid.uuid4().hex[:6]}")
         worker_replicas = max(0, nnodes - 1)
-        pod_container = {
-            "name": "pytorch",
-            "image": clean_img,
-            "command": [
+        if accel_backend in (AcceleratorBackend.CUDA, AcceleratorBackend.ROCM):
+            launcher_cmd = [
                 "deepspeed",
                 f"--num_nodes={nnodes}",
                 f"--num_gpus={nproc}",
                 "-m",
-                "vietnamese_ai.training.distributed_cli",
+                cls.CLI_MODULE,
                 "--model",
                 clean_model,
                 "--dataset",
                 clean_ds,
                 "--output-dir",
                 clean_out,
-            ],
-            "resources": {
-                "limits": {"nvidia.com/gpu": nproc},
-                "requests": {"nvidia.com/gpu": nproc},
-            },
+                "--backend",
+                accel_backend.value,
+            ]
+        else:
+            launcher_cmd = [
+                "torchrun",
+                f"--nnodes={nnodes}",
+                f"--nproc_per_node={nproc}",
+                "-m",
+                cls.CLI_MODULE,
+                "--model",
+                clean_model,
+                "--dataset",
+                clean_ds,
+                "--output-dir",
+                clean_out,
+                "--backend",
+                accel_backend.value,
+            ]
+
+        resources_block: Dict[str, Any] = (
+            {
+                "limits": {k8s_resource_key: nproc},
+                "requests": {k8s_resource_key: nproc},
+            }
+            if k8s_resource_key
+            else {"limits": {"cpu": str(nproc * 4)}, "requests": {"cpu": str(nproc * 2)}}
+        )
+        pod_container = {
+            "name": "pytorch",
+            "image": clean_img,
+            "command": launcher_cmd,
+            "resources": resources_block,
             "envFrom": [{"secretRef": {"name": "evonet-studio-secrets"}}],
         }
         pytorch_specs: Dict[str, Any] = {
@@ -895,6 +1284,9 @@ class DistributedTrainingLauncher:
         }
         return {
             "backend": mode,
+            "accelerator_type": clean_accel,
+            "accelerator_backend": accel_backend.value,
+            "k8s_resource_key": k8s_resource_key,
             "num_nodes": nnodes,
             "gpus_per_node": nproc,
             "total_gpus": total_gpus,
@@ -907,7 +1299,7 @@ class DistributedTrainingLauncher:
 # 6. Unified Cluster Runtime Facade
 # ---------------------------------------------------------------------------
 class ClusterRuntime:
-    """Coordinates State, Coordination, Artifact Storage, and Vector backends seamlessly across Tier 1–3."""
+    """Coordinates State, Coordination, Artifact Storage, Vector, and Compute Queue backends seamlessly across Tier 1–3."""
 
     def __init__(
         self,
@@ -916,17 +1308,24 @@ class ClusterRuntime:
         coord: Any,
         storage: Any,
         vector: Any,
+        queue: Optional[Any] = None,
+        worker_role: Optional[str] = None,
     ) -> None:
         self.state = state
         self.coord = coord
         self.storage = storage
         self.vector = vector
+        self.queue = queue
+        self.worker_role = (worker_role or os.environ.get("EVONET_WORKER_ROLE", "all")).strip().lower() or "all"
 
     def status_summary(self) -> Dict[str, Any]:
+        from evonet_studio.core.ed25519_license import detect_cloud_cluster_identity
+
         st = self.state.status()
         co = self.coord.status()
         ar = self.storage.status()
         vc = self.vector.status()
+        qu = self.queue.status() if self.queue is not None else {"backend": "none", "shared_multi_pod": False}
         ha_ready = bool(
             self.state.is_cluster_shared()
             and self.coord.is_cluster_shared()
@@ -936,24 +1335,43 @@ class ClusterRuntime:
         tier_mode = "tier3_ha_cluster" if ha_ready else ("hybrid_cluster" if any(
             x.is_cluster_shared() for x in (self.state, self.coord, self.storage, self.vector)
         ) else "single_node_zero_config")
+        cloud_id = dict(detect_cloud_cluster_identity())
+        # Never expose cluster token SHA-256 digest over HTTP status endpoints (prevents offline brute-force)
+        cloud_id.pop("cluster_token_sha256", None)
         return {
             "mode": tier_mode,
+            "worker_role": self.worker_role,
             "ha_multi_pod_ready": ha_ready,
             "state_backend": st,
             "coord_backend": co,
             "artifact_storage": ar,
             "vector_backend": vc,
+            "compute_queue": qu,
+            "cloud_identity": cloud_id,
+            "wired_subsystems": {
+                "gateway_rate_limit": bool(self.coord.is_cluster_shared()),
+                "gateway_totp_replay": bool(self.coord.is_cluster_shared()),
+                "gateway_semantic_cache": bool(self.coord.is_cluster_shared()),
+                "gateway_quota_and_audit": bool(self.state.is_cluster_shared()),
+                "rag_vector_store": bool(self.vector.is_cluster_shared()),
+                "artifact_storage": bool(self.storage.is_cluster_shared()),
+                "distributed_compute_queue": bool(self.queue is not None and self.queue.is_cluster_shared()),
+            },
             "unlock_ha_env_vars": [
                 "EVONET_DATABASE_URL",
                 "EVONET_REDIS_URL",
                 "EVONET_VECTOR_BACKEND=qdrant|pgvector",
                 "EVONET_S3_BUCKET",
+                "EVONET_WORKER_ROLE=api_only|compute_worker|gpu_training|tpu_training",
+                "EVONET_CLUSTER_TOKEN",
             ],
         }
 
 
 def build_cluster_runtime(data_dir: Path) -> ClusterRuntime:
     """Instantiate cluster backends from environment variables (defaults to 100% Zero-Config local single-node)."""
+    from evonet_studio.workers.compute_queue import RedisComputeQueue, SQLiteComputeQueue
+
     db_url = os.environ.get("EVONET_DATABASE_URL", "").strip()
     redis_url = os.environ.get("EVONET_REDIS_URL", "").strip()
     s3_bucket = os.environ.get("EVONET_S3_BUCKET", "").strip()
@@ -961,6 +1379,7 @@ def build_cluster_runtime(data_dir: Path) -> ClusterRuntime:
     vec_mode = os.environ.get("EVONET_VECTOR_BACKEND", "vaidb").strip().lower()
     qdrant_url = os.environ.get("EVONET_QDRANT_URL", "http://127.0.0.1:6333").strip()
     qdrant_key = os.environ.get("EVONET_QDRANT_API_KEY", "").strip()
+    worker_role = os.environ.get("EVONET_WORKER_ROLE", "all").strip().lower() or "all"
 
     state: Any = PostgresStateBackend(db_url, auto_init=False) if db_url.startswith(("postgres://", "postgresql://")) else SQLiteLocalStateBackend(data_dir)
     coord: Any = RedisCoordBackend(redis_url) if redis_url.startswith(("redis://", "rediss://")) else InMemoryCoordBackend()
@@ -976,4 +1395,17 @@ def build_cluster_runtime(data_dir: Path) -> ClusterRuntime:
     else:
         vector = LocalVAIDBVectorBackend()
 
-    return ClusterRuntime(state=state, coord=coord, storage=storage, vector=vector)
+    queue: Any = (
+        RedisComputeQueue(redis_url)
+        if redis_url.startswith(("redis://", "rediss://"))
+        else SQLiteComputeQueue(Path(data_dir) / "compute_queue.db")
+    )
+
+    return ClusterRuntime(
+        state=state,
+        coord=coord,
+        storage=storage,
+        vector=vector,
+        queue=queue,
+        worker_role=worker_role,
+    )

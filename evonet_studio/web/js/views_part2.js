@@ -18,101 +18,34 @@ import {
   uiConfirm,
   uiPrompt,
   withToastError,
-} from "./api.js?v=2.11";
-import { renderRag as _renderRag } from "./views_rag.js?v=2.11";
+} from "./api.js?v=3.0";
+import { renderRag as _renderRag } from "./views_rag.js?v=3.0";
 
 export async function renderRag(root, opts = { citation_verification: true }) {
   return _renderRag(root, opts);
 }
 
 // =========================================================================
-// VIEW 5: CHAT/EDGE, AGENTS/SWARM, WORKFLOW DAG, ARENA & FLYWHEEL
+// VIEW 5: AGENTS, SWARM, WORKFLOW DAG, PROMPT LIBRARY, ARENA & FLYWHEEL
+// (Chat UI consolidated into Unified AI Workspace on #playground / #workspace)
 // =========================================================================
 export async function renderAgents(root) {
   root.innerHTML = `
+    <div class="ag-workspace-banner">
+      <div>
+        <strong>💬 Trò chuyện AI, RAG .vaidb, MCP Tools &amp; Workspaces DPO</strong> đã được hợp nhất vào một giao diện hiện đại duy nhất.
+      </div>
+      <button type="button" class="btn btn-sm btn-ok" id="btn-ag-open-workspace">💬 Mở AI Workspace →</button>
+    </div>
+
     <div class="subtabs">
-      <button class="subtab-btn active" data-sub="chat">💬 Chat &amp; Edge Inference</button>
-      <button class="subtab-btn" data-sub="prompts">📚 Thư viện Prompt</button>
-      <button class="subtab-btn" data-sub="swarm">🐝 Auto-Prompt &amp; Swarm</button>
+      <button class="subtab-btn active" data-sub="swarm">🐝 Auto-Prompt &amp; Swarm</button>
       <button class="subtab-btn" data-sub="dag">🏗️ Workflow DAG Builder</button>
+      <button class="subtab-btn" data-sub="prompts">📚 Thư viện Prompt</button>
       <button class="subtab-btn" data-sub="arena">⚔️ LLM Arena &amp; Data Flywheel</button>
     </div>
 
-    <div class="subpanel active" id="sub-chat">
-      <div class="chat-layout">
-        <aside class="card chat-sidebar">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;margin-bottom:0.65rem;">
-            <strong style="font-size:0.86rem;">💬 Lịch sử Chat</strong>
-            <button type="button" class="btn btn-sm btn-ok" id="btn-ch-new-sess">➕ Mới</button>
-          </div>
-          <div id="ch-sessions-list" class="chat-sess-list">
-            <div class="subtitle" style="font-size:0.78rem;">Đang tải lịch sử...</div>
-          </div>
-        </aside>
-
-        <div class="card chat-main" style="margin-bottom:0;">
-          <h3 style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-            <span>🔌 Trò chuyện AI &amp; Suy luận (Streaming • Markdown • RAG)</span>
-            <span class="chip chip-info" id="ch-loaded-badge">Đang dùng: Edge Default</span>
-          </h3>
-          <div class="form-row" style="grid-template-columns: 1.2fr 1.2fr 1.1fr 1fr auto;">
-            <div>
-              <label>Backend</label>
-              <select id="ch-backend">
-                <option value="edge">vietnamese-ai Edge Zero-GPU</option>
-                <option value="ollama">Local Ollama (Stream)</option>
-                <option value="vllm">Local vLLM (OpenAI Stream)</option>
-                <option value="gemini">Google Gemini (Stream)</option>
-                <option value="openai">OpenAI (Stream)</option>
-                <option value="transformers">HuggingFace Transformers</option>
-              </select>
-            </div>
-            <div><label>Model Path / ID</label><input type="text" id="ch-model" value="micro-core-edge" /></div>
-            <div><label>Base URL (tùy chọn)</label><input type="text" id="ch-baseurl" placeholder="VD: http://localhost:11434" /></div>
-            <div><label>API Key (lưu an toàn)</label><input type="password" id="ch-key" placeholder="Để trống nếu đã lưu..." /></div>
-            <div style="display:flex;align-items:flex-end;"><button type="button" class="btn" id="btn-ch-load">🔌 Lưu &amp; Kết nối</button></div>
-          </div>
-
-          <div class="check-row" style="margin-top:0.2rem;margin-bottom:0.55rem;align-items:center;">
-            <label class="check-label"><input type="checkbox" id="ch-memgpt" /> 🧠 MemGPT</label>
-            <label class="check-label"><input type="checkbox" id="ch-rag" /> 📚 RAG Chung</label>
-            <div id="ch-tenant-wrap" style="display:none;align-items:center;gap:0.35rem;">
-              <span style="font-size:0.79rem;color:#c4b5fd;font-weight:600;">🏢 Tenant RAG:</span>
-              <select id="ch-tenant-select" style="width:auto;margin:0;padding:0.28rem 0.55rem;font-size:0.79rem;">
-                <option value="">-- Không dùng Tenant RAG --</option>
-              </select>
-            </div>
-            <label class="check-label"><input type="checkbox" id="ch-speed" checked /> ⚡ Tokens/sec</label>
-          </div>
-
-          <details class="ent-disclosure" style="margin-top:0;margin-bottom:0.65rem;">
-            <summary>⚙️ System Prompt, Temperature &amp; Max Tokens</summary>
-            <div class="ent-disclosure-body">
-              <div class="field">
-                <label>System Prompt (Áp dụng cho mọi câu trả lời trong phiên)</label>
-                <textarea id="ch-sysprompt" rows="2" placeholder="VD: Bạn là chuyên gia phân tích dữ liệu tiếng Việt, trả lời ngắn gọn bằng Markdown..."></textarea>
-              </div>
-              <div class="form-row" style="grid-template-columns: 1fr 1fr auto;">
-                <div><label>Temperature (0.0 - 2.0)</label><input type="number" id="ch-temp" value="0.7" min="0" max="2" step="0.1" /></div>
-                <div><label>Max Tokens</label><input type="number" id="ch-maxtok" value="512" min="32" max="8192" step="64" /></div>
-                <div style="display:flex;align-items:flex-end;"><button type="button" class="btn btn-sm btn-outline" id="btn-ch-save-params">💾 Lưu tham số</button></div>
-              </div>
-            </div>
-          </details>
-
-          <div class="chat-box" id="ch-box" style="height:370px;">
-            <div class="msg msg-bot">Xin chào! Hãy nhập câu hỏi để trò chuyện trực tiếp với SSE Streaming, hỗ trợ Markdown, Copy Code &amp; Trích dẫn nguồn RAG.</div>
-          </div>
-
-          <div class="form-row" style="grid-template-columns: 1fr auto;margin-top:0.55rem;align-items:end;">
-            <textarea id="ch-input" rows="2" placeholder="Nhập tin nhắn (Enter để gửi, Shift+Enter xuống dòng)..." style="margin:0;resize:vertical;"></textarea>
-            <button type="button" class="btn btn-ok" id="btn-ch-send" style="height:100%;min-height:42px;">🚀 Gửi</button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="subpanel" id="sub-swarm">
+    <div class="subpanel active" id="sub-swarm">
       <div class="grid-2">
         <div class="card">
           <h3>✨ Auto-Prompt Optimizer (MauPrompt)</h3>
@@ -399,11 +332,13 @@ export async function renderAgents(root) {
         btn.onclick = () => {
           const p = byId[btn.dataset.id];
           if (!p) return;
-          root.querySelector("#ch-sysprompt").value = p.system_prompt || "";
-          if (p.starter_message) root.querySelector("#ch-input").value = p.starter_message;
-          const chatTabBtn = root.querySelector('.subtab-btn[data-sub="chat"]');
-          if (chatTabBtn) chatTabBtn.click();
-          toast(`Đã nạp Prompt '${p.title}' vào Chat Studio!`, "ok");
+          if (window.evoUI && typeof window.evoUI.setPendingWorkspaceIntent === "function") {
+            window.evoUI.setPendingWorkspaceIntent({ prompt: p });
+          }
+          toast(`Đã nạp Prompt '${p.title}' vào AI Workspace!`, "ok");
+          if (window.evoApp && typeof window.evoApp.navigate === "function") {
+            window.evoApp.navigate("playground");
+          }
         };
       });
       listEl.querySelectorAll(".btn-prm-del").forEach((btn) => {
@@ -440,368 +375,14 @@ export async function renderAgents(root) {
   });
   loadPromptLibrary();
 
-  // Chat (Persistent Sessions + Saved Provider Config + Markdown + Tenant RAG + Citations + DPO Feedback)
-  let history = [];
-  let activeChatId = "";
-  let chatInFlight = false;
-  let chatAbortController = null;
-
-  const appendRenderedBotBubble = (box, text, citations = [], metaLabel = "", msgIndex = -1, existingRating = "") => {
-    const botDiv = document.createElement("div");
-    botDiv.className = "msg msg-bot";
-    const copyB64 = btoa(unescape(encodeURIComponent(String(text || ""))));
-    const rateHtml =
-      activeChatId && msgIndex >= 0
-        ? `<button type="button" class="btn btn-sm btn-outline btn-ch-rate" data-rate="up" ${existingRating === "up" ? 'style="border-color:var(--ok);color:var(--ok);"' : ""}>👍 Tốt</button>
-           <button type="button" class="btn btn-sm btn-outline btn-ch-rate" data-rate="down" ${existingRating === "down" ? 'style="border-color:var(--danger);color:var(--danger);"' : ""}>👎 Sửa (DPO)</button>`
-        : "";
-    botDiv.innerHTML = `
-      ${renderMarkdown(text || "")}
-      ${renderCitationsHtml(citations)}
-      <div class="msg-actions" style="margin-top:0.45rem;">
-        <button type="button" class="btn btn-sm btn-outline btn-copy-bot-msg" data-b64="${copyB64}">📋 Copy</button>
-        ${rateHtml}
-        ${metaLabel ? `<span class="subtitle" style="font-size:0.72rem;">${esc(metaLabel)}</span>` : ""}
-      </div>
-      <div class="ch-dpo-fix-wrap" style="display:none;margin-top:0.4rem;">
-        <textarea class="ch-dpo-fix-in" rows="2" placeholder="Nhập câu trả lời chuẩn để nạp cặp DPO vào Flywheel..."></textarea>
-        <button type="button" class="btn btn-sm btn-ok btn-ch-dpo-save" style="margin-top:0.3rem;">💾 Lưu sửa vào DPO</button>
-      </div>
-    `;
-    bindMarkdownCopyButtons(botDiv);
-    const cpBtn = botDiv.querySelector(".btn-copy-bot-msg");
-    if (cpBtn) {
-      cpBtn.onclick = () => copyText(decodeURIComponent(escape(atob(cpBtn.dataset.b64 || ""))), "Phản hồi AI");
-    }
-    const fixWrap = botDiv.querySelector(".ch-dpo-fix-wrap");
-    botDiv.querySelectorAll(".btn-ch-rate").forEach((rb) => {
-      rb.onclick = async () => {
-        if (!activeChatId || msgIndex < 0) return;
-        const rate = rb.dataset.rate;
-        if (rate === "down" && fixWrap) {
-          fixWrap.style.display = fixWrap.style.display === "none" ? "block" : "none";
-          return;
-        }
-        try {
-          await apiPost(`/api/chat/sessions/${encodeURIComponent(activeChatId)}/feedback`, {
-            message_index: msgIndex,
-            rating: rate,
-          });
-          toast("Đã ghi nhận đánh giá 👍 vào phiên Chat!", "ok");
-        } catch (e) {
-          toast(e.message, "error");
-        }
-      };
-    });
-    const saveFixBtn = botDiv.querySelector(".btn-ch-dpo-save");
-    if (saveFixBtn && fixWrap) {
-      saveFixBtn.onclick = async () => {
-        const corr = (fixWrap.querySelector(".ch-dpo-fix-in")?.value || "").trim();
-        if (!corr) return toast("Nhập câu trả lời chuẩn trước khi lưu DPO!", "warn");
-        try {
-          await apiPost(`/api/chat/sessions/${encodeURIComponent(activeChatId)}/feedback`, {
-            message_index: msgIndex,
-            rating: "down",
-            corrected_answer: corr,
-          });
-          fixWrap.style.display = "none";
-          toast("✅ Đã lưu cặp sửa DPO (xuất được từ mục Workspaces → Export DPO)!", "ok");
-        } catch (e) {
-          toast(e.message, "error");
-        }
-      };
-    }
-    box.appendChild(botDiv);
-    return botDiv;
-  };
-
-  const renderChatMessagesBox = (msgs) => {
-    const box = root.querySelector("#ch-box");
-    if (!msgs || !msgs.length) {
-      box.innerHTML = `<div class="msg msg-bot">Phiên trò chuyện mới sẵn sàng! Hỗ trợ Markdown, highlight code, Copy nhanh &amp; trích dẫn nguồn RAG.</div>`;
-      return;
-    }
-    box.innerHTML = "";
-    msgs.forEach((m, idx) => {
-      if (m.role === "user") {
-        const uDiv = document.createElement("div");
-        uDiv.className = "msg msg-user";
-        uDiv.textContent = m.content || "";
-        box.appendChild(uDiv);
-      } else {
-        appendRenderedBotBubble(box, m.content || "", m.citations || [], m.model || "", idx, m.rating || "");
+  const openWsBtn = root.querySelector("#btn-ag-open-workspace");
+  if (openWsBtn) {
+    openWsBtn.onclick = () => {
+      if (window.evoApp && typeof window.evoApp.navigate === "function") {
+        window.evoApp.navigate("playground");
       }
-    });
-    box.scrollTop = box.scrollHeight;
-  };
-
-  const loadChatSessionsList = async () => {
-    const listEl = root.querySelector("#ch-sessions-list");
-    if (!listEl) return;
-    try {
-      const r = await apiGet("/api/chat/sessions");
-      const sessions = r.sessions || [];
-      if (!sessions.length) {
-        listEl.innerHTML = `<div class="subtitle" style="font-size:0.78rem;padding:0.4rem 0;">Chưa có cuộc trò chuyện lưu trữ. Gửi tin nhắn hoặc bấm <strong>➕ Mới</strong>.</div>`;
-        return;
-      }
-      listEl.innerHTML = sessions
-        .map(
-          (s) => `<div class="chat-sess-item ${s.chat_id === activeChatId ? "active" : ""}" data-cid="${esc(s.chat_id)}">
-            <div class="chat-sess-title" title="${esc(s.title)}">${esc(s.title)}</div>
-            <div style="display:flex;align-items:center;gap:0.35rem;">
-              <span class="subtitle" style="font-size:0.7rem;">${esc(s.message_count || 0)} tin</span>
-              <button type="button" class="btn-del-chat-sess" data-cid="${esc(s.chat_id)}" title="Xóa cuộc trò chuyện">✕</button>
-            </div>
-          </div>`
-        )
-        .join("");
-
-      listEl.querySelectorAll(".chat-sess-item").forEach((el) => {
-        el.onclick = async (ev) => {
-          if (ev.target && ev.target.classList.contains("btn-del-chat-sess")) return;
-          const cid = el.dataset.cid;
-          try {
-            const sr = await apiGet(`/api/chat/sessions/${encodeURIComponent(cid)}`);
-            const sess = sr.session || {};
-            activeChatId = cid;
-            history = (sess.messages || []).map((m) => ({ role: m.role, content: m.content }));
-            root.querySelector("#ch-sysprompt").value = sess.system_prompt || "";
-            const tenSel = root.querySelector("#ch-tenant-select");
-            if (tenSel && sess.tenant_id !== undefined) {
-              tenSel.value = sess.tenant_id || "";
-              tenSel.dataset.prevTenant = tenSel.value;
-            }
-            renderChatMessagesBox(sess.messages || []);
-            await loadChatSessionsList();
-          } catch (e) {
-            toast(e.message, "error");
-          }
-        };
-      });
-
-      listEl.querySelectorAll(".btn-del-chat-sess").forEach((btn) => {
-        btn.onclick = async (ev) => {
-          ev.stopPropagation();
-          const cid = btn.dataset.cid;
-          try {
-            await apiDelete(`/api/chat/sessions/${encodeURIComponent(cid)}`);
-            if (activeChatId === cid) {
-              activeChatId = "";
-              history = [];
-              renderChatMessagesBox([]);
-            }
-            await loadChatSessionsList();
-          } catch (e) {
-            toast(e.message, "error");
-          }
-        };
-      });
-    } catch (_) {}
-  };
-
-  const createFreshChatSession = async () => {
-    const res = await apiPost("/api/chat/sessions", {
-      title: "Cuộc trò chuyện mới",
-      system_prompt: root.querySelector("#ch-sysprompt").value.trim(),
-      tenant_id: root.querySelector("#ch-tenant-select")?.value || "",
-    });
-    activeChatId = (res.session && res.session.chat_id) || "";
-    history = [];
-    renderChatMessagesBox([]);
-    await loadChatSessionsList();
-    return activeChatId;
-  };
-
-  root.querySelector("#btn-ch-new-sess").onclick = withToastError(async () => {
-    await createFreshChatSession();
-    toast("Đã tạo cuộc trò chuyện mới!", "ok");
-  });
-
-  // Load saved Chat Provider Config & Enterprise Tenants before returning so afterRender deep-links never race!
-  try {
-    const r = await apiGet("/api/chat/config");
-    const cfg = r.config || {};
-    if (cfg.backend) root.querySelector("#ch-backend").value = cfg.backend;
-    if (cfg.model_path) root.querySelector("#ch-model").value = cfg.model_path;
-    if (cfg.base_url) root.querySelector("#ch-baseurl").value = cfg.base_url;
-    if (cfg.system_prompt) root.querySelector("#ch-sysprompt").value = cfg.system_prompt;
-    if (cfg.temperature != null) root.querySelector("#ch-temp").value = cfg.temperature;
-    if (cfg.max_tokens != null) root.querySelector("#ch-maxtok").value = cfg.max_tokens;
-    if (cfg.has_api_key) {
-      root.querySelector("#ch-key").placeholder = `Đã lưu (${cfg.api_key_masked || "****"}) — để trống để giữ nguyên`;
-    }
-    if (r.loaded && r.loaded.backend && r.loaded.backend !== "none") {
-      root.querySelector("#ch-loaded-badge").textContent = `Đang dùng: ${r.loaded.backend} (${r.loaded.model || "edge"})`;
-    }
-  } catch (_) {}
-
-  if (window.evoEdition === "Enterprise") {
-    apiGet("/api/enterprise/my-tenants")
-      .then((r) => {
-        const list = r.tenants || [];
-        const wrap = root.querySelector("#ch-tenant-wrap");
-        const sel = root.querySelector("#ch-tenant-select");
-        if (wrap && sel) {
-          wrap.style.display = "inline-flex";
-          sel.innerHTML =
-            `<option value="">-- Không dùng Tenant RAG --</option>` +
-            list.map((t) => `<option value="${esc(t.tenant_id)}">🏢 ${esc(t.name)} (${esc(t.tenant_id)})</option>`).join("");
-          sel.dataset.prevTenant = sel.value || "";
-          // Prevent cross-tenant conversation history leakage when switching Tenant RAG mid-thread (H19)
-          sel.onchange = () => {
-            const nextTenant = sel.value || "";
-            const prevTenant = sel.dataset.prevTenant || "";
-            if (nextTenant !== prevTenant && history.length > 0) {
-              history = [];
-              activeChatId = "";
-              renderChatMessagesBox([]);
-              toast("Đã chuyển Tenant RAG — tự động mở luồng trò chuyện mới để tránh rò rỉ ngữ cảnh liên Tenant.", "info");
-            }
-            sel.dataset.prevTenant = nextTenant;
-          };
-        }
-      })
-      .catch(() => {});
+    };
   }
-
-  loadChatSessionsList();
-
-  root.querySelector("#btn-ch-load").onclick = withToastError(async () => {
-    const res = await apiPost("/api/chat/load", {
-      backend: root.querySelector("#ch-backend").value,
-      model_path: root.querySelector("#ch-model").value.trim(),
-      base_url: root.querySelector("#ch-baseurl").value.trim(),
-      api_key: root.querySelector("#ch-key").value,
-      save_config: true,
-      system_prompt: root.querySelector("#ch-sysprompt").value,
-      temperature: Number(root.querySelector("#ch-temp").value || 0.7),
-      max_tokens: Number(root.querySelector("#ch-maxtok").value || 512),
-    });
-    root.querySelector("#ch-loaded-badge").textContent = `Đang dùng: ${res.loaded.backend} (${res.loaded.model})`;
-    if (res.config && res.config.has_api_key) {
-      root.querySelector("#ch-key").value = "";
-      root.querySelector("#ch-key").placeholder = `Đã lưu (${res.config.api_key_masked || "****"}) — để trống để giữ nguyên`;
-    }
-    toast(res.status, "ok");
-  });
-
-  root.querySelector("#btn-ch-save-params").onclick = withToastError(async () => {
-    await apiPost("/api/chat/config", {
-      system_prompt: root.querySelector("#ch-sysprompt").value,
-      temperature: Number(root.querySelector("#ch-temp").value || 0.7),
-      max_tokens: Number(root.querySelector("#ch-maxtok").value || 512),
-    });
-    toast("Đã lưu System Prompt & tham số suy luận!", "ok");
-  });
-
-  const sendBtn = root.querySelector("#btn-ch-send");
-  const sendChat = async () => {
-    if (chatInFlight) {
-      if (chatAbortController) {
-        chatAbortController.abort();
-        toast("Đã dừng luồng suy luận!", "info");
-      }
-      return;
-    }
-    const input = root.querySelector("#ch-input");
-    const text = input.value.trim();
-    if (!text) return;
-    input.value = "";
-    chatInFlight = true;
-    chatAbortController = new AbortController();
-    if (sendBtn) sendBtn.textContent = "⏹️ Dừng";
-
-    if (!activeChatId) {
-      try {
-        await createFreshChatSession();
-      } catch (_) {}
-    }
-
-    const box = root.querySelector("#ch-box");
-    if (history.length === 0 && box.children.length === 1 && box.children[0].classList.contains("msg-bot")) {
-      box.innerHTML = "";
-    }
-    const uDiv = document.createElement("div");
-    uDiv.className = "msg msg-user";
-    uDiv.textContent = text;
-    box.appendChild(uDiv);
-
-    const botDiv = document.createElement("div");
-    botDiv.className = "msg msg-bot";
-    botDiv.textContent = "Đang suy luận...";
-    box.appendChild(botDiv);
-    box.scrollTop = box.scrollHeight;
-
-    let finalReply = "";
-    let finalCitations = [];
-    let finalModelLabel = "";
-    const selectedTenant = root.querySelector("#ch-tenant-select")?.value || "";
-    try {
-      await streamPostSSE(
-        "/api/chat/stream",
-        {
-          message: text,
-          history,
-          enable_memgpt: root.querySelector("#ch-memgpt").checked,
-          enable_rag: root.querySelector("#ch-rag").checked,
-          show_speed: root.querySelector("#ch-speed").checked,
-          chat_id: activeChatId || null,
-          system_prompt: root.querySelector("#ch-sysprompt").value,
-          temperature: (() => {
-            const v = Number(root.querySelector("#ch-temp").value);
-            return Number.isFinite(v) ? v : 0.7;
-          })(),
-          max_tokens: Number(root.querySelector("#ch-maxtok").value || 512),
-          tenant_id: selectedTenant || null,
-        },
-        (ev, data) => {
-          if (ev === "token" && data) {
-            if (data.delta !== undefined) {
-              finalReply += String(data.delta);
-            } else if (data.text !== undefined) {
-              finalReply = String(data.text);
-            }
-            botDiv.innerHTML = renderMarkdown(finalReply);
-            box.scrollTop = box.scrollHeight;
-          } else if (ev === "done" && data) {
-            if (data.text !== undefined) finalReply = String(data.text);
-            finalCitations = Array.isArray(data.citations) ? data.citations : [];
-            finalModelLabel =
-              (data.model && (data.model.model || data.model.backend)) ||
-              (selectedTenant ? `Tenant: ${selectedTenant}` : "");
-            if (data.dlp_action && data.dlp_action !== "allow") {
-              finalModelLabel = `${finalModelLabel} • DLP: ${String(data.dlp_action).toUpperCase()}`.trim();
-            }
-          }
-        },
-        { signal: chatAbortController.signal }
-      );
-      const nextAssistantIdx = history.length + 1;
-      botDiv.remove();
-      appendRenderedBotBubble(box, finalReply, finalCitations, finalModelLabel, nextAssistantIdx);
-      box.scrollTop = box.scrollHeight;
-      history.push({ role: "user", content: text }, { role: "assistant", content: finalReply });
-      await loadChatSessionsList();
-    } catch (e) {
-      if (e?.name === "AbortError") {
-        botDiv.innerHTML = renderMarkdown(finalReply || "(Đã dừng bởi người dùng)");
-      } else {
-        botDiv.textContent = `Lỗi: ${e.message}`;
-      }
-    } finally {
-      chatInFlight = false;
-      chatAbortController = null;
-      if (sendBtn) sendBtn.textContent = "📤 Gửi";
-    }
-  };
-  sendBtn.onclick = sendChat;
-  root.querySelector("#ch-input").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      sendChat();
-    }
-  });
 
   // Optimizer, Swarm & Agent Tool-Calling Tuning
   apiGet("/api/training/models")
@@ -1985,9 +1566,24 @@ aider --model openai/${model}`;
 }
 
 // =========================================================================
-// VIEW 8: AI MODEL RUNNER & PLAYGROUND (HF Base / Fine-Tuned / LoRA / Ollama / Cloud)
+// VIEW 8: UNIFIED AI WORKSPACE (Preact+TS) + FULL MODEL RUNNER & LORA LAB
 // =========================================================================
 export async function renderPlayground(root) {
+  if (typeof window !== "undefined" && window.evoUI && typeof window.evoUI.mountUnifiedWorkspace === "function") {
+    window.evoUI.mountUnifiedWorkspace(root, {
+      toast,
+      uiConfirm,
+      uiPrompt,
+      downloadFile,
+      navigate: window.evoApp ? window.evoApp.navigate : undefined,
+      renderModelRunnerLab: _renderModelRunnerLab,
+    });
+    return;
+  }
+  return _renderModelRunnerLab(root);
+}
+
+async function _renderModelRunnerLab(root) {
   root.innerHTML = `
     <div class="hw-hero-strip" id="pg-hero-bar">
       <div style="min-width:0;">
@@ -2539,7 +2135,11 @@ export async function renderPlayground(root) {
 
   root.querySelector("#pg-hf-search").addEventListener("input", renderHfList);
   root.querySelector("#btn-pg-refresh").onclick = withToastError(refreshAll);
-  root.querySelector("#btn-pg-to-chat").onclick = () => window.evoApp && window.evoApp.navigate("agents");
+  root.querySelector("#btn-pg-to-chat").onclick = () => {
+    const unifiedTab = document.querySelector('#view-container .subtab-btn[data-sub="unified-chat"]');
+    if (unifiedTab) unifiedTab.click();
+    else if (window.evoApp) window.evoApp.navigate("playground");
+  };
   root.querySelector("#btn-pg-goto-train").onclick = () => window.evoApp && window.evoApp.navigate("training");
 
   root.querySelector("#btn-pg-unload").onclick = withToastError(async () => {

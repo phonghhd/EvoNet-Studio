@@ -1,0 +1,121 @@
+# ==============================================================================
+# EvoNet-Studio Enterprise — Dedicated AMD ROCm SME Stack (Gateway + vLLM-ROCm / Ollama-ROCm)
+# Runs on Linux servers with AMD Radeon RX 7900 XTX / Instinct MI210 / MI250 / MI300X GPUs
+# via /dev/kfd and /dev/dri passthrough (zero NVIDIA CUDA runtime required).
+#
+# Usage (vLLM-ROCm sidecar):
+#   docker compose -f deploy/docker/docker-compose.rocm-vllm.yml up -d
+# Usage (Ollama-ROCm sidecar):
+#   docker compose -f deploy/docker/docker-compose.rocm-vllm.yml --profile ollama up -d
+# ==============================================================================
+services:
+  evonet-enterprise:
+    image: ${EVONET_ENTERPRISE_IMAGE:-ghcr.io/phonghhd/evonet-enterprise:v2}
+    container_name: evonet-enterprise-gateway-rocm
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - EVONET_ENTERPRISE_PORT=8080
+      - EVONET_DATA_DIR=/app/data
+      - EVONET_LICENSE_FILE=/app/license/license.key
+      - EVONET_PORTAL_URL=${EVONET_PORTAL_URL:-https://evonet-studio-portal.founder-27e.workers.dev}
+      - EVONET_CRL_URL=${EVONET_CRL_URL:-https://evonet-studio-portal.founder-27e.workers.dev/api/licenses/crl}
+      - EVONET_ENFORCE_MONOTONIC_CLOCK=true
+      - EVONET_ADMIN_PASSWORD=${EVONET_ADMIN_PASSWORD:?Set EVONET_ADMIN_PASSWORD in .env}
+      - EVONET_MASTER_KEY=${EVONET_MASTER_KEY:-}
+      - EVONET_AUDIT_HMAC_KEY=${EVONET_AUDIT_HMAC_KEY:-}
+      - EVONET_METRICS_TOKEN=${EVONET_METRICS_TOKEN:-}
+    volumes:
+      - ./license:/app/license
+      - evonet_rocm_data:/app/data
+      - evonet_rocm_outputs:/app/outputs
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "25m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      - evonet-rocm-internal
+
+  vllm-rocm:
+    image: ${VLLM_ROCM_IMAGE:-rocm/vllm:latest}
+    container_name: evonet-vllm-rocm-engine
+    restart: unless-stopped
+    ipc: host
+    devices:
+      - "/dev/kfd:/dev/kfd"
+      - "/dev/dri:/dev/dri"
+    group_add:
+      - video
+    security_opt:
+      - seccomp=unconfined
+    command:
+      - "vllm"
+      - "serve"
+      - "${VLLM_MODEL:-Qwen/Qwen2.5-7B-Instruct}"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8000"
+      - "--max-model-len"
+      - "${VLLM_MAX_MODEL_LEN:-8192}"
+      - "--gpu-memory-utilization"
+      - "${VLLM_GPU_MEM_UTIL:-0.85}"
+      - "--dtype"
+      - "bfloat16"
+      - "--api-key"
+      - "${VLLM_INTERNAL_API_KEY:-evonet-vllm-local-key}"
+    environment:
+      - VLLM_TARGET_DEVICE=rocm
+      - HIP_VISIBLE_DEVICES=${ROCM_INFERENCE_GPU_ID:-0}
+      - ROCR_VISIBLE_DEVICES=${ROCM_INFERENCE_GPU_ID:-0}
+      - HUGGING_FACE_HUB_TOKEN=${HF_TOKEN:-}
+    volumes:
+      - hf_cache_rocm:/root/.cache/huggingface
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "25m"
+        max-file: "5"
+    networks:
+      - evonet-rocm-internal
+
+  ollama-rocm:
+    profiles: ["ollama"]
+    image: ollama/ollama:rocm
+    container_name: evonet-ollama-rocm-engine
+    restart: unless-stopped
+    devices:
+      - "/dev/kfd:/dev/kfd"
+      - "/dev/dri:/dev/dri"
+    group_add:
+      - video
+    environment:
+      - HIP_VISIBLE_DEVICES=${ROCM_INFERENCE_GPU_ID:-0}
+      - ROCR_VISIBLE_DEVICES=${ROCM_INFERENCE_GPU_ID:-0}
+    volumes:
+      - ollama_models_rocm:/root/.ollama
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "25m"
+        max-file: "5"
+    networks:
+      - evonet-rocm-internal
+
+volumes:
+  evonet_rocm_data:
+  evonet_rocm_outputs:
+  hf_cache_rocm:
+  ollama_models_rocm:
+
+networks:
+  evonet-rocm-internal:
+    driver: bridge

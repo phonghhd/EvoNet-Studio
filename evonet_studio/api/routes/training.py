@@ -230,6 +230,27 @@ def build_training_router(rctx: StudioRouteContext) -> APIRouter:
         e, b, lr = studio_engine.training.suggest_hyperparameters(safe_ds)
         return {"epochs": e, "batch_size": b, "learning_rate": lr}
 
+    @router.get("/api/training/backends")
+    def api_training_backends() -> Dict[str, Any]:
+        return studio_engine.training.get_training_backends()
+
+    @router.post("/api/training/validate-config")
+    def api_training_validate_config(req: ValidateTrainingConfigReq) -> Dict[str, Any]:
+        try:
+            return studio_engine.training.validate_training_config(
+                {
+                    "training_backend": req.training_backend,
+                    "accel_mode": req.accel_mode,
+                    "is_distributed": req.is_distributed,
+                    "is_bitnet": req.is_bitnet,
+                    "use_sequence_packing": req.use_sequence_packing,
+                },
+                accelerator_backend=req.accelerator_backend,
+                strict=req.strict,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
     @router.post("/api/training/estimate-vram")
     def api_estimate_vram(req: EstimateVramReq) -> Dict[str, Any]:
         return studio_engine.training.estimate_vram(
@@ -244,6 +265,8 @@ def build_training_router(rctx: StudioRouteContext) -> APIRouter:
             quant_4bit=req.quant_4bit,
             use_chunked_ce=req.use_chunked_ce,
             use_galore=req.use_galore,
+            accelerator_backend=req.accelerator_backend,
+            num_chips=req.num_chips,
         )
 
     @router.post("/api/training/template-preview")
@@ -289,35 +312,120 @@ def build_training_router(rctx: StudioRouteContext) -> APIRouter:
         safe_model = _guard_model_or_path(req.model_name)
         safe_ds = _guard_path(req.dataset_path) if req.dataset_path else ""
         safe_out = _guard_write_path(req.output_dir) if req.output_dir else str(studio_engine.config.outputs_dir / "evonet_model")
-        job = studio_engine.training.start_training_job(
-            model_name=safe_model,
-            dataset_path=safe_ds,
-            task=req.task,
-            epochs=req.epochs,
-            batch_size=req.batch_size,
-            learning_rate=req.learning_rate,
-            lora_rank=req.lora_rank,
-            lora_alpha=req.lora_alpha,
-            warmup_steps=req.warmup_steps,
-            max_seq_length=req.max_seq_length,
-            use_rslora=req.use_rslora,
-            use_dora=req.use_dora,
-            accel_mode=req.accel_mode,
-            beta=req.beta,
-            output_dir=safe_out,
-            offline_mode=req.offline_mode,
-            scan_data_defense=req.scan_data_defense,
-            is_vision=req.is_vision,
-            is_bitnet=req.is_bitnet,
-            is_distributed=req.is_distributed,
-            is_agent=req.is_agent,
-            tool_format=req.tool_format,
-            chat_template=req.chat_template,
-            train_on_responses_only=req.train_on_responses_only,
-            use_chunked_ce=req.use_chunked_ce,
-            use_sequence_packing=req.use_sequence_packing,
-            use_galore=req.use_galore,
-        )
+
+        # Strict Production Guard: never silently train on built-in 2-line sample data or toy vgpt2
+        if studio_engine.config.strict_production and not req.allow_sample_dataset:
+            if not safe_ds or not Path(safe_ds).is_file():
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "Chế độ Production (EVONET_STRICT_PRODUCTION=true) yêu cầu cung cấp file `dataset_path` thật "
+                        "tồn tại trong workspace — không tự train bằng dữ liệu mẫu built-in. "
+                        "Bật `allow_sample_dataset=true` nếu cố ý chạy thử nghiệm."
+                    ),
+                )
+            if safe_model.strip().lower() in ("vgpt2", "micro-core-edge"):
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"Chế độ Production không cho phép train mô hình demo '{safe_model}' mặc định — "
+                        "hãy chọn mô hình HuggingFace/local thật (VD: Qwen/Qwen3-8B) hoặc bật `allow_sample_dataset=true`."
+                    ),
+                )
+
+        # Tier 3 HA stateless API pod (`EVONET_WORKER_ROLE=api_only`): auto-dispatch to Distributed Compute Queue
+        if studio_engine.cluster.worker_role == "api_only" and studio_engine.cluster.queue is not None:
+            req_accel = str(req.target_accelerator or "auto").strip().lower()
+            if req_accel in ("", "auto"):
+                tb = str(req.training_backend or "auto").strip().lower()
+                if tb == "torch_xla_tpu":
+                    req_accel = "tpu_xla"
+                elif tb == "mlx_apple":
+                    req_accel = "mps"
+                elif tb == "unsloth_cuda":
+                    req_accel = "cuda"
+                else:
+                    req_accel = "any"
+            cluster_spec: Dict[str, Any] = {
+                "model_name": safe_model,
+                "dataset_path": safe_ds,
+                "output_dir": safe_out,
+                "experiments_dir": str(studio_engine.config.experiments_dir),
+                "task": req.task,
+                "epochs": req.epochs,
+                "batch_size": req.batch_size,
+                "learning_rate": req.learning_rate,
+                "lora_rank": req.lora_rank,
+                "lora_alpha": req.lora_alpha,
+                "warmup_steps": req.warmup_steps,
+                "max_seq_length": req.max_seq_length,
+                "use_rslora": req.use_rslora,
+                "use_dora": req.use_dora,
+                "accel_mode": req.accel_mode,
+                "beta": req.beta,
+                "use_offline": bool(req.offline_mode) if req.offline_mode is not None else studio_engine.config.offline_mode,
+                "scan_data_defense": req.scan_data_defense,
+                "is_vision": req.is_vision,
+                "is_bitnet": req.is_bitnet,
+                "is_distributed": req.is_distributed,
+                "is_agent": req.is_agent,
+                "tool_format": req.tool_format,
+                "chat_template": req.chat_template,
+                "train_on_responses_only": req.train_on_responses_only,
+                "use_chunked_ce": req.use_chunked_ce,
+                "use_sequence_packing": req.use_sequence_packing,
+                "use_galore": req.use_galore,
+                "training_backend": req.training_backend,
+                "strict_hardware_check": req.strict_hardware_check,
+            }
+            qdoc = studio_engine.cluster.queue.enqueue(
+                job_type="train",
+                spec=cluster_spec,
+                target_accelerator=req_accel,
+            )
+            return {
+                "job_id": qdoc["job_id"],
+                "status": qdoc["status"],
+                "dispatch_mode": "cluster_compute_queue",
+                "worker_role": "api_only",
+                "target_accelerator": qdoc["target_accelerator"],
+                "cluster_job": qdoc,
+            }
+
+        try:
+            job = studio_engine.training.start_training_job(
+                model_name=safe_model,
+                dataset_path=safe_ds,
+                task=req.task,
+                epochs=req.epochs,
+                batch_size=req.batch_size,
+                learning_rate=req.learning_rate,
+                lora_rank=req.lora_rank,
+                lora_alpha=req.lora_alpha,
+                warmup_steps=req.warmup_steps,
+                max_seq_length=req.max_seq_length,
+                use_rslora=req.use_rslora,
+                use_dora=req.use_dora,
+                accel_mode=req.accel_mode,
+                beta=req.beta,
+                output_dir=safe_out,
+                offline_mode=req.offline_mode,
+                scan_data_defense=req.scan_data_defense,
+                is_vision=req.is_vision,
+                is_bitnet=req.is_bitnet,
+                is_distributed=req.is_distributed,
+                is_agent=req.is_agent,
+                tool_format=req.tool_format,
+                chat_template=req.chat_template,
+                train_on_responses_only=req.train_on_responses_only,
+                use_chunked_ce=req.use_chunked_ce,
+                use_sequence_packing=req.use_sequence_packing,
+                use_galore=req.use_galore,
+                training_backend=req.training_backend,
+                strict_hardware_check=req.strict_hardware_check,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         return job.to_dict(include_logs=True)
 
     @router.get("/api/training/remote-gpu/providers")

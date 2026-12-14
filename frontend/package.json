@@ -1,0 +1,23 @@
+{
+  "name": "evonet-studio-ui",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-CDN Preact + TypeScript static frontend bundle for EvoNet-Studio Pro",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "vite build",
+    "check": "tsc --noEmit && vite build"
+  },
+  "dependencies": {
+    "preact": "^10.24.3"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "^2.10.6",
+    "typescript": "^5.6.3",
+    "vite": "^8.4.2"
+  },
+  "overrides": {
+    "css-what": ">=8.1.0"
+  }
+}

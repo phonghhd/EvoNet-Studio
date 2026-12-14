@@ -1,0 +1,18 @@
+# Prometheus scrape configuration for EvoNet-Studio Pro (OSS & Enterprise HA)
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: "evonet-studio"
+    metrics_path: "/api/metrics"
+    scheme: http
+    static_configs:
+      - targets: ["evonet-api:7860"]
+        labels:
+          service: "evonet-studio"
+          env: "production"
+    # For Enterprise /api/metrics with EVONET_METRICS_TOKEN, mount bearer token file:
+    # authorization:
+    #   type: Bearer
+    #   credentials_file: /etc/prometheus/evonet_metrics_token

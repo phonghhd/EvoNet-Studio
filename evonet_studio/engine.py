@@ -8,6 +8,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from evonet_studio.core.cluster_backends import build_cluster_runtime
 from evonet_studio.core.config import StudioConfig, get_default_config
+from evonet_studio.core.hardware import clear_accelerator_cache
 from evonet_studio.core.job_manager import JobManager, JobRecord
 from evonet_studio.core.tracing import TraceStore
 from evonet_studio.services.agent_service import AgentService
@@ -38,10 +39,14 @@ class StudioEngine:
 
         self.monitor = MonitorService(self.config)
         try:
-            detected_gpus = sum(1 for g in (self.monitor.get_system_stats().get("gpus") or []) if float(g.get("vram_total", 0) or 0) > 0)
+            sys_stats = self.monitor.get_system_stats()
+            accel_meta = sys_stats.get("accelerator") if isinstance(sys_stats.get("accelerator"), dict) else {}
+            detected_gpus = sum(1 for g in (sys_stats.get("gpus") or []) if float(g.get("vram_total", 0) or 0) > 0)
+            detected_backend = str(accel_meta.get("primary_backend") or ("cuda" if detected_gpus > 0 else "cpu"))
         except Exception:
             detected_gpus = 0
-        self.jobs.configure_gpu_scheduler(total_gpus=detected_gpus)
+            detected_backend = "cpu"
+        self.jobs.configure_gpu_scheduler(total_gpus=detected_gpus, backend=detected_backend)
         self.cluster = build_cluster_runtime(self.config.data_dir)
         self.traces = TraceStore(
             self.config.data_dir / "traces.db",
@@ -49,7 +54,7 @@ class StudioEngine:
         )
         self.data = DataService(self.config, self.jobs)
         self.training = TrainingService(self.config, self.jobs, self.monitor)
-        self.rag = RagService(self.config)
+        self.rag = RagService(self.config, cluster_runtime=self.cluster)
         self.deploy = DeployService(self.config, self.jobs)
         self.agents = AgentService(self.config, self.data, self.rag, deploy_service=self.deploy)
         self.eval = EvalService(self.config, self.jobs, self.data, self.rag, agent_service=self.agents, deploy_service=self.deploy)
@@ -90,6 +95,8 @@ class StudioEngine:
             ),
             "total_jobs": len(self.jobs.list_jobs(limit=50)),
             "hardware": diag["hardware"],
+            "accelerator": diag.get("accelerator"),
+            "runtime_policy": diag.get("runtime_policy"),
             "hardware_profile": diag.get("hardware_profile"),
             "gpu_scheduler": self.jobs.gpu_scheduler.status(),
             "cost": self.monitor.get_cost_report(),
@@ -108,25 +115,19 @@ class StudioEngine:
         return self.monitor.get_gpu_cost_display()
 
     def free_memory(self) -> Dict[str, Any]:
-        """Release cached local model weights, run garbage collection, and clear CUDA cache if present."""
+        """Release cached local model weights, run garbage collection, and clear CUDA/ROCm/MPS/XPU/XLA cache."""
         before = self.monitor.get_system_stats()
         unloaded = self.agents.unload_cached_models()
         gc_collected = gc.collect()
-        cuda_cleared = False
-        try:
-            import torch  # type: ignore
-
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-                cuda_cleared = True
-        except Exception:
-            pass
+        cache_info = clear_accelerator_cache()
         after = self.monitor.get_system_stats()
         return {
             "status": "ok",
             "unloaded": unloaded,
             "gc_collected": gc_collected,
-            "cuda_cache_cleared": cuda_cleared,
+            "cuda_cache_cleared": bool(cache_info.get("cuda_cache_cleared", False)),
+            "accelerator_cache_cleared": bool(cache_info.get("cleared", False)),
+            "cleared_backends": list(cache_info.get("cleared_backends") or []),
             "low_memory_mode": self.config.low_memory_mode,
             "ram_used_before_gb": before.get("ram_used", 0.0),
             "ram_used_after_gb": after.get("ram_used", 0.0),

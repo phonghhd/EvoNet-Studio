@@ -4,7 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>EvoNet-Studio Pro — Nền tảng LLMOps &amp; AI Nội bộ</title>
-  <link rel="stylesheet" href="/static/css/studio.css?v=2.11" />
+  <link rel="stylesheet" href="/static/css/studio.css?v=3.0" />
+  <link rel="stylesheet" href="/static/bundle/studio-ui.css?v=3.0" />
 </head>
 <body>
   <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
@@ -32,17 +33,17 @@
           <span class="nav-icon">📊</span>
           <span class="nav-label" data-i18n="nav.overview">Tổng quan &amp; Giám sát</span>
         </button>
-        <button class="nav-item" data-view="playground" data-i18n-title="nav.playground" title="Sử dụng Model AI">
-          <span class="nav-icon">✨</span>
-          <span class="nav-label" data-i18n="nav.playground">Sử dụng Model AI</span>
+        <button class="nav-item" data-view="playground" data-i18n-title="nav.playground" title="AI Workspace &amp; Models">
+          <span class="nav-icon">💬</span>
+          <span class="nav-label" data-i18n="nav.playground">AI Workspace</span>
         </button>
-        <button class="nav-item" data-view="agents" data-i18n-title="nav.agents" title="Chat AI, Agents & Workflow DAG">
+        <button class="nav-item" data-view="agents" data-i18n-title="nav.agents" title="Agents, Swarm, DAG &amp; Arena">
           <span class="nav-icon">🤖</span>
-          <span class="nav-label" data-i18n="nav.agents">Chat, Agents &amp; DAG</span>
+          <span class="nav-label" data-i18n="nav.agents">Agents, Swarm &amp; DAG</span>
         </button>
-        <button class="nav-item" data-view="rag" data-i18n-title="nav.rag" title="RAG Studio & Kho tri thức .vaidb">
+        <button class="nav-item" data-view="rag" data-i18n-title="nav.rag" title="Kho tri thức RAG (.vaidb)">
           <span class="nav-icon">📚</span>
-          <span class="nav-label" data-i18n="nav.rag">RAG Studio &amp; .vaidb</span>
+          <span class="nav-label" data-i18n="nav.rag">Kho tri thức RAG (.vaidb)</span>
         </button>
 
         <div class="nav-group-label" data-i18n="nav.group.models">Dữ liệu &amp; Mô hình</div>
@@ -256,6 +257,7 @@
   <!-- Toast Container -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/js/app.js?v=2.11"></script>
+  <script type="module" src="/static/bundle/studio-ui.js?v=3.0"></script>
+  <script type="module" src="/static/js/app.js?v=3.0"></script>
 </body>
 </html>

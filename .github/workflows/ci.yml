@@ -55,10 +55,125 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Run node --check & UI hygiene checks on JS modules
+      - name: Run node --check, TypeScript build & UI hygiene checks
         run: |
-          python -c "import pathlib, re, subprocess, sys; js_files = sorted(pathlib.Path('evonet_studio/web/js').glob('*.js')); [subprocess.run(['node', '--check', str(p)], check=True) for p in js_files]; bad_dlg = [str(p) for p in js_files if p.name != 'ui_dialogs.js' and re.search(r'(?<!ui)(?<![A-Za-z0-9_])(?:window\.)?(?:confirm|prompt)\s*\(', p.read_text(encoding='utf-8'))]; bad_w = [str(p) for p in js_files if re.search(r'color:\s*(?:#fff\b|#ffffff\b|white\b)', p.read_text(encoding='utf-8'), re.I)]; sys.exit(f'UI hygiene failed: dialogs={bad_dlg}, white={bad_w}') if (bad_dlg or bad_w) else print('JS_SYNTAX_AND_HYGIENE_OK')"
+          python -c "import pathlib, re, subprocess, sys; js_files = sorted(pathlib.Path('evonet_studio/web/js').glob('*.js')); [subprocess.run(['node', '--check', str(p)], check=True) for p in js_files]; subprocess.run(['node', '--check', 'evonet_studio/web/bundle/studio-ui.js'], check=True); bad_dlg = [str(p) for p in js_files if p.name != 'ui_dialogs.js' and re.search(r'(?<!ui)(?<![A-Za-z0-9_])(?:window\.)?(?:confirm|prompt)\s*\(', p.read_text(encoding='utf-8'))]; bad_w = [str(p) for p in js_files if re.search(r'color:\s*(?:#fff\b|#ffffff\b|white\b)', p.read_text(encoding='utf-8'), re.I)]; bsrc = pathlib.Path('evonet_studio/web/bundle/studio-ui.js').read_text(encoding='utf-8'); bad_cdn = [u for u in ('cdn.jsdelivr.net', 'unpkg.com', 'cdnjs.cloudflare.com') if u in bsrc]; sys.exit(f'UI hygiene failed: dialogs={bad_dlg}, white={bad_w}, cdn={bad_cdn}') if (bad_dlg or bad_w or bad_cdn) else print('JS_SYNTAX_AND_HYGIENE_OK')"
+          if [ "${{ runner.os }}" = "Linux" ] && [ "${{ matrix.python-version }}" = "3.12" ]; then
+            cd frontend && npm ci --no-audit --no-fund && npm run check
+          fi
 
       - name: Run Open-Source Smoke Tests
         run: |
-          pytest tests/ -v
+          pytest tests/ --ignore=tests/test_oss_e2e_browser.py -v
+
+  browser-e2e:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONUTF8: "1"
+      EVONET_REQUIRE_E2E: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Core + Playwright Chromium E2E dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt "playwright>=1.45.0"
+          playwright install --with-deps chromium
+
+      - name: Run Headless Chromium Browser E2E Suite (All 7 OSS Views & Subtabs)
+        run: |
+          pytest tests/test_oss_e2e_browser.py -v
+
+  accelerator-hal-matrix:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONUTF8: "1"
+      EVONET_SIMULATED_ACCELERATOR: ${{ matrix.accel }}
+    strategy:
+      fail-fast: false
+      matrix:
+        accel:
+          - "cuda:2:24"
+          - "rocm:2:24"
+          - "mps:1:48"
+          - "xpu:2:16"
+          - "tpu:4:16"
+          - "cpu:0:0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Core dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Verify setup.sh multi-accelerator installer syntax
+        run: |
+          bash -n setup.sh
+
+      - name: Verify Doctor JSON & HAL classification for ${{ matrix.accel }}
+        run: |
+          python -c "import json, subprocess, sys; out = subprocess.check_output([sys.executable, 'app.py', '--doctor-json', '--offline'], text=True); data = json.loads(out); assert data.get('error_count') == 0, data; print('DOCTOR_HAL_OK:', '${{ matrix.accel }}', data.get('hardware_profile'))"
+
+      - name: Verify Distributed CLI dry-run & Compute Worker CLI (${{ matrix.accel }})
+        run: |
+          python -W error::RuntimeWarning -m evonet_studio.workers.distributed_cli --model vgpt2 --dry-run
+          python -W error::RuntimeWarning -m evonet_studio.workers.compute_worker --help
+
+      - name: Run Multi-Accelerator HAL Suite (${{ matrix.accel }})
+        run: |
+          pytest tests/test_multi_accelerator_hal.py -v
+
+  security-audit:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Studio dependencies & Python SCA/SAST scanners
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pip-audit bandit
+
+      - name: Python SCA CVE Scan (pip-audit)
+        run: |
+          pip-audit --strict --progress-spinner off
+
+      - name: Python SAST High-Severity Scan (bandit)
+        run: |
+          bandit -r evonet_studio app.py -lll -iii
+
+      - name: Static Hardening Invariants Check (Zero shell=True / pickle.load / Non-Root Docker)
+        run: |
+          python -c "import pathlib, sys; py_files = [pathlib.Path('app.py'), *sorted(pathlib.Path('evonet_studio').rglob('*.py'))]; bad_shell = [str(p) for p in py_files if 'shell=True' in p.read_text(encoding='utf-8', errors='ignore')]; bad_pkl = [str(p) for p in py_files if 'pickle.load(' in p.read_text(encoding='utf-8', errors='ignore')]; dockers = [pathlib.Path('Dockerfile'), *sorted(pathlib.Path('deploy/docker').glob('Dockerfile*'))]; bad_root = [str(d) for d in dockers if d.is_file() and 'USER 1000:1000' not in d.read_text(encoding='utf-8')]; sys.exit(f'Hardening check failed: shell={bad_shell}, pkl={bad_pkl}, root={bad_root}') if (bad_shell or bad_pkl or bad_root) else print('STATIC_HARDENING_OK')"
+
+      - name: Node.js SCA CVE Scan (frontend & portal)
+        run: |
+          cd frontend && npm ci --no-audit --no-fund && npm audit --audit-level=high
+          if [ -f ../portal/cloudflare-worker/package-lock.json ]; then
+            cd ../portal/cloudflare-worker && npm ci --no-audit --no-fund && npm audit --audit-level=high
+          fi

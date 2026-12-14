@@ -1,0 +1,114 @@
+name: EvoNet-Studio Open-Source Release (Multi-Accelerator GHCR Docker)
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag (e.g. v3.0.0)"
+        required: false
+        default: "v3.0.0"
+      push_docker:
+        description: "Push multi-accelerator Open-Source Docker images to GHCR"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  build-push-docker-images:
+    if: ${{ github.event_name == 'push' || inputs.push_docker }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: cpu
+            dockerfile: Dockerfile
+            platforms: linux/amd64,linux/arm64
+            build_args: |
+              ACCEL_TARGET=cpu
+          - variant: cuda
+            dockerfile: Dockerfile
+            platforms: linux/amd64
+            build_args: |
+              BASE_IMAGE=pytorch/pytorch:2.4.1-cuda12.1-cudnn9-runtime
+              ACCEL_TARGET=cuda
+          - variant: rocm
+            dockerfile: deploy/docker/Dockerfile.rocm
+            platforms: linux/amd64
+            build_args: ""
+          - variant: tpu
+            dockerfile: deploy/docker/Dockerfile.tpu
+            platforms: linux/amd64
+            build_args: ""
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU (multi-arch arm64/amd64)
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image metadata & tags
+        id: meta
+        run: |
+          OWNER_LOW=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          TAG="${{ github.ref_name }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.release_tag }}"
+          fi
+          IMAGE="${{ env.REGISTRY }}/${OWNER_LOW}/evonet-studio"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "tags=${IMAGE}:${{ matrix.variant }},${IMAGE}:${TAG}-${{ matrix.variant }}" >> "$GITHUB_OUTPUT"
+
+      - name: Build & Push Docker image (${{ matrix.variant }})
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platforms }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: ${{ matrix.build_args }}
+          sbom: true
+          provenance: mode=min
+          cache-from: type=gha,scope=${{ matrix.variant }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.variant }}
+
+      - name: Trivy Container CVE Scan (${{ matrix.variant }})
+        if: ${{ matrix.variant == 'cpu' }}
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ steps.meta.outputs.image }}:${{ matrix.variant }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+
+  publish-github-release:
+    needs: [build-push-docker-images]
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish Open-Source GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true

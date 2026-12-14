@@ -1,0 +1,58 @@
+# EvoNet-Studio Google Cloud TPU (PyTorch/XLA PJRT) Production Image (v4 / v5e / v5p / v6e Trillium)
+# Multi-stage build, non-root UID 1000, native BF16 + PJRT_DEVICE=TPU, zero NVIDIA CUDA wheels.
+#
+# Build:
+#   docker build -f deploy/docker/Dockerfile.tpu -t evonet-studio:tpu .
+# Run on a Google Cloud TPU VM:
+#   docker run --rm --privileged --net=host --shm-size=16g -e PJRT_DEVICE=TPU evonet-studio:tpu
+ARG TPU_BASE_IMAGE=us-central1-docker.pkg.dev/tpu-pytorch-releases/docker/xla:r2.5.1_3.10_tpuvm
+FROM ${TPU_BASE_IMAGE} AS builder
+
+WORKDIR /src
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PYTHONUNBUFFERED=1
+
+COPY requirements.txt requirements-tpu.txt ./
+RUN grep -vE '^\s*(pytest|#|$)' requirements.txt > /tmp/requirements-runtime.txt && \
+    python3 -m pip install --no-cache-dir --upgrade pip wheel && \
+    python3 -m pip wheel --no-cache-dir --wheel-dir /wheels -r /tmp/requirements-runtime.txt && \
+    python3 -m pip wheel --no-cache-dir --wheel-dir /wheels -r requirements-tpu.txt
+
+FROM ${TPU_BASE_IMAGE} AS runtime
+
+WORKDIR /app
+
+ENV PYTHONUNBUFFERED=1
+ENV EVONET_HOST="0.0.0.0"
+ENV EVONET_PORT="7860"
+ENV EVONET_DATA_DIR="/app/data"
+ENV EVONET_STRICT_PRODUCTION="true"
+ENV PJRT_DEVICE="TPU"
+ENV XLA_USE_BF16="1"
+ENV EVONET_ACCELERATOR_BACKEND="tpu_xla"
+
+COPY --from=builder /wheels /tmp/wheels
+COPY --from=builder /tmp/requirements-runtime.txt /tmp/requirements-runtime.txt
+COPY requirements-tpu.txt /tmp/requirements-tpu.txt
+
+RUN python3 -m pip install --no-cache-dir --no-index --find-links=/tmp/wheels -r /tmp/requirements-runtime.txt && \
+    python3 -m pip install --no-cache-dir --no-index --find-links=/tmp/wheels -r /tmp/requirements-tpu.txt && \
+    rm -rf /tmp/wheels /tmp/requirements-runtime.txt /tmp/requirements-tpu.txt
+
+RUN (getent group 1000 >/dev/null || groupadd -g 1000 evonet) && \
+    (id -u 1000 >/dev/null 2>&1 || useradd -m -u 1000 -g 1000 -s /usr/sbin/nologin evonet) && \
+    mkdir -p /app/data /app/outputs && \
+    chown -R 1000:1000 /app
+
+COPY --chown=1000:1000 . /app
+
+USER 1000:1000
+
+EXPOSE 7860
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \
+    CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7860/health', timeout=4)" || exit 1
+
+CMD ["python3", "app.py", "--host", "0.0.0.0", "--port", "7860"]

@@ -29,7 +29,121 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 ED25519_KEY_DOMAIN = b"evonet-ed25519-key-v3:"
 ED25519_LICENSE_DOMAIN = b"evonet-license-ed25519-v3:"
 ED25519_CRL_DOMAIN = b"evonet-crl-ed25519-v3:"
-VALID_BINDING_MODES = frozenset({"mac", "node_id", "org_floating"})
+CLUSTER_TOKEN_DOMAIN = b"evonet-cluster-token-v3:"
+VALID_BINDING_MODES = frozenset({"mac", "node_id", "org_floating", "cluster_token"})
+
+
+def hash_cluster_token(token: str) -> str:
+    """Compute a domain-separated SHA-256 hex digest of a Cloud/K8s/TPU cluster token."""
+    cleaned = str(token or "").strip()
+    if not cleaned:
+        return ""
+    return hashlib.sha256(CLUSTER_TOKEN_DOMAIN + cleaned.encode("utf-8")).hexdigest()
+
+
+def verify_cluster_token_binding(
+    bound_token_sha256: str,
+    current_token: Optional[str] = None,
+) -> Tuple[bool, str]:
+    """Verify a `cluster_token` license claim in constant time without storing plaintext tokens."""
+    bound = str(bound_token_sha256 or "").strip()
+    if bound.upper() == "ANY":
+        return True, ""
+    bound_low = bound.lower()
+    if len(bound_low) != 64:
+        return False, "Invalid cluster_token license: missing or malformed cluster_token_sha256."
+    try:
+        bytes.fromhex(bound_low)
+    except ValueError:
+        return False, "Invalid cluster_token license: malformed hexadecimal cluster_token_sha256."
+
+    eff_token = str(
+        current_token if current_token is not None else os.environ.get("EVONET_CLUSTER_TOKEN", "")
+    ).strip()
+    if not eff_token:
+        return (
+            False,
+            "Cluster token binding requires EVONET_CLUSTER_TOKEN to be configured on this Cloud/K8s/TPU pod.",
+        )
+    actual_hash = hash_cluster_token(eff_token)
+    if not hmac.compare_digest(actual_hash, bound_low):
+        return (
+            False,
+            "Cluster token mismatch: this license is bound to a different Cloud/K8s/TPU cluster.",
+        )
+    return True, ""
+
+
+def detect_cloud_cluster_identity(
+    state_dir: Optional[Path] = None,
+    env: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Detect whether Studio runs in an ephemeral-MAC Cloud, Kubernetes, or Google Cloud TPU environment.
+
+    Recommends non-MAC license binding (`cluster_token` or `node_id`) for multi-pod / TPU slices
+    so dynamic container virtual NICs never trigger false Hardware Lock violations.
+    """
+    e = env if env is not None else os.environ
+    is_k8s = bool(str(e.get("KUBERNETES_SERVICE_HOST", "")).strip())
+    is_tpu = bool(
+        str(e.get("TPU_NAME", "")).strip()
+        or str(e.get("CLOUD_TPU_TASK_ID", "")).strip()
+        or str(e.get("TPU_WORKER_ID", "")).strip()
+        or str(e.get("PJRT_DEVICE", "")).strip().upper() == "TPU"
+    )
+    is_container = bool(str(e.get("EVONET_CONTAINER_ENV", "")).strip()) or (
+        env is None and Path("/.dockerenv").exists()
+    )
+
+    if is_k8s and is_tpu:
+        environment = "kubernetes_tpu"
+    elif is_k8s:
+        environment = "kubernetes"
+    elif is_tpu:
+        environment = "gcp_tpu"
+    elif is_container:
+        environment = "container"
+    else:
+        environment = "bare_metal_or_vm"
+
+    is_ephemeral_mac_env = is_k8s or is_tpu or is_container
+    raw_token = str(e.get("EVONET_CLUSTER_TOKEN", "")).strip()
+    cluster_token_configured = bool(raw_token)
+    cluster_token_sha256 = hash_cluster_token(raw_token) if raw_token else None
+
+    env_node_id = str(e.get("EVONET_NODE_ID", "")).strip()
+    node_id = env_node_id or get_or_create_node_id(state_dir)
+
+    if cluster_token_configured:
+        recommended_binding_mode = "cluster_token"
+    elif is_ephemeral_mac_env:
+        recommended_binding_mode = "node_id"
+    else:
+        recommended_binding_mode = "mac"
+
+    warning: Optional[str] = None
+    if is_ephemeral_mac_env and not cluster_token_configured:
+        warning = (
+            f"Detected ephemeral-MAC environment ({environment}). Prefer Ed25519 v3 "
+            "`cluster_token` (with EVONET_CLUSTER_TOKEN Secret) or persistent `node_id` binding "
+            "instead of MAC address locking."
+        )
+
+    return {
+        "environment": environment,
+        "is_kubernetes": is_k8s,
+        "is_cloud_tpu": is_tpu,
+        "is_container": is_container,
+        "is_ephemeral_mac_env": is_ephemeral_mac_env,
+        "node_id": node_id,
+        "cluster_token_configured": cluster_token_configured,
+        "cluster_token_sha256": cluster_token_sha256,
+        "recommended_binding_mode": recommended_binding_mode,
+        "pod_name": str(e.get("POD_NAME", "") or e.get("HOSTNAME", "")).strip() or None,
+        "pod_namespace": str(e.get("POD_NAMESPACE", "")).strip() or None,
+        "tpu_name": str(e.get("TPU_NAME", "")).strip() or None,
+        "warning": warning,
+    }
 
 
 def canonical_json_bytes(data: Dict[str, Any]) -> bytes:

@@ -3,21 +3,34 @@ import {
   apiGet,
   apiPost,
   apiUpload,
+  bindMarkdownCopyButtons,
   bindSubtabs,
   downloadFile,
   drawKnowledgeGraph,
   esc,
   renderCitationsHtml,
   renderMarkdown,
+  renderMetricCard,
   toast,
   uiConfirm,
   uiPrompt,
   withToastError,
-} from "./api.js?v=2.11";
+} from "./api.js?v=3.0";
 
-// VIEW 4: RAG STUDIO (.vaidb HNSW + GRAPHRAG + RAGAS + WORKSPACES)
+// VIEW 4: RAG STUDIO (.vaidb ONNX CPU + SQLite FTS5 + Table-Aware + GRAPHRAG + RAGAS)
 // =========================================================================
 export async function renderRag(root) {
+  if (typeof window !== "undefined" && window.evoUI && typeof window.evoUI.mountRagStudio === "function") {
+    window.evoUI.mountRagStudio(root, {
+      toast,
+      uiConfirm,
+      uiPrompt,
+      downloadFile,
+      drawKnowledgeGraph,
+      navigate: window.evoApp ? window.evoApp.navigate : undefined,
+    });
+    return;
+  }
   root.innerHTML = `
     <div class="subtabs">
       <button class="subtab-btn active" data-sub="vaidb">📚 Kho .vaidb, GraphRAG &amp; RAGAS</button>
@@ -25,6 +38,30 @@ export async function renderRag(root) {
     </div>
 
     <div class="subpanel active" id="sub-vaidb">
+      <div class="card" id="rag-embed-card" style="margin-bottom:0.85rem;">
+        <h3>
+          <span>🧠 Lõi RAG v3: ONNX CPU Embedding, SQLite FTS5 BM25 &amp; Table-Aware Chunking</span>
+          <span id="rag-embed-badges" style="display:flex;gap:0.35rem;flex-wrap:wrap;"></span>
+        </h3>
+        <div id="rag-embed-msg" style="font-size:0.83rem;color:var(--text-muted);margin-bottom:0.65rem;">Đang kiểm tra trạng thái bộ nhúng...</div>
+        <div class="form-row" style="grid-template-columns: 2fr 1fr 1fr;align-items:end;">
+          <div>
+            <label for="rag-onnx-preset">Mô hình ONNX CPU INT8 (Không cần GPU/PyTorch)</label>
+            <select id="rag-onnx-preset">
+              <option value="multilingual-e5-small-int8">Multilingual E5-Small INT8 (384d • ~129MB • Khuyến nghị VN)</option>
+              <option value="minilm-l12-v2-int8">Multilingual MiniLM-L12-v2 INT8 (384d • ~129MB)</option>
+              <option value="bge-m3-int8">BAAI BGE-M3 INT8 (1024d • ~558MB • Chính xác cao)</option>
+            </select>
+          </div>
+          <div>
+            <button type="button" class="btn btn-ok" id="btn-rag-onnx-setup" style="width:100%;">⚡ Tải &amp; Kích hoạt ONNX CPU</button>
+          </div>
+          <div>
+            <button type="button" class="btn btn-outline" id="btn-rag-reindex" style="width:100%;">🔄 Re-index .vaidb</button>
+          </div>
+        </div>
+      </div>
+
       <div class="grid-2">
         <div class="card">
           <h3>📥 Nạp Tài liệu vào KhoTriThucVAIDB (.vaidb)</h3>
@@ -184,7 +221,16 @@ export async function renderRag(root) {
           const viewer = root.querySelector("#rag-chunks-viewer");
           root.querySelector("#rag-chunks-title").textContent = `👁️ Các đoạn Chunk của '${docId}' (${cr.count || 0} đoạn)`;
           root.querySelector("#rag-chunks-body").textContent = (cr.chunks || [])
-            .map((c) => `--- [Chunk #${c.index}${c.page ? ` • Trang ${c.page}` : ""} • ${c.char_count} ký tự] ---\n${c.text}`)
+            .map((c) => {
+              const tags = [
+                `Chunk #${c.index}`,
+                c.page ? `Trang ${c.page}` : "",
+                c.has_table ? "📊 Bảng" : "",
+                c.section_path ? `Mục: ${c.section_path}` : "",
+                `${c.char_count} ký tự`,
+              ].filter(Boolean);
+              return `--- [${tags.join(" • ")}] ---\n${c.text}`;
+            })
             .join("\n\n") || "(Không có chunk)";
           viewer.style.display = "block";
         });
@@ -206,11 +252,75 @@ export async function renderRag(root) {
     }
   };
 
+  const renderEmbeddingPanel = (st) => {
+    const badgesEl = root.querySelector("#rag-embed-badges");
+    const msgEl = root.querySelector("#rag-embed-msg");
+    const reindexBtn = root.querySelector("#btn-rag-reindex");
+    if (!badgesEl || !msgEl || !st) return;
+    const isDense = st.mode === "dense";
+    const embChip = isDense
+      ? `<span class="chip chip-ok">🧠 ${esc(st.provider || "dense")}: ${esc(st.model_id || st.backend || "dense")} (${esc(st.dim || "?")}d)</span>`
+      : `<span class="chip chip-warn">⚠️ Hash Fallback (${esc(st.dim || 384)}d)</span>`;
+    const ftsChip = st.fts5_enabled
+      ? `<span class="chip chip-info">⚡ SQLite FTS5 BM25 (${esc(st.fts5_chunk_count ?? 0)} chunks)</span>`
+      : `<span class="chip chip-warn">BM25 Fallback</span>`;
+    const tblChip = `<span class="chip chip-info">📑 Table-Aware Chunking</span>`;
+    const reidxChip = st.reindex_required ? `<span class="chip chip-danger">🔄 Cần Re-index</span>` : "";
+    badgesEl.innerHTML = `${embChip}${ftsChip}${tblChip}${reidxChip}`;
+    if (st.warning) {
+      msgEl.textContent = st.warning;
+    } else {
+      msgEl.textContent = `Đang chạy nhúng ngữ nghĩa thực (${st.backend || st.model_id}, ${st.dim} chiều) kết hợp SQLite FTS5 BM25 không giới hạn số chunk & Table-Aware Chunking.`;
+    }
+    if (reindexBtn) {
+      reindexBtn.classList.toggle("btn-ok", Boolean(st.reindex_required));
+      reindexBtn.classList.toggle("btn-outline", !st.reindex_required);
+    }
+  };
+
   const refreshGraphAndStats = async () => {
     const [stats, graph] = await Promise.all([apiGet("/api/rag/stats"), apiGet("/api/rag/graph"), loadRagDocuments()]);
     root.querySelector("#rag-status").textContent = JSON.stringify(stats, null, 2);
+    if (stats && stats.embedding_status) renderEmbeddingPanel(stats.embedding_status);
     drawKnowledgeGraph(graphCanvas, graph);
   };
+
+  const btnOnnxSetup = root.querySelector("#btn-rag-onnx-setup");
+  if (btnOnnxSetup) {
+    btnOnnxSetup.onclick = withToastError(async () => {
+      const preset = root.querySelector("#rag-onnx-preset")?.value || "multilingual-e5-small-int8";
+      btnOnnxSetup.disabled = true;
+      btnOnnxSetup.textContent = "⏳ Đang tải & nạp ONNX CPU...";
+      try {
+        const res = await apiPost("/api/rag/embedding/setup", { preset_or_path: preset, auto_reindex: true });
+        root.querySelector("#rag-status").textContent = JSON.stringify(res, null, 2);
+        if (res.embedding_status) renderEmbeddingPanel(res.embedding_status);
+        toast(`Đã kích hoạt ONNX CPU Embedding (${preset})!`, "ok");
+        await refreshGraphAndStats();
+      } finally {
+        btnOnnxSetup.disabled = false;
+        btnOnnxSetup.textContent = "⚡ Tải & Kích hoạt ONNX CPU";
+      }
+    });
+  }
+
+  const btnReindex = root.querySelector("#btn-rag-reindex");
+  if (btnReindex) {
+    btnReindex.onclick = withToastError(async () => {
+      btnReindex.disabled = true;
+      btnReindex.textContent = "⏳ Đang Re-index...";
+      try {
+        const res = await apiPost("/api/rag/reindex", {});
+        root.querySelector("#rag-status").textContent = JSON.stringify(res, null, 2);
+        if (res.embedding_status) renderEmbeddingPanel(res.embedding_status);
+        toast(`Đã Re-index ${res.reindexed_chunks || 0} chunks (${res.dim || "?"}d) & đồng bộ FTS5!`, "ok");
+        await refreshGraphAndStats();
+      } finally {
+        btnReindex.disabled = false;
+        btnReindex.textContent = "🔄 Re-index .vaidb";
+      }
+    });
+  }
 
   const btnCloseChunks = root.querySelector("#btn-rag-chunks-close");
   if (btnCloseChunks) btnCloseChunks.onclick = () => { root.querySelector("#rag-chunks-viewer").style.display = "none"; };
@@ -275,6 +385,12 @@ export async function renderRag(root) {
       const graphBadge = gCtx.length
         ? `<span class="chip chip-info">🕸️ GraphRAG: ${gCtx.length} bộ ba tri thức</span>`
         : "";
+      const lexBadge = res.lexical_engine === "sqlite_fts5_bm25"
+        ? `<span class="chip chip-info">⚡ Hybrid RRF + SQLite FTS5</span>`
+        : "";
+      const embBadge = res.embedding_status && res.embedding_status.mode === "dense"
+        ? `<span class="chip chip-ok">🧠 ${esc(res.embedding_status.model_id || res.embedding_status.backend)}</span>`
+        : "";
       const citations = Array.isArray(res.citations) && res.citations.length
         ? res.citations
         : (res.sources || []).map((s, idx) => ({
@@ -286,7 +402,7 @@ export async function renderRag(root) {
       const vis = root.querySelector("#rag-visual");
       vis.innerHTML = `
         <div class="card" style="background:rgba(15,23,42,.65);margin-bottom:0.75rem;padding:0.9rem;">
-          ${(cvBadge || graphBadge) ? `<div style="display:flex;gap:0.4rem;flex-wrap:wrap;margin-bottom:0.55rem;">${cvBadge}${graphBadge}</div>` : ""}
+          ${(cvBadge || graphBadge || lexBadge || embBadge) ? `<div style="display:flex;gap:0.4rem;flex-wrap:wrap;margin-bottom:0.55rem;">${embBadge}${lexBadge}${cvBadge}${graphBadge}</div>` : ""}
           ${renderMarkdown(res.answer || "Không có phản hồi.")}
         </div>
         <div class="metric-grid">

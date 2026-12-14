@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import os
@@ -12,8 +13,9 @@ import threading
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import numpy as np
 from vietnamese_ai.rag.evaluation import DanhGiaRAG
 from vietnamese_ai.rag.graph.extractor import GraphExtractor
 from vietnamese_ai.rag.graph.graph_store import NetworkXStore
@@ -25,7 +27,22 @@ from evonet_studio.core.config import StudioConfig
 from evonet_studio.services.rag_chunking import (
     TableAwareChunker,
     VietnameseBM25Scorer,
+    build_fts5_vietnamese_query,
+    fold_vietnamese,
     rrf_fuse,
+)
+from evonet_studio.services.rag_embeddings import (
+    DEFAULT_ONNX_EMBEDDING_PRESET,
+    HttpRemoteDenseEmbedder,
+    ONNX_EMBEDDING_CATALOG,
+    ONNXDenseEmbedder,
+    check_onnx_runtime_support,
+    discover_local_onnx_bundles,
+    download_onnx_embedding_model,
+    load_onnx_embedder_from_dir,
+    resolve_active_onnx_embedder,
+    resolve_http_remote_embedder,
+    write_active_bundle_config,
 )
 
 _MAX_ZIP_XML_BYTES = 25 * 1024 * 1024
@@ -40,22 +57,16 @@ class RagService:
     _ocr_lock = threading.Lock()
     _ocr_engine: Optional[Any] = None
 
-    def __init__(self, config: StudioConfig) -> None:
+    def __init__(self, config: StudioConfig, cluster_runtime: Optional[Any] = None) -> None:
         self.config = config
+        self.cluster_runtime = cluster_runtime
         self._ingest_lock = threading.RLock()
         self._hnsw_enabled = False
         self._hnsw_dirty = False
         self._hnsw_params: Tuple[int, int, int] = (12, 64, 48)
         self._graph_provenance_file = config.data_dir / "knowledge_graph_provenance.json"
-        self.rag_pipeline = RAGPipeline(
-            kich_thuoc_chunk=300,
-            chong_chong_chunk=60,
-            che_do_tim_kiem="hybrid",
-            backend="vaidb",
-            duong_dan_vaidb=str(config.vaidb_path),
-            quet_bao_mat=True,
-            bat_tuong_lua=True,
-        )
+        self._onnx_embedder: Optional[ONNXDenseEmbedder] = None
+        self.rag_pipeline = self._create_rag_pipeline()
         self.graph_extractor = GraphExtractor(use_slm=True)
         self.graph_store = NetworkXStore(file_path=str(config.data_dir / "knowledge_graph.json"))
         self.rag_evaluator = DanhGiaRAG()
@@ -65,6 +76,40 @@ class RagService:
             dung_vaidb_cho_workspace=True,
         )
         self._configure_sqlite_pragmas()
+        self.ensure_fts5_synced()
+
+    def _create_rag_pipeline(self, *, explicit_onnx: Optional[Any] = None) -> RAGPipeline:
+        """Build `RAGPipeline` preferring HTTP Ollama/OpenAI or local CPU ONNX neural dense embedder when available."""
+        onnx_emb = explicit_onnx
+        if onnx_emb is None:
+            onnx_emb = resolve_http_remote_embedder() or resolve_active_onnx_embedder(self.config.embeddings_dir)
+        self._onnx_embedder = onnx_emb
+
+        if onnx_emb is not None:
+            pipe = RAGPipeline(
+                ham_embed=onnx_emb,
+                kich_thuoc_vector=onnx_emb.kich_thuoc,
+                tu_dong_embed=False,
+                kich_thuoc_chunk=300,
+                chong_chong_chunk=60,
+                che_do_tim_kiem="hybrid",
+                backend="vaidb",
+                duong_dan_vaidb=str(self.config.vaidb_path),
+                quet_bao_mat=True,
+                bat_tuong_lua=True,
+            )
+            pipe._embedder = onnx_emb
+            return pipe
+
+        return RAGPipeline(
+            kich_thuoc_chunk=300,
+            chong_chong_chunk=60,
+            che_do_tim_kiem="hybrid",
+            backend="vaidb",
+            duong_dan_vaidb=str(self.config.vaidb_path),
+            quet_bao_mat=True,
+            bat_tuong_lua=True,
+        )
 
     def _configure_sqlite_pragmas(self) -> None:
         """Enable WAL journaling and busy_timeout on underlying .vaidb and workspace SQLite connections."""
@@ -157,15 +202,7 @@ class RagService:
         """Close and reopen .vaidb, GraphRAG, and workspace SQLite handles after a backup restore."""
         with self._ingest_lock:
             self.close()
-            self.rag_pipeline = RAGPipeline(
-                kich_thuoc_chunk=300,
-                chong_chong_chunk=60,
-                che_do_tim_kiem="hybrid",
-                backend="vaidb",
-                duong_dan_vaidb=str(self.config.vaidb_path),
-                quet_bao_mat=True,
-                bat_tuong_lua=True,
-            )
+            self.rag_pipeline = self._create_rag_pipeline()
             self.graph_store = NetworkXStore(file_path=str(self.config.data_dir / "knowledge_graph.json"))
             self.workspace_store = QuanLyPhienChatWorkspace(
                 thu_muc_du_lieu=self.config.workspaces_dir,
@@ -173,6 +210,7 @@ class RagService:
                 dung_vaidb_cho_workspace=True,
             )
             self._configure_sqlite_pragmas()
+            self.ensure_fts5_synced()
 
     # ------------------------------------------------------------------
     # Multi-Format Document & OCR Text Extraction (.docx/.xlsx/.pptx/.csv/.pdf/image)
@@ -453,24 +491,248 @@ class RagService:
             return f.read(), ext.lstrip(".") or "txt", extra_meta
 
     # ------------------------------------------------------------------
-    # Ingestion, Indexing, Document Management & Structured Citations
+    # Ingestion, Indexing, FTS5 BM25, Document Management & Structured Citations
     # ------------------------------------------------------------------
     @staticmethod
     def chunk_document_smart(doc_id: str, text: str, max_chars: int = 800, overlap_chars: int = 100) -> List[Dict[str, Any]]:
-        """Chunk a document using TableAwareChunker (preserves Markdown tables & Vietnamese legal sections)."""
+        """Chunk a document using TableAwareChunker (preserves Markdown/pipe tables, pages & Vietnamese legal sections)."""
         chunker = TableAwareChunker(max_chars=max_chars, overlap_chars=overlap_chars)
         return chunker.chunk(text, doc_title=doc_id)
 
-    def hybrid_bm25_search(self, question: str, top_k: int = 5, scan_limit: int = 1500) -> List[Dict[str, Any]]:
-        """Run accent-tolerant Vietnamese BM25 lexical search over indexed `.vaidb` chunks."""
+    @staticmethod
+    def _get_vaidb_meta(store: KhoTriThucVAIDB, key: str) -> Optional[str]:
+        try:
+            with store._lock:
+                row = store._conn.execute("SELECT gia_tri FROM vai_meta WHERE khoa = ?", (key,)).fetchone()
+                return str(row["gia_tri"]) if row is not None else None
+        except Exception:
+            return None
+
+    @staticmethod
+    def _set_vaidb_meta(store: KhoTriThucVAIDB, key: str, value: str) -> None:
+        try:
+            with store._lock:
+                store._conn.execute(
+                    "INSERT OR REPLACE INTO vai_meta(khoa, gia_tri) VALUES (?, ?)",
+                    (key, str(value)),
+                )
+                store._conn.commit()
+        except Exception:
+            pass
+
+    def _active_embedding_fingerprint(self) -> str:
+        if self._onnx_embedder is not None:
+            return self._onnx_embedder.fingerprint
+        embedder = getattr(self.rag_pipeline, "ham_embed", None) or getattr(self.rag_pipeline, "bo_nhung", None)
+        if embedder is not None:
+            mode_attr = str(getattr(embedder, "_che_do", "") or "").lower()
+            dim = int(getattr(embedder, "kich_thuoc", 0) or 0)
+            if mode_attr == "sentence_transformers":
+                model_name = str(getattr(embedder, "ten_model", "sentence_transformers"))
+                return f"st:{model_name}:{dim}"
+            if mode_attr:
+                return f"{mode_attr}:{dim or 384}"
+        return "hash_fallback:384"
+
+    def _embed_texts_np(self, texts: Sequence[str], *, mode: str = "query") -> np.ndarray:
+        """Embed texts into a contiguous `(N, dim)` float32 numpy array using active embedder (ONNX / ST / hash)."""
+        items = [str(t or "") for t in texts]
+        if not items:
+            dim = int(getattr(self.rag_pipeline.csdl_vector, "kich_thuoc", 384) or 384)
+            return np.zeros((0, dim), dtype=np.float32)
+
+        if self._onnx_embedder is not None:
+            if mode == "passage":
+                return self._onnx_embedder.embed_passages(items)
+            return self._onnx_embedder.embed_queries(items)
+
+        embedder = getattr(self.rag_pipeline, "ham_embed", None) or getattr(self.rag_pipeline, "bo_nhung", None)
+        if embedder is not None:
+            nhung_fn = getattr(embedder, "nhung", None)
+            if callable(nhung_fn):
+                try:
+                    arr = nhung_fn(items)
+                    out = np.asarray(arr, dtype=np.float32)
+                    if out.ndim == 1:
+                        out = out.reshape(1, -1)
+                    if out.shape[0] == len(items):
+                        return out
+                except Exception:
+                    pass
+            # Single-item callable fallback (e.g. custom embedder function)
+            rows: List[np.ndarray] = []
+            for txt in items:
+                vec = None
+                for meth in ("nhung", "nhung_van_ban", "embed"):
+                    fn = getattr(embedder, meth, None)
+                    if callable(fn):
+                        try:
+                            vec = np.asarray(fn(txt), dtype=np.float32).flatten()
+                            break
+                        except Exception:
+                            continue
+                if vec is None and callable(embedder):
+                    try:
+                        vec = np.asarray(embedder(txt), dtype=np.float32).flatten()
+                    except Exception:
+                        vec = None
+                if vec is None:
+                    break
+                rows.append(vec)
+            if len(rows) == len(items):
+                return np.vstack(rows).astype(np.float32, copy=False)
+
+        # Deterministic signed-hash projection fallback
+        dim = int(getattr(self.rag_pipeline.csdl_vector, "kich_thuoc", 128) or 128)
+        mat = np.zeros((len(items), dim), dtype=np.float32)
+        for row_i, clean in enumerate(items):
+            for tok in self._tokenize_vn(clean) or [clean]:
+                h = hashlib.sha256(tok.encode("utf-8")).digest()
+                for i in range(0, 32, 2):
+                    idx = h[i] % dim
+                    sign = 1.0 if (h[i + 1] & 1) == 0 else -1.0
+                    mat[row_i, idx] += sign
+            norm = float(np.linalg.norm(mat[row_i]))
+            if norm > 1e-10:
+                mat[row_i] /= norm
+        return mat
+
+    def ensure_fts5_synced(self) -> Dict[str, Any]:
+        """Ensure SQLite FTS5 `vai_chunks_fts` index is 100% synchronized with `vai_chunks` (auto-backfill if drifted)."""
+        store = self.rag_pipeline.csdl_vector
+        if not isinstance(store, KhoTriThucVAIDB):
+            return {"fts5_enabled": False, "synced": False, "chunk_count": 0, "fts_count": 0, "rebuilt": False}
+        if not getattr(store, "_co_fts5", False):
+            return {"fts5_enabled": False, "synced": False, "chunk_count": len(store._ids), "fts_count": 0, "rebuilt": False}
+
+        with store._lock:
+            c_cnt = int(store._conn.execute("SELECT COUNT(*) FROM vai_chunks").fetchone()[0])
+            f_cnt = int(store._conn.execute("SELECT COUNT(*) FROM vai_chunks_fts").fetchone()[0])
+            rebuilt = False
+            if c_cnt != f_cnt:
+                rows = store._conn.execute(
+                    "SELECT ma_chunk, ma_tai_lieu, noi_dung, noi_dung_khong_dau FROM vai_chunks"
+                ).fetchall()
+                store._conn.execute("DELETE FROM vai_chunks_fts")
+                if rows:
+                    payload = [
+                        (
+                            str(r["ma_chunk"]),
+                            str(r["ma_tai_lieu"]),
+                            str(r["noi_dung"] or ""),
+                            str(r["noi_dung_khong_dau"] or fold_vietnamese(str(r["noi_dung"] or "")).lower()),
+                        )
+                        for r in rows
+                    ]
+                    store._conn.executemany(
+                        "INSERT INTO vai_chunks_fts (ma_chunk, ma_tai_lieu, noi_dung, noi_dung_khong_dau) VALUES (?, ?, ?, ?)",
+                        payload,
+                    )
+                store._conn.commit()
+                f_cnt = len(rows)
+                rebuilt = True
+        return {
+            "fts5_enabled": True,
+            "synced": True,
+            "chunk_count": c_cnt,
+            "fts_count": f_cnt,
+            "rebuilt": rebuilt,
+        }
+
+    def hybrid_bm25_search(self, question: str, top_k: int = 5, scan_limit: int = 0) -> List[Dict[str, Any]]:
+        """Run unlimited-scale SQLite FTS5 Vietnamese BM25 lexical search over the full `.vaidb` corpus.
+
+        Stage 1 queries SQLite's native inverted FTS5 index (`vai_chunks_fts`) across ALL indexed chunks
+        with column weighting (`noi_dung` accented 2.5x, `noi_dung_khong_dau` accent-folded 1.0x) in O(log N)
+        time — completely removing the legacy 1,500-chunk scan cap.
+        Stage 2 applies dual-token + legal-code precision scoring over the compact FTS5 candidate set.
+        """
         store = self.rag_pipeline.csdl_vector
         if not isinstance(store, KhoTriThucVAIDB):
             return []
-        candidates: List[Dict[str, Any]] = []
+
+        clean_q = str(question or "").strip()
+        if not clean_q:
+            return []
+
+        cap = max(1, int(top_k))
+        if getattr(store, "_co_fts5", False):
+            expr = build_fts5_vietnamese_query(clean_q)
+            if not expr:
+                return []
+            cand_limit = max(cap * 8, 64)
+            rows: List[Any] = []
+            with store._lock:
+                try:
+                    rows = store._conn.execute(
+                        """
+                        SELECT c.ma_chunk, c.ma_tai_lieu, c.noi_dung, c.metadata_json,
+                               bm25(vai_chunks_fts, 0.0, 0.0, 2.5, 1.0) AS fts_rank
+                        FROM vai_chunks_fts
+                        JOIN vai_chunks c ON c.ma_chunk = vai_chunks_fts.ma_chunk
+                        WHERE vai_chunks_fts MATCH ?
+                        ORDER BY fts_rank ASC
+                        LIMIT ?
+                        """,
+                        (expr, cand_limit),
+                    ).fetchall()
+                except Exception:
+                    rows = []
+
+            if not rows:
+                return []
+
+            raw_fts_scores = [max(0.0, -float(r["fts_rank"])) for r in rows]
+            max_fts = max(raw_fts_scores) if raw_fts_scores else 0.0
+            candidates: List[Dict[str, Any]] = []
+            fts_by_id: Dict[str, float] = {}
+            for r, raw_fts in zip(rows, raw_fts_scores):
+                cid = str(r["ma_chunk"])
+                try:
+                    meta = json.loads(str(r["metadata_json"] or "{}"))
+                except Exception:
+                    meta = {}
+                meta.setdefault("doc_id", str(r["ma_tai_lieu"] or ""))
+                norm_fts = round(float(raw_fts / max_fts), 6) if max_fts > 0.0 else 1.0
+                fts_by_id[cid] = norm_fts
+                candidates.append(
+                    {
+                        "id": cid,
+                        "ma": cid,
+                        "noi_dung": str(r["noi_dung"] or ""),
+                        "metadata": meta,
+                        "fts5_score": norm_fts,
+                        "lexical_engine": "sqlite_fts5_bm25",
+                    }
+                )
+
+            # Precision rescoring on the compact FTS5 candidate pool (<=64 chunks) for exact legal codes & tie-breaking
+            scorer = VietnameseBM25Scorer()
+            rescored = scorer.score_documents(clean_q, candidates, text_key="noi_dung", top_k=len(candidates))
+            if rescored:
+                max_bm = max(float(x.get("bm25_score") or 0.0) for x in rescored) or 1.0
+                for item in rescored:
+                    bm_norm = float(item.get("bm25_score") or 0.0) / max_bm
+                    fts_norm = float(fts_by_id.get(item["id"], 0.0))
+                    blended = round(0.60 * fts_norm + 0.40 * bm_norm, 6)
+                    item["bm25_score"] = round(float(item.get("bm25_score") or 0.0), 6)
+                    item["diem"] = blended
+                    item["lexical_engine"] = "sqlite_fts5_bm25"
+                rescored.sort(key=lambda x: (float(x.get("diem") or 0.0), float(x.get("bm25_score") or 0.0)), reverse=True)
+                return rescored[:cap]
+
+            for item in candidates[:cap]:
+                item["bm25_score"] = item["fts5_score"]
+                item["diem"] = item["fts5_score"]
+            return candidates[:cap]
+
+        # Graceful fallback only when SQLite was compiled without FTS5
+        fallback_limit = max(50, int(scan_limit)) if scan_limit and scan_limit > 0 else 5000
+        candidates = []
         with store._lock:
             rows = store._conn.execute(
                 "SELECT ma_chunk, ma_tai_lieu, noi_dung, metadata_json FROM vai_chunks ORDER BY rowid DESC LIMIT ?",
-                (max(50, int(scan_limit)),),
+                (fallback_limit,),
             ).fetchall()
         for r in rows:
             try:
@@ -478,30 +740,155 @@ class RagService:
             except Exception:
                 meta = {}
             meta.setdefault("doc_id", str(r["ma_tai_lieu"] or ""))
+            cid = str(r["ma_chunk"])
             candidates.append(
                 {
-                    "id": str(r["ma_chunk"]),
+                    "id": cid,
+                    "ma": cid,
                     "noi_dung": str(r["noi_dung"] or ""),
                     "metadata": meta,
+                    "lexical_engine": "in_memory_bm25_fallback",
                 }
             )
         if not candidates:
             return []
         scorer = VietnameseBM25Scorer()
-        return scorer.score_documents(question, candidates, text_key="noi_dung", top_k=top_k)
+        return scorer.score_documents(clean_q, candidates, text_key="noi_dung", top_k=cap)
 
-    def ingest_text(self, doc_id: str, text: str, metadata: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def _assert_production_embedding_ready(self) -> None:
+        """In strict production mode, refuse silent hash_fallback embeddings so RAG always uses real semantics."""
+        if not self.config.strict_production:
+            return
+        st = self.get_embedding_status()
+        if not st.get("is_semantic_real", False):
+            raise RuntimeError(
+                "Chế độ Production (EVONET_STRICT_PRODUCTION=true) cấm RAG hoạt động ở chế độ `hash_fallback` "
+                "(không hiểu ngữ nghĩa tiếng Việt). Hãy kích hoạt ONNX Embedding (`POST /api/rag/embedding/setup`) "
+                "hoặc cấu hình Ollama/OpenAI Embedding (`EVONET_EMBEDDING_PROVIDER=ollama`, `EVONET_EMBEDDING_MODEL=bge-m3`)."
+            )
+
+    def ingest_text(
+        self,
+        doc_id: str,
+        text: str,
+        metadata: Optional[Dict[str, Any]] = None,
+        *,
+        max_chars: Optional[int] = None,
+        overlap_chars: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        self._assert_production_embedding_ready()
         with self._ingest_lock:
             # Prune previous graph triples for this doc_id on re-ingest so stale entities never linger
             self._prune_doc_from_graph_locked(doc_id)
-            smart_chunks = self.chunk_document_smart(doc_id, text)
-            has_structured = any(c.get("has_table") or c.get("section_path") for c in smart_chunks)
+
+            # Apply RAG security sanitizer (Indirect Prompt Injection & secret scrubbing) before chunking
+            clean_text = str(text or "")
+            fw_shield = getattr(self.rag_pipeline, "_tuong_lua", None)
+            if getattr(self.rag_pipeline, "quet_bao_mat", True) and fw_shield is not None and clean_text:
+                try:
+                    sanitized = fw_shield.lam_sach_tai_lieu_rag(clean_text)
+                    if isinstance(sanitized, dict) and "van_ban_sach" in sanitized:
+                        clean_text = str(sanitized["van_ban_sach"])
+                except Exception:
+                    pass
+
+            eff_max_chars = int(max_chars) if max_chars is not None else 800
+            eff_overlap = int(overlap_chars) if overlap_chars is not None else min(100, eff_max_chars // 6)
+            smart_chunks = self.chunk_document_smart(
+                doc_id,
+                clean_text,
+                max_chars=max(120, eff_max_chars),
+                overlap_chars=max(0, eff_overlap),
+            )
+            if not smart_chunks and clean_text.strip():
+                smart_chunks = [
+                    {
+                        "text": clean_text.strip(),
+                        "section_path": doc_id,
+                        "has_table": False,
+                        "page": None,
+                    }
+                ]
+
+            table_chunk_count = sum(1 for c in smart_chunks if c.get("has_table"))
             ingest_meta = dict(metadata or {})
-            if has_structured:
-                ingest_meta["table_aware_chunking"] = True
-                ingest_meta["smart_chunk_count"] = len(smart_chunks)
-            chunks = self.rag_pipeline.them_tai_lieu(doc_id, text, metadata=ingest_meta)
-            triples = self.graph_extractor.trich_xuat(text)
+            ingest_meta["table_aware_chunking"] = True
+            ingest_meta["chunking_mode"] = "table_aware"
+            ingest_meta["smart_chunk_count"] = len(smart_chunks)
+            ingest_meta["table_chunk_count"] = table_chunk_count
+
+            store = self.rag_pipeline.csdl_vector
+            if isinstance(store, KhoTriThucVAIDB):
+                store.xoa_tai_lieu(doc_id)
+                chunk_texts = [str(c["text"]) for c in smart_chunks]
+                chunk_ids = [f"{doc_id}_chunk_{i}" for i in range(len(smart_chunks))]
+                chunk_metas: List[Dict[str, Any]] = []
+                for i, c in enumerate(smart_chunks):
+                    cmeta = {
+                        **ingest_meta,
+                        "noi_dung": str(c["text"]),
+                        "page_content": str(c["text"]),
+                        "tai_lieu_goc": doc_id,
+                        "doc_id": doc_id,
+                        "chunk_index": i,
+                        "section_path": str(c.get("section_path") or ""),
+                        "has_table": bool(c.get("has_table", False)),
+                    }
+                    if c.get("page") is not None:
+                        cmeta["page"] = int(c["page"])
+                    chunk_metas.append(cmeta)
+
+                if chunk_texts:
+                    vecs = self._embed_texts_np(chunk_texts, mode="passage")
+                    if len(store._ids) > 0 and vecs.shape[1] != store.kich_thuoc:
+                        raise ValueError(
+                            f"Embedding dimension mismatch ({vecs.shape[1]}d vs existing .vaidb {store.kich_thuoc}d). "
+                            "Call POST /api/rag/reindex first to migrate existing chunks."
+                        )
+                    store.chen_batch(chunk_ids, vecs, chunk_metas)
+                    # Dual-write to shared HA vector backend (Qdrant / pgvector) when configured
+                    vec_backend = getattr(self.cluster_runtime, "vector", None)
+                    if vec_backend is not None and callable(getattr(vec_backend, "is_cluster_shared", None)) and vec_backend.is_cluster_shared():
+                        try:
+                            if callable(getattr(vec_backend, "ensure_collection", None)):
+                                vec_backend.ensure_collection("global", dim=int(vecs.shape[1]))
+                            if callable(getattr(vec_backend, "upsert_chunks", None)):
+                                vec_backend.upsert_chunks(
+                                    "global",
+                                    [
+                                        {
+                                            "id": cid,
+                                            "doc_id": doc_id,
+                                            "text": ctext,
+                                            "vector": vec.tolist(),
+                                            "metadata": cmeta,
+                                        }
+                                        for cid, ctext, vec, cmeta in zip(chunk_ids, chunk_texts, vecs, chunk_metas)
+                                    ],
+                                )
+                        except Exception:
+                            pass
+
+                sha = hashlib.sha256(clean_text.encode("utf-8")).hexdigest()
+                store.ghi_nhan_tai_lieu(
+                    ma_tai_lieu=doc_id,
+                    sha256_noi_dung=sha,
+                    so_chunks=len(smart_chunks),
+                    duong_dan_nguon=ingest_meta.get("source") or ingest_meta.get("duong_dan_tep"),
+                    kich_thuoc_bytes=len(clean_text.encode("utf-8")),
+                    metadata=ingest_meta,
+                )
+                self._set_vaidb_meta(store, "embedding_fingerprint", self._active_embedding_fingerprint())
+                # Keep retriever document map synchronized for any legacy callers
+                try:
+                    self.rag_pipeline.trich_xuat._van_ban_goc[doc_id] = clean_text
+                except Exception:
+                    pass
+                chunks = len(smart_chunks)
+            else:
+                chunks = self.rag_pipeline.them_tai_lieu(doc_id, clean_text, metadata=ingest_meta)
+
+            triples = self.graph_extractor.trich_xuat(clean_text)
             added_edges: List[List[str]] = []
             added_nodes: set[str] = set()
             if triples:
@@ -516,7 +903,7 @@ class RagService:
                         added_nodes.add(v)
             else:
                 # Always connect document node to summary keyword nodes so GraphRAG has structure
-                words = [w.strip(".,:;!?()[]{}") for w in text.split() if len(w.strip(".,:;!?()[]{}")) > 4]
+                words = [w.strip(".,:;!?()[]{}") for w in clean_text.split() if len(w.strip(".,:;!?()[]{}")) > 4]
                 top_terms = list(dict.fromkeys(words))[:6]
                 for term in top_terms:
                     self.graph_store.them_bo_ba(doc_id, "đề cập", term)
@@ -543,6 +930,8 @@ class RagService:
             "status": "ok",
             "doc_id": doc_id,
             "chunks": chunks,
+            "chunking_mode": "table_aware",
+            "table_chunks": table_chunk_count,
             "triples_extracted": len(triples),
             "stats": stats,
         }
@@ -558,11 +947,19 @@ class RagService:
             raise ValueError(f"No readable text extracted from '{file_path}'.")
 
         meta = {"source": str(path), "filename": path.name, "size_bytes": path.stat().st_size, **extra_meta}
+        raw_cs = max(50, int(chunk_size))
+        eff_max_chars = max(240, raw_cs * 3) if raw_cs <= 400 else raw_cs
         with self._ingest_lock:
             prev_chunk_size = self.rag_pipeline.cat_van_ban.kich_thuoc
-            self.rag_pipeline.cat_van_ban.kich_thuoc = max(50, int(chunk_size))
+            self.rag_pipeline.cat_van_ban.kich_thuoc = raw_cs
             try:
-                res = self.ingest_text(doc_id=doc_id, text=text, metadata=meta)
+                res = self.ingest_text(
+                    doc_id=doc_id,
+                    text=text,
+                    metadata=meta,
+                    max_chars=eff_max_chars,
+                    overlap_chars=min(120, eff_max_chars // 6),
+                )
                 res["format"] = fmt_label
                 res["ocr_used"] = bool(extra_meta.get("ocr_used", False))
                 res["char_count"] = len(text)
@@ -598,6 +995,8 @@ class RagService:
                             "size_bytes": int(row.get("kich_thuoc_bytes") or meta.get("size_bytes") or 0),
                             "format": str(meta.get("format") or (Path(doc_id).suffix.lstrip(".") if "." in doc_id else "text")),
                             "ocr_used": bool(meta.get("ocr_used", False)),
+                            "chunking_mode": str(meta.get("chunking_mode") or "legacy"),
+                            "table_chunks": int(meta.get("table_chunk_count") or 0),
                             "source": row.get("duong_dan_nguon") or meta.get("source"),
                             "updated_at": str(row.get("cap_nhat_luc") or ""),
                         }
@@ -639,6 +1038,9 @@ class RagService:
                             "text": txt,
                             "char_count": len(txt),
                             "page": int(pm.group(1)) if pm else meta.get("page"),
+                            "section_path": str(meta.get("section_path") or ""),
+                            "has_table": bool(meta.get("has_table", False)),
+                            "chunking_mode": str(meta.get("chunking_mode") or "legacy"),
                             "updated_at": str(r["cap_nhat_luc"] or ""),
                         }
                     )
@@ -657,6 +1059,15 @@ class RagService:
                 store = self.rag_pipeline.csdl_vector
                 if isinstance(store, KhoTriThucVAIDB):
                     deleted_chunks = int(store.xoa_tai_lieu(clean_id) or 0)
+
+            # Propagate deletion to shared HA vector backend when active
+            vec_backend = getattr(self.cluster_runtime, "vector", None)
+            if vec_backend is not None and callable(getattr(vec_backend, "is_cluster_shared", None)) and vec_backend.is_cluster_shared():
+                try:
+                    if callable(getattr(vec_backend, "delete_document", None)):
+                        vec_backend.delete_document("global", clean_id)
+                except Exception:
+                    pass
 
             # Prune all GraphRAG edges & orphaned nodes uniquely sourced from this document
             pruned_graph_edges = 0
@@ -715,8 +1126,121 @@ class RagService:
             return {"status": "ok", "index": "HNSW", "detail": info, "stats": self.get_stats()}
         return {"status": "skipped", "message": "Active vector store is not KhoTriThucVAIDB."}
 
+    def _vector_search_vaidb(self, query: str, top_k: int = 10) -> List[Dict[str, Any]]:
+        """Run dense/vector search directly against `.vaidb` using active query embedder (E5 query-prefix aware)."""
+        store = self.rag_pipeline.csdl_vector
+        if not isinstance(store, KhoTriThucVAIDB):
+            return []
+        if len(store._ids) == 0:
+            return []
+        try:
+            q_vec = self._embed_texts_np([query], mode="query")[0]
+        except Exception:
+            return []
+        if q_vec.shape[0] != store.kich_thuoc:
+            # Dimension mismatch before reindex: skip vector search safely while FTS5 continues serving
+            return []
+        hits = store.tim_kiem(q_vec, top_k=max(1, int(top_k)))
+        normalized: List[Dict[str, Any]] = []
+        for h in hits or []:
+            meta = h.get("metadata") if isinstance(h.get("metadata"), dict) else {}
+            cid = str(h.get("ma") or h.get("id") or "")
+            score = float(h.get("diem", h.get("score", 0.0)) or 0.0)
+            nd = str(meta.get("noi_dung") or h.get("noi_dung") or "")
+            normalized.append(
+                {
+                    "id": cid,
+                    "ma": cid,
+                    "noi_dung": nd,
+                    "diem": round(score, 6),
+                    "vector_score": round(score, 6),
+                    "metadata": meta,
+                    "tai_lieu_goc": meta.get("tai_lieu_goc") or meta.get("doc_id") or "",
+                }
+            )
+        return normalized
+
+    def _hybrid_retrieve(self, question: str, top_k: int = 5, *, rerank: bool = True) -> Tuple[List[Dict[str, Any]], str, str]:
+        """Run unified Vector (ONNX/ST/Hash) + Unlimited SQLite FTS5 BM25 + canonical-ID RRF + dense-aware rerank."""
+        cap = max(1, int(top_k))
+        store = self.rag_pipeline.csdl_vector
+        vec_hits: List[Dict[str, Any]] = []
+        vec_backend = getattr(self.cluster_runtime, "vector", None)
+        if (
+            vec_backend is not None
+            and callable(getattr(vec_backend, "is_cluster_shared", None))
+            and vec_backend.is_cluster_shared()
+            and callable(getattr(vec_backend, "search", None))
+        ):
+            try:
+                q_vec = self._embed_texts_np([question], mode="query")[0].tolist()
+                cluster_hits = list(vec_backend.search("global", q_vec, top_k=max(cap * 3, 15)) or [])
+                for ch in cluster_hits:
+                    if not isinstance(ch, dict):
+                        continue
+                    c_meta = ch.get("metadata") if isinstance(ch.get("metadata"), dict) else {}
+                    c_txt = str(ch.get("text") or c_meta.get("noi_dung") or "")
+                    vec_hits.append(
+                        {
+                            "ma": str(ch.get("id") or ch.get("chunk_id") or ""),
+                            "diem": float(ch.get("score") or 0.0),
+                            "vector_score": float(ch.get("score") or 0.0),
+                            "noi_dung": c_txt,
+                            "metadata": {**c_meta, "noi_dung": c_txt, "doc_id": ch.get("doc_id") or c_meta.get("doc_id")},
+                        }
+                    )
+            except Exception:
+                vec_hits = []
+        if not vec_hits:
+            if isinstance(store, KhoTriThucVAIDB):
+                vec_hits = self._vector_search_vaidb(question, top_k=max(cap * 3, 15))
+            else:
+                vec_hits = list(self.rag_pipeline.tim_kiem(question, top_k=max(cap * 2, 10)) or [])
+
+        bm25_hits: List[Dict[str, Any]] = []
+        lexical_engine = "none"
+        try:
+            bm25_hits = self.hybrid_bm25_search(question, top_k=max(cap * 3, 15))
+            if bm25_hits:
+                lexical_engine = str(bm25_hits[0].get("lexical_engine") or "sqlite_fts5_bm25")
+        except Exception:
+            bm25_hits = []
+
+        def _canon_id(item: Dict[str, Any]) -> str:
+            cid = str(item.get("id") or item.get("ma") or item.get("chunk_id") or "").strip()
+            if cid:
+                return cid
+            meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+            return str(meta.get("noi_dung") or item.get("noi_dung") or "")[:120]
+
+        if bm25_hits and vec_hits:
+            fused = rrf_fuse([vec_hits, bm25_hits], id_fn=_canon_id, top_k=max(cap * 2, 10))
+            # Preserve vector_score on fused hits for dense-aware reranking
+            vec_scores = {_canon_id(v): float(v.get("vector_score", v.get("diem", 0.0)) or 0.0) for v in vec_hits}
+            for item in fused:
+                k = _canon_id(item)
+                if k in vec_scores:
+                    item["vector_score"] = vec_scores[k]
+            raw_sources = fused
+            retrieval_mode = "hybrid_bm25_rrf"
+        elif bm25_hits:
+            raw_sources = bm25_hits[: max(cap * 2, 10)]
+            retrieval_mode = "hybrid_bm25_rrf"
+        else:
+            raw_sources = vec_hits[: max(cap * 2, 10)]
+            retrieval_mode = "vector_only"
+
+        is_dense = self.get_embedding_status().get("mode") == "dense"
+        sources = (
+            self.rerank_sources(question, raw_sources, dense_mode=is_dense)
+            if (rerank and len(raw_sources) > 1)
+            else raw_sources
+        )
+        return sources[:cap], retrieval_mode, lexical_engine
+
     def search(self, query: str, top_k: int = 5) -> List[Dict[str, Any]]:
-        return self.rag_pipeline.tim_kiem(query, top_k=top_k)
+        sources, _, _ = self._hybrid_retrieve(query, top_k=top_k, rerank=True)
+        return sources
 
     @staticmethod
     def build_citations(sources: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -802,30 +1326,75 @@ class RagService:
         ]
 
     @classmethod
-    def rerank_sources(cls, question: str, sources: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Hybrid BM25-like lexical + legal citation + vector score reranker for Agentic Legal/Enterprise RAG."""
+    def rerank_sources(
+        cls,
+        question: str,
+        sources: List[Dict[str, Any]],
+        *,
+        dense_mode: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Hybrid BM25-like lexical + legal citation + calibrated dense vector reranker for Vietnamese Enterprise RAG."""
         if not sources or len(sources) <= 1:
             return list(sources or [])
-        q_tokens = set(cls._tokenize_vn(question))
+        from evonet_studio.services.rag_chunking import _VN_STOPWORDS
+
+        raw_q_tokens = cls._tokenize_vn(question)
+        filtered_q = [t for t in raw_q_tokens if t not in _VN_STOPWORDS and fold_vietnamese(t) not in _VN_STOPWORDS]
+        q_tokens = set(filtered_q if filtered_q else raw_q_tokens)
+        q_folded_tokens = {fold_vietnamese(t) for t in q_tokens}
         q_legal_refs = {m.group(0).lower().strip() for m in cls._LEGAL_REF_RE.finditer(question or "")}
+
+        # Vietnamese compound bigrams prevent false single-syllable collisions ("nhân sự" vs "cá nhân", "quy định" vs "nghị định")
+        q_bigrams = {f"{raw_q_tokens[i]} {raw_q_tokens[i + 1]}" for i in range(len(raw_q_tokens) - 1)}
+        q_folded_bigrams = {fold_vietnamese(bg) for bg in q_bigrams}
+
+        # Calibrate anisotropic dense cosine scores (e.g. E5/BGE living in [0.75, 0.92]) across the candidate pool
+        raw_bases: List[float] = []
+        for src in sources:
+            raw_val = src.get("vector_score") if (dense_mode and src.get("vector_score") is not None) else src.get("diem", src.get("score"))
+            try:
+                raw_bases.append(float(raw_val) if raw_val is not None else 0.5)
+            except (TypeError, ValueError):
+                raw_bases.append(0.5)
+        b_min = min(raw_bases) if raw_bases else 0.0
+        b_max = max(raw_bases) if raw_bases else 1.0
+        b_span = b_max - b_min
+
         scored: List[Tuple[float, int, Dict[str, Any]]] = []
-        for idx, src in enumerate(sources):
+        for idx, (src, base_score) in enumerate(zip(sources, raw_bases)):
             meta = src.get("metadata") if isinstance(src.get("metadata"), dict) else {}
             txt = str(meta.get("noi_dung") or src.get("noi_dung") or src.get("text") or "").strip()
-            raw_base = src.get("diem", src.get("score"))
-            try:
-                base_score = float(raw_base) if raw_base is not None else 0.5
-            except (TypeError, ValueError):
-                base_score = 0.5
-            d_tokens = set(cls._tokenize_vn(txt))
-            overlap = (len(q_tokens & d_tokens) / max(1, len(q_tokens))) if q_tokens else 0.0
+            d_tok_list = cls._tokenize_vn(txt)
+            d_tokens = set(d_tok_list)
+            d_folded = {fold_vietnamese(t) for t in d_tokens}
+            exact_ov = (len(q_tokens & d_tokens) / max(1, len(q_tokens))) if q_tokens else 0.0
+            folded_ov = (len(q_folded_tokens & d_folded) / max(1, len(q_folded_tokens))) if q_folded_tokens else 0.0
+            overlap = max(exact_ov, 0.9 * folded_ov)
+
+            d_bigrams = {f"{d_tok_list[i]} {d_tok_list[i + 1]}" for i in range(len(d_tok_list) - 1)}
+            d_folded_bigrams = {fold_vietnamese(bg) for bg in d_bigrams}
+            bg_ov = (
+                max(
+                    len(q_bigrams & d_bigrams) / max(1, len(q_bigrams)),
+                    0.9 * (len(q_folded_bigrams & d_folded_bigrams) / max(1, len(q_folded_bigrams))),
+                )
+                if q_bigrams
+                else overlap
+            )
+
             legal_boost = 0.0
             if q_legal_refs:
                 txt_low = txt.lower()
                 matched_refs = sum(1 for ref in q_legal_refs if ref in txt_low)
                 if matched_refs:
                     legal_boost = min(0.35, 0.2 * matched_refs)
-            combined = round(0.55 * min(1.0, max(0.0, base_score)) + 0.45 * overlap + legal_boost, 4)
+            if dense_mode and b_span > 1e-4:
+                calibrated_base = (base_score - b_min) / b_span
+                # In neural dense mode, prioritize semantic cosine + Vietnamese compound bigrams over noisy single syllables
+                combined = round(0.84 * calibrated_base + 0.16 * bg_ov + legal_boost, 4)
+            else:
+                rrf_bonus = min(0.12, float(src.get("rrf_score") or 0.0) * 3.0)
+                combined = round(0.55 * min(1.0, max(0.0, base_score)) + 0.45 * overlap + legal_boost + rrf_bonus, 4)
             enriched = dict(src)
             enriched["rerank_score"] = combined
             scored.append((combined, -idx, enriched))
@@ -904,82 +1473,300 @@ class RagService:
             "evidence_map": evidence_map,
         }
 
-    def embed_texts(self, texts: List[str]) -> List[List[float]]:
-        """Generate dense embedding vectors using vietnamese-ai's BoNhungVanBan (OpenAI /v1/embeddings compatible)."""
-        embedder = getattr(self.rag_pipeline, "ham_embed", None) or getattr(self.rag_pipeline, "bo_nhung", None)
-        vectors: List[List[float]] = []
-        for txt in texts:
-            clean = str(txt or "")
-            vec = None
-            if embedder is not None:
-                for meth in ("nhung", "nhung_van_ban", "embed"):
-                    fn = getattr(embedder, meth, None)
-                    if callable(fn):
-                        try:
-                            out = fn(clean)
-                            if hasattr(out, "tolist"):
-                                out = out.tolist()
-                            if isinstance(out, list) and out and isinstance(out[0], list):
-                                out = out[0]
-                            if isinstance(out, (list, tuple)) and out:
-                                vec = [round(float(x), 6) for x in out]
-                                break
-                        except Exception:
-                            continue
-            if vec is None:
-                # Deterministic 128-dim signed-hash projection fallback when embedder method differs
-                import hashlib
-
-                dim = 128
-                acc = [0.0] * dim
-                for tok in self._tokenize_vn(clean) or [clean]:
-                    h = hashlib.sha256(tok.encode("utf-8")).digest()
-                    for i in range(0, 32, 2):
-                        idx = h[i] % dim
-                        sign = 1.0 if (h[i + 1] & 1) == 0 else -1.0
-                        acc[idx] += sign
-                norm = sum(v * v for v in acc) ** 0.5 or 1.0
-                vec = [round(v / norm, 6) for v in acc]
-            vectors.append(vec)
-        return vectors
+    def embed_texts(self, texts: List[str], *, mode: str = "query") -> List[List[float]]:
+        """Generate dense embedding vectors using active ONNX CPU / SentenceTransformers / BoNhungVanBan backend."""
+        if not texts:
+            return []
+        mat = self._embed_texts_np(texts, mode=mode)
+        return [[round(float(x), 6) for x in row] for row in mat.tolist()]
 
     def get_embedding_status(self) -> Dict[str, Any]:
-        """Inspect whether RAG vector search uses dense semantic embeddings or deterministic hash fallback."""
-        embedder = getattr(self.rag_pipeline, "ham_embed", None) or getattr(self.rag_pipeline, "bo_nhung", None)
-        if embedder is not None:
-            mode_attr = str(getattr(embedder, "_che_do", "") or "").lower()
-            if mode_attr == "sentence_transformers" or (
-                getattr(embedder, "_model", None) is not None and "hash" not in mode_attr
-            ):
-                return {
-                    "mode": "dense",
-                    "backend": str(getattr(embedder, "ten_model", None) or type(embedder).__name__),
-                    "warning": None,
+        """Inspect active embedding backend (ONNX CPU / SentenceTransformers / hash fallback), FTS5 sync, and reindex status."""
+        store = self.rag_pipeline.csdl_vector
+        index_dim: Optional[int] = None
+        index_fp: Optional[str] = None
+        chunk_count = 0
+        fts5_enabled = False
+        fts5_chunk_count = 0
+        if isinstance(store, KhoTriThucVAIDB):
+            index_dim = int(store.kich_thuoc)
+            index_fp = self._get_vaidb_meta(store, "embedding_fingerprint")
+            chunk_count = len(store._ids)
+            fts5_enabled = bool(getattr(store, "_co_fts5", False))
+            if fts5_enabled:
+                try:
+                    with store._lock:
+                        fts5_chunk_count = int(store._conn.execute("SELECT COUNT(*) FROM vai_chunks_fts").fetchone()[0])
+                except Exception:
+                    fts5_chunk_count = 0
+
+        ort_info = check_onnx_runtime_support()
+        local_bundles = discover_local_onnx_bundles(self.config.embeddings_dir)
+        catalog = list(ONNX_EMBEDDING_CATALOG.values())
+
+        base: Dict[str, Any]
+        if self._onnx_embedder is not None:
+            base = self._onnx_embedder.status_dict()
+        else:
+            embedder = getattr(self.rag_pipeline, "ham_embed", None) or getattr(self.rag_pipeline, "bo_nhung", None)
+            base = {
+                "mode": "hash_fallback",
+                "provider": "hash_fallback",
+                "backend": "deterministic_hash_projection",
+                "model_id": None,
+                "dim": int(getattr(embedder, "kich_thuoc", index_dim or 384) or 384),
+                "fingerprint": self._active_embedding_fingerprint(),
+                "warning": (
+                    "RAG đang dùng bộ nhúng hash/từ khóa (chưa bật ONNX CPU Embedding). "
+                    "Bấm 'Tải & Kích hoạt ONNX CPU' (multilingual-e5-small-int8 ~129MB, không cần GPU/PyTorch) "
+                    "hoặc chạy `evonet rag-embed --setup multilingual-e5-small-int8` để tìm kiếm ngữ nghĩa sâu tiếng Việt."
+                ),
+            }
+            if embedder is not None:
+                mode_attr = str(getattr(embedder, "_che_do", "") or "").lower()
+                if mode_attr == "sentence_transformers" or (
+                    getattr(embedder, "_model", None) is not None and "hash" not in mode_attr
+                ):
+                    base = {
+                        "mode": "dense",
+                        "provider": "sentence_transformers",
+                        "backend": str(getattr(embedder, "ten_model", None) or type(embedder).__name__),
+                        "model_id": str(getattr(embedder, "ten_model", None) or type(embedder).__name__),
+                        "dim": int(getattr(embedder, "kich_thuoc", index_dim or 384) or 384),
+                        "fingerprint": self._active_embedding_fingerprint(),
+                        "warning": None,
+                    }
+                elif mode_attr and "hash" in mode_attr:
+                    base["backend"] = mode_attr
+                else:
+                    fn_name = getattr(embedder, "__name__", type(embedder).__name__)
+                    if callable(embedder) and "hash" not in str(fn_name).lower() and not hasattr(embedder, "_che_do"):
+                        base = {
+                            "mode": "dense",
+                            "provider": "custom_callable",
+                            "backend": str(fn_name),
+                            "model_id": str(fn_name),
+                            "dim": int(getattr(embedder, "kich_thuoc", index_dim or 384) or 384),
+                            "fingerprint": self._active_embedding_fingerprint(),
+                            "warning": None,
+                        }
+
+        active_dim = int(base.get("dim") or 384)
+        active_fp = str(base.get("fingerprint") or self._active_embedding_fingerprint())
+        reindex_required = False
+        if chunk_count > 0:
+            if index_dim is not None and index_dim != active_dim:
+                reindex_required = True
+            elif index_fp and index_fp != active_fp:
+                reindex_required = True
+            elif index_fp is None and base.get("mode") == "dense":
+                # Legacy chunks indexed before fingerprint tracking when dense mode is now active
+                reindex_required = True
+
+        if reindex_required and not base.get("warning"):
+            base["warning"] = (
+                f"Kho .vaidb hiện có {chunk_count} chunks được nhúng bởi '{index_fp or f'legacy:{index_dim}d'}', "
+                f"khác với mô hình đang hoạt động '{active_fp}'. Hãy chạy Re-index (`POST /api/rag/reindex`) "
+                "để cập nhật toàn bộ vector sang không gian ngữ nghĩa mới."
+            )
+
+        is_semantic_real = bool(base.get("mode") == "dense" and base.get("provider") != "hash_fallback")
+        base.update(
+            {
+                "is_semantic_real": is_semantic_real,
+                "production_ready": bool(is_semantic_real and not reindex_required),
+                "strict_production": bool(self.config.strict_production),
+                "index_dim": index_dim,
+                "index_fingerprint": index_fp,
+                "chunk_count": chunk_count,
+                "reindex_required": reindex_required,
+                "fts5_enabled": fts5_enabled,
+                "fts5_chunk_count": fts5_chunk_count,
+                "chunking_engine": "table_aware",
+                "lexical_engine": "sqlite_fts5_bm25" if fts5_enabled else "in_memory_bm25_fallback",
+                "onnx_runtime": ort_info,
+                "embeddings_dir": str(self.config.embeddings_dir),
+                "local_bundles": local_bundles,
+                "catalog": catalog,
+            }
+        )
+        return base
+
+    def setup_onnx_embedding(
+        self,
+        preset_or_path: str = DEFAULT_ONNX_EMBEDDING_PRESET,
+        *,
+        auto_reindex: bool = True,
+        hf_token: str = "",
+    ) -> Dict[str, Any]:
+        """Provision or activate a CPU-native ONNX INT8 dense embedding bundle and optionally re-index `.vaidb`."""
+        target = str(preset_or_path or DEFAULT_ONNX_EMBEDDING_PRESET).strip()
+        if not target:
+            target = DEFAULT_ONNX_EMBEDDING_PRESET
+
+        rt = check_onnx_runtime_support()
+        if not rt["available"]:
+            raise RuntimeError(
+                f"Thiếu thư viện ONNX CPU ({', '.join(rt['missing'])}). "
+                f"Cài nhanh (không cần PyTorch): `{rt['install_cmd']}`"
+            )
+
+        with self._ingest_lock:
+            provision_info: Dict[str, Any]
+            if target in ONNX_EMBEDDING_CATALOG:
+                provision_info = download_onnx_embedding_model(
+                    target,
+                    self.config.embeddings_dir,
+                    offline_mode=self.config.offline_mode,
+                    hf_token=hf_token,
+                )
+                bundle_dir = Path(provision_info["bundle_dir"])
+                model_id = target
+            else:
+                # Local air-gapped folder or `.onnx` file (or preset folder inside embeddings_dir)
+                cand_direct = Path(target)
+                cand_in_emb = self.config.embeddings_dir / target
+                if cand_in_emb.exists():
+                    bundle_path = cand_in_emb.resolve()
+                elif cand_direct.exists():
+                    bundle_path = cand_direct.resolve()
+                else:
+                    raise FileNotFoundError(
+                        f"ONNX embedding preset or local bundle not found: '{target}'. "
+                        f"Valid presets: {', '.join(ONNX_EMBEDDING_CATALOG.keys())}"
+                    )
+                bundle_dir = bundle_path.parent if bundle_path.is_file() else bundle_path
+                model_id = bundle_dir.name
+                provision_info = {
+                    "status": "local_activated",
+                    "preset_id": model_id,
+                    "bundle_dir": str(bundle_dir),
                 }
-            if mode_attr and "hash" in mode_attr:
+
+            new_embedder = load_onnx_embedder_from_dir(bundle_dir, model_id=model_id)
+            write_active_bundle_config(self.config.embeddings_dir, model_id=new_embedder.model_id, bundle_dir=bundle_dir)
+
+            prev_onnx = self._onnx_embedder
+            self._onnx_embedder = new_embedder
+            self.rag_pipeline.ham_embed = new_embedder
+            self.rag_pipeline._embedder = new_embedder
+            if hasattr(self.rag_pipeline, "trich_xuat"):
+                self.rag_pipeline.trich_xuat.ham_embed = new_embedder
+            if prev_onnx is not None and prev_onnx is not new_embedder:
+                try:
+                    prev_onnx.close()
+                except Exception:
+                    pass
+
+            reindex_res: Optional[Dict[str, Any]] = None
+            store = self.rag_pipeline.csdl_vector
+            if isinstance(store, KhoTriThucVAIDB):
+                if len(store._ids) == 0:
+                    if store.kich_thuoc != new_embedder.kich_thuoc:
+                        store._cap_nhat_kich_thuoc_meta(new_embedder.kich_thuoc)
+                    self._set_vaidb_meta(store, "embedding_fingerprint", new_embedder.fingerprint)
+                elif auto_reindex:
+                    reindex_res = self.reindex_embeddings()
+
+            return {
+                "status": "ok",
+                "provision": provision_info,
+                "reindexed": reindex_res,
+                "embedding_status": self.get_embedding_status(),
+            }
+
+    def reindex_embeddings(self) -> Dict[str, Any]:
+        """Atomically re-embed all chunks in `.vaidb` with the active embedder, sync FTS5, and refresh HNSW."""
+        store = self.rag_pipeline.csdl_vector
+        if not isinstance(store, KhoTriThucVAIDB):
+            return {"status": "skipped", "reindexed_chunks": 0, "message": "Active vector store is not KhoTriThucVAIDB."}
+
+        with self._ingest_lock:
+            with store._lock:
+                rows = store._conn.execute(
+                    "SELECT ma_chunk, ma_tai_lieu, noi_dung, metadata_json FROM vai_chunks ORDER BY rowid ASC"
+                ).fetchall()
+
+            active_fp = self._active_embedding_fingerprint()
+            if not rows:
+                probe_dim = int(self._onnx_embedder.kich_thuoc) if self._onnx_embedder is not None else int(
+                    getattr(getattr(self.rag_pipeline, "ham_embed", None), "kich_thuoc", store.kich_thuoc) or store.kich_thuoc
+                )
+                with store._lock:
+                    if store.kich_thuoc != probe_dim:
+                        store._cap_nhat_kich_thuoc_meta(probe_dim)
+                    store._conn.execute(
+                        "INSERT OR REPLACE INTO vai_meta(khoa, gia_tri) VALUES (?, ?)",
+                        ("embedding_fingerprint", active_fp),
+                    )
+                    store._conn.commit()
                 return {
-                    "mode": "hash_fallback",
-                    "backend": mode_attr,
-                    "warning": (
-                        "RAG đang dùng bộ nhúng hash/hybrid từ khóa (chưa cài sentence-transformers). "
-                        "Để tìm kiếm ngữ nghĩa sâu tiếng Việt, hãy cài `pip install sentence-transformers`."
-                    ),
+                    "status": "ok",
+                    "reindexed_chunks": 0,
+                    "dim": probe_dim,
+                    "fingerprint": active_fp,
+                    "embedding_status": self.get_embedding_status(),
                 }
-            fn_name = getattr(embedder, "__name__", type(embedder).__name__)
-            if callable(embedder) and "hash" not in str(fn_name).lower() and not hasattr(embedder, "_che_do"):
-                return {
-                    "mode": "dense",
-                    "backend": str(fn_name),
-                    "warning": None,
-                }
-        return {
-            "mode": "hash_fallback",
-            "backend": "deterministic_hash_projection",
-            "warning": (
-                "RAG đang dùng bộ nhúng hash/hybrid từ khóa (chưa cài sentence-transformers / ONNX embedding). "
-                "Để tìm kiếm ngữ nghĩa sâu tiếng Việt, hãy cài `pip install sentence-transformers` hoặc cấu hình embedding backend."
-            ),
-        }
+
+            chunk_texts = [str(r["noi_dung"] or "") for r in rows]
+            vecs = self._embed_texts_np(chunk_texts, mode="passage")
+            new_dim = int(vecs.shape[1])
+
+            with store._lock:
+                store._conn.execute("BEGIN IMMEDIATE")
+                try:
+                    for row, vec in zip(rows, vecs):
+                        v32 = np.asarray(vec, dtype=np.float32).flatten()
+                        v_norm = float(np.linalg.norm(v32))
+                        nd = str(row["noi_dung"] or "")
+                        kd = fold_vietnamese(nd).lower()
+                        store._conn.execute(
+                            "UPDATE vai_chunks SET vector_blob = ?, vector_norm = ?, noi_dung_khong_dau = ? WHERE ma_chunk = ?",
+                            (v32.tobytes(), v_norm, kd, str(row["ma_chunk"])),
+                        )
+                    if getattr(store, "_co_fts5", False):
+                        store._conn.execute("DELETE FROM vai_chunks_fts")
+                        store._conn.executemany(
+                            "INSERT INTO vai_chunks_fts (ma_chunk, ma_tai_lieu, noi_dung, noi_dung_khong_dau) VALUES (?, ?, ?, ?)",
+                            [
+                                (
+                                    str(r["ma_chunk"]),
+                                    str(r["ma_tai_lieu"]),
+                                    str(r["noi_dung"] or ""),
+                                    fold_vietnamese(str(r["noi_dung"] or "")).lower(),
+                                )
+                                for r in rows
+                            ],
+                        )
+                    # Clear persisted HNSW/quantization artifacts from previous vector space
+                    store._conn.execute("DELETE FROM vai_hnsw_meta")
+                    store._conn.execute("DELETE FROM vai_hnsw_nodes")
+                    store._conn.execute("DELETE FROM vai_quant_index")
+                    store._conn.execute(
+                        "INSERT OR REPLACE INTO vai_meta(khoa, gia_tri) VALUES (?, ?)",
+                        ("kich_thuoc", str(new_dim)),
+                    )
+                    store._conn.execute(
+                        "INSERT OR REPLACE INTO vai_meta(khoa, gia_tri) VALUES (?, ?)",
+                        ("embedding_fingerprint", active_fp),
+                    )
+                    store._conn.commit()
+                except Exception:
+                    store._conn.rollback()
+                    raise
+
+                store.kich_thuoc = new_dim
+                store._nap_bo_nho_dem_vector()
+
+            self._hnsw_dirty = True
+            self._maybe_refresh_hnsw_locked()
+            return {
+                "status": "ok",
+                "reindexed_chunks": len(rows),
+                "dim": new_dim,
+                "fingerprint": active_fp,
+                "embedding_status": self.get_embedding_status(),
+            }
 
     def query(
         self,
@@ -990,44 +1777,44 @@ class RagService:
         rerank: bool = True,
         verify_citations: bool = True,
     ) -> Dict[str, Any]:
-        res = self.rag_pipeline.hoi(question, top_k=top_k)
+        self._assert_production_embedding_ready()
         # Bound internal RAGPipeline query history list to prevent unbounded memory growth
         hist = getattr(self.rag_pipeline, "_lich_su", None)
         if isinstance(hist, list) and len(hist) > 200:
             del hist[:-200]
 
-        if res.get("bi_chan"):
-            return {
-                "question": question,
-                "answer": str(res.get("tra_loi", "") or ""),
-                "blocked": True,
-                "sources": [],
-                "citations": [],
-                "graph_context": [],
-                "citation_verification": None,
-                "source_count": 0,
-                "ragas": None,
-                "embedding_status": self.get_embedding_status(),
-            }
+        # Step 1: Enforce input AI Firewall before retrieval (matches RAGPipeline.hoi security boundary)
+        fw_shield = getattr(self.rag_pipeline, "_tuong_lua", None)
+        if getattr(self.rag_pipeline, "bat_tuong_lua", False) and fw_shield is not None:
+            try:
+                kq_in = fw_shield.kiem_tra_dau_vao(str(question))
+                if isinstance(kq_in, dict) and not kq_in.get("an_toan", True):
+                    return {
+                        "question": question,
+                        "answer": f"[Bị chặn bởi Tường lửa AI]: {kq_in.get('ly_do', 'Nội dung không an toàn')}",
+                        "blocked": True,
+                        "sources": [],
+                        "citations": [],
+                        "graph_context": [],
+                        "citation_verification": None,
+                        "source_count": 0,
+                        "ragas": None,
+                        "retrieval_mode": "blocked",
+                        "lexical_engine": "none",
+                        "embedding_status": self.get_embedding_status(),
+                    }
+            except Exception:
+                pass
 
-        raw_sources = list(res.get("nguon", []) or [])
-        retrieval_mode = "vector_only"
-        try:
-            bm25_hits = self.hybrid_bm25_search(question, top_k=max(top_k, 5))
-            if bm25_hits:
-                raw_sources = rrf_fuse([raw_sources, bm25_hits], top_k=max(top_k, len(raw_sources), 5))
-                retrieval_mode = "hybrid_bm25_rrf"
-        except Exception:
-            pass
-        sources = self.rerank_sources(question, raw_sources) if (rerank and len(raw_sources) > 1) else raw_sources
-        sources = sources[: max(1, int(top_k))]
+        # Step 2: Unified Dense/Vector + Unlimited SQLite FTS5 BM25 + RRF + Dense-Aware Rerank
+        sources, retrieval_mode, lexical_engine = self._hybrid_retrieve(question, top_k=top_k, rerank=rerank)
         citations = self.build_citations(sources)
         graph_context = self.retrieve_graph_context(question) if use_graph else []
         contexts: List[str] = [c["text"] for c in citations if c.get("text")]
         if graph_context:
             contexts.extend(f"{t['subject']} {t['relation']} {t['object']}" for t in graph_context[:5])
 
-        # Synthesize the final answer AFTER rerank & GraphRAG enrichment so both genuinely improve the answer!
+        # Step 3: Single-pass answer synthesis AFTER rerank & GraphRAG enrichment
         enriched_sources: List[Dict[str, Any]] = list(sources)
         if graph_context:
             graph_summary = "; ".join(
@@ -1041,17 +1828,16 @@ class RagService:
                 }
             )
 
-        if enriched_sources and (rerank or graph_context):
+        if enriched_sources:
             gen_fn = getattr(self.rag_pipeline, "ham_sinh", None)
             if callable(gen_fn):
                 answer_text = str(gen_fn(question, enriched_sources) or "")
             else:
                 answer_text = str(self.rag_pipeline._sinh_tra_loi_don_gian(question, enriched_sources) or "")
-            fw_shield = getattr(self.rag_pipeline, "_tuong_lua", None)
             if getattr(self.rag_pipeline, "bat_tuong_lua", False) and fw_shield is not None and answer_text:
                 answer_text = str(fw_shield.loc_dau_ra(answer_text))
         else:
-            answer_text = str(res.get("tra_loi", "") or "")
+            answer_text = "Không tìm thấy thông tin liên quan trong kho tài liệu."
 
         citation_verification = (
             self.verify_citations(answer_text, citations, graph_context) if verify_citations else None
@@ -1074,9 +1860,10 @@ class RagService:
             "citations": citations,
             "graph_context": graph_context,
             "citation_verification": citation_verification,
-            "source_count": len(sources) if sources else res.get("so_luong_nguon", len(contexts)),
+            "source_count": len(sources) if sources else len(contexts),
             "ragas": ragas,
             "retrieval_mode": retrieval_mode,
+            "lexical_engine": lexical_engine,
             "embedding_status": self.get_embedding_status(),
         }
 
@@ -1275,6 +2062,12 @@ class RagService:
         return res
 
     def close(self) -> None:
+        if self._onnx_embedder is not None:
+            try:
+                self._onnx_embedder.close()
+            except Exception:
+                pass
+            self._onnx_embedder = None
         try:
             self.rag_pipeline.dong()
         except Exception:

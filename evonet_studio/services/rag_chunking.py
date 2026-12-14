@@ -24,7 +24,46 @@ _HEADING_RE = re.compile(
     r"^(?:#{1,6}\s+.+|(?:Chương|CHƯƠNG|Điều|ĐIỀU|Mục|MỤC|Phần|PHẦN)\s+[0-9IVXLCDMivxlcdm]+[\.:]?\s*.*)$"
 )
 _TABLE_LINE_RE = re.compile(r"^\s*\|.+\|\s*$")
+_PIPE_ROW_RE = re.compile(r"^\s*\S[^\n]*\s\|\s[^\n]*\s\|\s[^\n]*\S\s*$")
+_PAGE_MARKER_LINE_RE = re.compile(r"^\[(?:Trang|Slide)\s+(\d+)\]$", re.IGNORECASE)
+_PAGE_MARKER_ANY_RE = re.compile(r"\[(?:Trang|Slide)\s+(\d+)\]", re.IGNORECASE)
 _TOKEN_RE = re.compile(r"[0-9A-Za-zÀ-ỹà-ỹ]+(?:[/-][0-9A-Za-zÀ-ỹà-ỹ]+)*")
+_FTS5_WORD_RE = re.compile(r"[0-9A-Za-zÀ-ỹà-ỹ]+")
+_LEGAL_HEADING_PREFIX_RE = re.compile(
+    r"^((?:Chương|CHƯƠNG|Điều|ĐIỀU|Mục|MỤC|Phần|PHẦN)\s+[0-9IVXLCDMivxlcdm]+)(?:[\.:]?\s*(.*))?$"
+)
+_VN_STOPWORDS = frozenset(
+    {
+        "và", "va", "của", "cua", "cho", "với", "voi", "các", "cac", "những", "nhung",
+        "được", "duoc", "trong", "khi", "theo", "tại", "tai", "về", "ve", "là", "la",
+        "có", "co", "này", "nay", "đó", "do", "một", "mot", "như", "nhu", "từ", "tu",
+        "đến", "den", "nếu", "neu", "thì", "thi", "hoặc", "hoac", "hay", "bởi", "boi",
+        "trên", "tren", "dưới", "duoi", "sau", "trước", "truoc", "cũng", "cung", "đã", "da",
+        "đang", "dang", "sẽ", "se", "nên", "nen", "vì", "vi", "mà", "ma", "nhưng", "nhung",
+    }
+)
+
+
+def _extract_concise_heading(stripped_line: str) -> str:
+    """Return a concise section breadcrumb label without duplicating full paragraph sentences."""
+    if stripped_line.startswith("#"):
+        clean = stripped_line.lstrip("#").strip()
+        return (clean[:76].rstrip() + "...") if len(clean) > 80 else clean
+    m = _LEGAL_HEADING_PREFIX_RE.match(stripped_line)
+    if m:
+        clause = m.group(1).strip()
+        rest = (m.group(2) or "").strip()
+        if not rest:
+            return clause
+        # If there is an inline colon (e.g. "Điều 36. Chấm dứt HĐ: Người lao động..."), keep only the title before ':'
+        if ":" in rest and rest.index(":") <= 72:
+            title = rest[: rest.index(":")].strip()
+            return f"{clause}. {title}" if title else clause
+        # If the line is a full prose sentence (>72 chars), keep only the clause number so we never duplicate the body
+        if len(rest) > 72:
+            return clause
+        return f"{clause}. {rest}"
+    return (stripped_line[:76].rstrip() + "...") if len(stripped_line) > 80 else stripped_line
 
 
 def fold_vietnamese(text: str) -> str:
@@ -32,6 +71,41 @@ def fold_vietnamese(text: str) -> str:
     s = str(text or "").replace("đ", "d").replace("Đ", "D")
     nfd = unicodedata.normalize("NFD", s)
     return "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
+
+
+def build_fts5_vietnamese_query(query: str, *, max_terms: int = 28) -> str:
+    """Build a safe, injection-proof SQLite FTS5 MATCH expression for Vietnamese accented & accentless queries.
+
+    Emits both diacritic-preserving tokens and accent-folded variants (including sub-parts of legal codes
+    such as `13/2023/NĐ-CP` -> `"13"`, `"2023"`, `"nđ"`, `"nd"`, `"cp"`) while filtering pure function
+    stopwords when content terms are present so SQLite FTS5 `bm25()` stays razor-sharp in O(log N) time.
+    """
+    raw = str(query or "").lower()
+    raw_words = _FTS5_WORD_RE.findall(raw)
+    content_words = [w for w in raw_words if w not in _VN_STOPWORDS and fold_vietnamese(w) not in _VN_STOPWORDS]
+    source_words = content_words if content_words else raw_words
+
+    terms: List[str] = []
+    seen: set[str] = set()
+
+    def _add(tok: str) -> None:
+        clean = tok.strip().replace('"', "")
+        if not clean or clean in seen:
+            return
+        if len(clean) <= 1 and not clean.isdigit():
+            return
+        seen.add(clean)
+        terms.append(clean)
+
+    for tok in source_words:
+        _add(tok)
+        folded = fold_vietnamese(tok)
+        if folded != tok:
+            _add(folded)
+
+    if not terms:
+        return ""
+    return " OR ".join(f'"{t}"' for t in terms[: max(1, int(max_terms))])
 
 
 def tokenize_vietnamese_dual(text: str) -> List[str]:
@@ -62,18 +136,20 @@ class TableAwareChunker:
         self.overlap_chars = max(0, min(int(overlap_chars), self.max_chars // 3))
 
     def chunk(self, text: str, *, doc_title: str = "") -> List[Dict[str, Any]]:
-        """Split text into structured contextual chunks with `section_path` and `has_table` metadata."""
+        """Split text into structured contextual chunks with `section_path`, `has_table`, and `page` metadata."""
         raw_lines = str(text or "").splitlines()
         if not any(ln.strip() for ln in raw_lines):
             return []
 
         blocks: List[Dict[str, Any]] = []
         current_section = doc_title.strip()
+        current_page: Optional[int] = None
         buf_lines: List[str] = []
         buf_is_table = False
+        buf_page: Optional[int] = None
 
         def _flush() -> None:
-            nonlocal buf_lines, buf_is_table
+            nonlocal buf_lines, buf_is_table, buf_page
             joined = "\n".join(buf_lines).strip()
             if joined:
                 blocks.append(
@@ -81,26 +157,40 @@ class TableAwareChunker:
                         "text": joined,
                         "section": current_section,
                         "is_table": buf_is_table,
+                        "page": buf_page,
                     }
                 )
             buf_lines = []
             buf_is_table = False
+            buf_page = current_page
 
         for line in raw_lines:
             stripped = line.strip()
             if not stripped:
                 _flush()
                 continue
-            is_table_ln = bool(_TABLE_LINE_RE.match(line))
+            pm_line = _PAGE_MARKER_LINE_RE.match(stripped)
+            if pm_line:
+                _flush()
+                current_page = int(pm_line.group(1))
+                buf_page = current_page
+                continue
+            pm_any = _PAGE_MARKER_ANY_RE.search(stripped)
+            if pm_any:
+                current_page = int(pm_any.group(1))
+            is_table_ln = bool(_TABLE_LINE_RE.match(line) or _PIPE_ROW_RE.match(line))
             if not is_table_ln and _HEADING_RE.match(stripped):
                 _flush()
-                clean_h = stripped.lstrip("#").strip()
+                clean_h = _extract_concise_heading(stripped)
                 current_section = f"{doc_title.strip()} > {clean_h}" if doc_title.strip() else clean_h
+                buf_page = current_page
                 buf_lines.append(stripped)
                 buf_is_table = False
                 continue
             if buf_lines and is_table_ln != buf_is_table:
                 _flush()
+            if not buf_lines:
+                buf_page = current_page
             buf_is_table = is_table_ln
             buf_lines.append(line)
         _flush()
@@ -109,8 +199,9 @@ class TableAwareChunker:
         acc_text = ""
         acc_section = doc_title.strip()
         acc_has_table = False
+        acc_page: Optional[int] = None
 
-        def _emit_chunk(body: str, section: str, has_table: bool) -> None:
+        def _emit_chunk(body: str, section: str, has_table: bool, page: Optional[int]) -> None:
             clean_body = body.strip()
             if not clean_body:
                 return
@@ -120,6 +211,7 @@ class TableAwareChunker:
                     "text": f"{prefix}{clean_body}",
                     "section_path": section,
                     "has_table": has_table,
+                    "page": page,
                 }
             )
 
@@ -127,13 +219,15 @@ class TableAwareChunker:
             btxt = blk["text"]
             bsec = blk["section"]
             btbl = bool(blk["is_table"])
+            bpage = blk.get("page")
 
             # Never break a table mid-row: if a single table exceeds max_chars, split by complete rows preserving header!
             if btbl and len(btxt) > self.max_chars:
                 if acc_text:
-                    _emit_chunk(acc_text, acc_section, acc_has_table)
+                    _emit_chunk(acc_text, acc_section, acc_has_table, acc_page)
                     acc_text = ""
                     acc_has_table = False
+                    acc_page = None
                 tlines = [ln for ln in btxt.splitlines() if ln.strip()]
                 header = tlines[:2] if len(tlines) >= 2 and "---" in tlines[1] else tlines[:1]
                 body_rows = tlines[len(header) :]
@@ -141,25 +235,32 @@ class TableAwareChunker:
                 for row in body_rows:
                     cand = "\n".join(cur_rows + [row])
                     if len(cand) > self.max_chars and len(cur_rows) > len(header):
-                        _emit_chunk("\n".join(cur_rows), bsec, True)
+                        _emit_chunk("\n".join(cur_rows), bsec, True, bpage)
                         cur_rows = list(header) + [row]
                     else:
                         cur_rows.append(row)
                 if cur_rows:
-                    _emit_chunk("\n".join(cur_rows), bsec, True)
+                    _emit_chunk("\n".join(cur_rows), bsec, True, bpage)
                 continue
 
             # Start a new chunk if section changes or size would exceed max_chars
             if acc_text and (bsec != acc_section or len(acc_text) + 2 + len(btxt) > self.max_chars):
-                _emit_chunk(acc_text, acc_section, acc_has_table)
-                tail = acc_text[-self.overlap_chars :].strip() if (self.overlap_chars > 0 and bsec == acc_section and not acc_has_table and not btbl) else ""
+                _emit_chunk(acc_text, acc_section, acc_has_table, acc_page)
+                tail = (
+                    acc_text[-self.overlap_chars :].strip()
+                    if (self.overlap_chars > 0 and bsec == acc_section and not acc_has_table and not btbl)
+                    else ""
+                )
                 acc_text = f"{tail}\n{btxt}".strip() if tail else btxt
                 acc_section = bsec
                 acc_has_table = btbl
+                acc_page = bpage
             else:
                 acc_text = f"{acc_text}\n\n{btxt}".strip() if acc_text else btxt
                 acc_section = bsec
                 acc_has_table = acc_has_table or btbl
+                if acc_page is None:
+                    acc_page = bpage
 
             # Split overly long non-table paragraph cleanly on sentence boundaries
             while not acc_has_table and len(acc_text) > self.max_chars * 1.35:
@@ -168,12 +269,12 @@ class TableAwareChunker:
                     cut = acc_text.rfind(" ", self.max_chars // 2, self.max_chars)
                 if cut == -1:
                     cut = self.max_chars
-                _emit_chunk(acc_text[: cut + 1], acc_section, False)
+                _emit_chunk(acc_text[: cut + 1], acc_section, False, acc_page)
                 rem_start = max(0, cut + 1 - self.overlap_chars)
                 acc_text = acc_text[rem_start:].strip()
 
         if acc_text:
-            _emit_chunk(acc_text, acc_section, acc_has_table)
+            _emit_chunk(acc_text, acc_section, acc_has_table, acc_page)
 
         return chunks
 
