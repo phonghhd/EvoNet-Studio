@@ -224,10 +224,11 @@ def verify_license_envelope_oss(
     public_key_hex: Optional[str] = None,
     expected_mac: Optional[str] = None,
     ed25519_public_key_hex: Optional[str] = None,
+    pqc_mldsa65_public_key_b64: Optional[str] = None,
     expected_node_id: Optional[str] = None,
     expected_cluster_token: Optional[str] = None,
 ) -> Tuple[bool, Any]:
-    """Cryptographically verify an Ed25519 v3 or Schnorr RFC5114 v2 license.key in Verify-Only mode (OSS-safe)."""
+    """Cryptographically verify a PQC Hybrid v4, Ed25519 v3, or Schnorr RFC5114 v2 license.key (Verify-Only, OSS-safe)."""
     cleaned = (raw_text or "").strip()
     if not cleaned:
         return False, "License content is empty."
@@ -236,8 +237,8 @@ def verify_license_envelope_oss(
     except Exception as exc:
         return False, f"Invalid license JSON: {exc}"
 
-    if not isinstance(envelope, dict) or envelope.get("scheme") not in ("schnorr-rfc5114", "ed25519-v3"):
-        return False, "Unsupported license format (expected Ed25519 v3 or Schnorr RFC5114 JSON)."
+    if not isinstance(envelope, dict) or envelope.get("scheme") not in ("schnorr-rfc5114", "ed25519-v3", "pqc-hybrid-v4"):
+        return False, "Unsupported license format (expected PQC Hybrid v4, Ed25519 v3, or Schnorr RFC5114 JSON)."
 
     if str(envelope.get("envelope_type") or "").strip().lower() == "crl":
         return False, "Invalid License Key: CRL revocation documents cannot be used as Enterprise licenses."
@@ -257,7 +258,24 @@ def verify_license_envelope_oss(
         return False, "Invalid License Key: CRL revocation documents cannot be used as Enterprise licenses."
 
     scheme = str(envelope.get("scheme"))
-    if scheme == "ed25519-v3":
+    if scheme == "pqc-hybrid-v4":
+        from evonet_studio.core.pqc_hybrid import verify_pqc_hybrid_envelope
+
+        ed_pub = (
+            ed25519_public_key_hex
+            or os.environ.get("EVONET_ED25519_PUBLIC_KEY", "").strip()
+            or (public_key_hex if (public_key_hex and len(public_key_hex.strip()) == 64) else "")
+        )
+        ml_pub = (pqc_mldsa65_public_key_b64 or os.environ.get("EVONET_PQC_MLDSA65_PUBLIC_KEY", "")).strip()
+        ok_pqc, pqc_res = verify_pqc_hybrid_envelope(
+            envelope,
+            expected_ed25519_pub_hex=ed_pub,
+            expected_mldsa65_pub_b64=ml_pub,
+            expected_envelope_type="license",
+        )
+        if not ok_pqc:
+            return False, pqc_res
+    elif scheme == "ed25519-v3":
         ed_pub = (
             ed25519_public_key_hex
             or os.environ.get("EVONET_ED25519_PUBLIC_KEY", "").strip()
@@ -529,6 +547,26 @@ def install_enterprise_wheel_from_portal(
         raise RuntimeError(err_body.get("error") or f"Portal từ chối manifest (HTTP {manifest_resp.status_code}).")
 
     manifest = manifest_resp.json()
+    pqc_manifest_sig = manifest.get("pqc_manifest_signature")
+    if isinstance(pqc_manifest_sig, dict):
+        from evonet_studio.core.pqc_hybrid import is_pqc_available, verify_pqc_hybrid_envelope
+
+        if is_pqc_available():
+            exp_ed = os.environ.get("EVONET_ED25519_PUBLIC_KEY", "").strip()
+            exp_ml = os.environ.get("EVONET_PQC_MLDSA65_PUBLIC_KEY", "").strip()
+            if exp_ed and exp_ml:
+                ok_msig, m_err = verify_pqc_hybrid_envelope(
+                    pqc_manifest_sig,
+                    expected_ed25519_pub_hex=exp_ed,
+                    expected_mldsa65_pub_b64=exp_ml,
+                    expected_envelope_type="artifact",
+                )
+                if not ok_msig:
+                    raise RuntimeError(f"Chữ ký hậu lượng tử PQC của runtime-manifest không hợp lệ: {m_err}")
+                signed_wheels = pqc_manifest_sig.get("payload", {}).get("wheels")
+                if signed_wheels != manifest.get("wheels"):
+                    raise RuntimeError("Danh sách wheel trong runtime-manifest không khớp bản đã ký PQC.")
+                log("Đã xác minh chữ ký hậu lượng tử PQC (Ed25519 + ML-DSA-65) của runtime-manifest.")
     wheels = manifest.get("wheels") or []
     if not manifest.get("available") or not wheels:
         raise RuntimeError(

@@ -38,6 +38,7 @@ export function buildEnterpriseShellHtml({
           <div class="ent-nav-group-title">Giải pháp &amp; Vận hành</div>
           <button class="subtab-btn" data-sub="ent-solutions">⚖️ Giải pháp VN</button>
           <button class="subtab-btn" data-sub="ent-ops" id="ent-tab-btn-ops">🔌 MCP Hub &amp; Vận hành</button>
+          <button class="subtab-btn" data-sub="ent-desktop" id="ent-tab-btn-desktop" data-admin-only="1">💻 EvoNet Desktop <span id="ent-tab-desktop-cnt" style="opacity:.8;"></span></button>
         </div>
       </aside>
 
@@ -1023,6 +1024,81 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
               <div class="cluster-tile"><div class="cluster-tile-lbl">Trạng thái</div><div class="cluster-tile-val">Đang tải...</div></div>
             </div>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Sub 10: EvoNet Desktop Fleet Management, MDM, Per-Device Remote Wipe & DPO Flywheel -->
+    <div class="subpanel" id="sub-ent-desktop">
+      <div class="grid-2" style="margin-bottom:0.9rem;">
+        <div class="card" style="margin-bottom:0;">
+          <h3>🚀 Triển khai 1-Click &amp; MDM cho EvoNet Desktop (&lt; 15MB)</h3>
+          <p class="subtitle" style="margin-bottom:0.65rem;">
+            Gửi đường dẫn 1-Click bên dưới cho nhân viên (hoặc xuất tệp JSON cho Windows GPO / Intune / macOS Jamf) để tự cấu hình máy chủ, bật SSO, nhận kho RAG phòng ban, MCP Tools &amp; DLP Nghị định 13.
+          </p>
+          <div class="field" style="margin-bottom:0.55rem;">
+            <label>Liên kết 1-Click Deep Link (<code>evonet://connect</code>)</label>
+            <input type="text" id="ent-desktop-deeplink" readonly value="evonet://connect?server=${esc(encodeURIComponent(shareBaseUrl))}" />
+          </div>
+          <div class="btn-row" style="margin-bottom:0.75rem;">
+            <button type="button" class="btn btn-sm btn-primary" id="btn-desktop-copy-link">📋 Copy Link 1-Click</button>
+            <button type="button" class="btn btn-sm btn-ok" id="btn-desktop-dl-mdm">⬇️ Tải MDM Policy (.json)</button>
+            <button type="button" class="btn btn-sm btn-outline" id="btn-desktop-refresh-all">🔄 Làm mới</button>
+          </div>
+          <div id="ent-desktop-dpo-kpi" class="subtitle" style="padding:0.6rem 0.75rem;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid var(--border);">
+            Đang tải thống kê DPO &amp; Kho Model Air-Gapped...
+          </div>
+          <div id="ent-desktop-pqc-kpi" class="subtitle" style="margin-top:0.55rem;padding:0.6rem 0.75rem;border-radius:10px;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.35);">
+            🛡️ Đang kiểm tra lớp mật mã hậu lượng tử PQC Hybrid (FIPS 203 / FIPS 204)...
+          </div>
+          <div class="btn-row" style="margin-top:0.6rem;">
+            <button type="button" class="btn btn-sm btn-primary" id="btn-desktop-merge-dpo">⚡ Gom tập DPO từ Desktop (Chuẩn bị Train)</button>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:0;">
+          <h3>🛡️ Chính sách Bảo mật Máy trạm (Desktop Fleet Policy)</h3>
+          <p class="subtitle" style="margin-bottom:0.6rem;">
+            Chính sách đồng bộ tức thì xuống toàn bộ máy tính nhân viên mỗi khi kết nối (<code>GET /api/desktop/bootstrap</code>).
+          </p>
+          <div style="display:flex;flex-direction:column;gap:0.45rem;margin-bottom:0.7rem;">
+            <label class="check-label"><input type="checkbox" id="dpol-enforce-dlp" checked /> 🛡️ Bắt buộc lọc PII Nghị định 13 ngay trên laptop (Client Edge DLP)</label>
+            <label class="check-label"><input type="checkbox" id="dpol-local-fallback" checked /> 📦 Cho phép tải model GGUF nội bộ &amp; ONNX Air-Gapped chạy Hybrid Offline</label>
+            <label class="check-label"><input type="checkbox" id="dpol-personal-mode" checked /> 💻 Cho phép nhân viên chuyển sang Hồ sơ Cá nhân cô lập</label>
+            <label class="check-label"><input type="checkbox" id="dpol-remote-wipe" checked /> 🗑️ Tự động Remote Wipe sạch cache Doanh nghiệp khi bị thu hồi / khóa tài khoản</label>
+          </div>
+          <div class="field" style="margin-bottom:0.55rem;">
+            <label>Phiên bản EvoNet Desktop tối thiểu</label>
+            <input type="text" id="dpol-min-ver" value="0.1.0" placeholder="0.1.0" />
+          </div>
+          <button type="button" class="btn btn-sm btn-ok" id="btn-desktop-save-policy">💾 Lưu Chính sách Desktop</button>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:0;">
+        <h3>
+          <span>💻 Thiết bị EvoNet Desktop đang kết nối &amp; Remote Wipe theo Máy</span>
+          <span id="ent-desktop-dev-summary" class="chip chip-info" style="margin-left:auto;">0 thiết bị</span>
+        </h3>
+        <p class="subtitle" style="margin-bottom:0.65rem;">
+          Khi nhân viên mất máy hoặc đổi laptop, bấm <strong>Remote Wipe</strong> để xóa sạch toàn bộ dữ liệu Doanh nghiệp cục bộ trên riêng thiết bị đó ngay ở lần kết nối kế tiếp mà không ảnh hưởng thiết bị mới.
+        </p>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Thiết bị / OS</th>
+                <th>Nhân viên</th>
+                <th>Phiên bản</th>
+                <th>IP / Hoạt động gần nhất</th>
+                <th>Trạng thái</th>
+                <th style="text-align:right;">Hành động</th>
+              </tr>
+            </thead>
+            <tbody id="ent-desktop-devices-body">
+              <tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:1rem;">Chưa có máy trạm EvoNet Desktop nào kết nối.</td></tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </div>

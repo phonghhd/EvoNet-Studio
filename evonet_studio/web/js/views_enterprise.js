@@ -227,6 +227,8 @@ export async function renderEnterprise(root) {
     }
     const gwUrlEl = root.querySelector("#ent-gw-base-url");
     if (gwUrlEl) gwUrlEl.textContent = `base_url = "${shareBaseUrl}/api/v1"`;
+    const deskDlEl = root.querySelector("#ent-desktop-deeplink");
+    if (deskDlEl) deskDlEl.value = `evonet://connect?server=${encodeURIComponent(shareBaseUrl)}`;
   };
 
   const loadLicenseAndSecurity = async () => {
@@ -2576,6 +2578,193 @@ export async function renderEnterprise(root) {
   const btnClusterRef = root.querySelector("#btn-ent-cluster-refresh");
   if (btnClusterRef) btnClusterRef.onclick = loadClusterStatus;
 
+  // ------------------------------------------------------------------
+  // 10. EvoNet Desktop Fleet Management, Policy, MDM, Remote Wipe & DPO Merge
+  // ------------------------------------------------------------------
+  const loadDesktopFleet = async () => {
+    if (currentRole !== "admin") return;
+    try {
+      const [polRes, devRes, dpoRes, pqcRes] = await Promise.all([
+        apiGet("/api/enterprise/desktop/policy"),
+        apiGet("/api/enterprise/desktop/devices"),
+        apiGet("/api/enterprise/desktop/dpo-summary"),
+        apiGet("/api/desktop/pqc-kem-key").catch(() => ({ enabled: false })),
+      ]);
+
+      const pol = polRes.desktop_policy || {};
+      const cDlp = root.querySelector("#dpol-enforce-dlp");
+      const cFb = root.querySelector("#dpol-local-fallback");
+      const cPers = root.querySelector("#dpol-personal-mode");
+      const cWipe = root.querySelector("#dpol-remote-wipe");
+      const inpVer = root.querySelector("#dpol-min-ver");
+      if (cDlp) cDlp.checked = Boolean(pol.enforce_client_dlp ?? true);
+      if (cFb) cFb.checked = Boolean(pol.allow_local_fallback ?? true);
+      if (cPers) cPers.checked = Boolean(pol.allow_personal_mode ?? true);
+      if (cWipe) cWipe.checked = Boolean(pol.remote_wipe_on_revoke ?? true);
+      if (inpVer) inpVer.value = pol.min_desktop_version || "0.1.0";
+
+      const devices = devRes.devices || [];
+      const sum = devRes.summary || { total: devices.length, active: devices.length, revoked: 0 };
+      const cntEl = root.querySelector("#ent-tab-desktop-cnt");
+      if (cntEl) cntEl.textContent = sum.total ? `(${sum.active}/${sum.total})` : "";
+      const sumEl = root.querySelector("#ent-desktop-dev-summary");
+      if (sumEl) sumEl.textContent = `${sum.active} hoạt động • ${sum.revoked} đã Remote Wipe`;
+
+      const tbody = root.querySelector("#ent-desktop-devices-body");
+      if (tbody) {
+        if (!devices.length) {
+          tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:1rem;">Chưa có máy trạm EvoNet Desktop nào kết nối. Hãy gửi Link 1-Click ở trên cho nhân viên!</td></tr>`;
+        } else {
+          tbody.innerHTML = devices
+            .map((d) => {
+              const rev = Boolean(d.revoked);
+              const badge = rev
+                ? `<span class="chip chip-danger">🗑️ Đã Remote Wipe</span>`
+                : `<span class="chip chip-ok">● Hoạt động</span>`;
+              const actionBtn = rev
+                ? `<button type="button" class="btn btn-sm btn-outline btn-desk-restore" data-dev="${esc(d.device_id)}">♻️ Khôi phục</button>`
+                : `<button type="button" class="btn btn-sm btn-danger btn-desk-revoke" data-dev="${esc(d.device_id)}">🗑️ Remote Wipe</button>`;
+              return `<tr>
+                <td><strong>${esc(d.hostname || d.device_id)}</strong><div style="font-size:0.74rem;color:var(--text-muted);">${esc(d.os || "-")} ${esc(d.arch || "")} • <code>${esc((d.device_id || "").slice(0, 12))}</code></div></td>
+                <td>${esc(d.username || "-")}</td>
+                <td><code>v${esc(d.desktop_version || "0.1.0")}</code></td>
+                <td style="font-size:0.78rem;">${esc(d.last_ip || "-")}<div style="color:var(--text-muted);">${esc((d.last_seen_at || "").replace("T", " ").slice(0, 19))}</div></td>
+                <td>${badge}${d.revoked_reason ? `<div style="font-size:0.72rem;color:var(--text-muted);">${esc(d.revoked_reason)}</div>` : ""}</td>
+                <td style="text-align:right;white-space:nowrap;">${actionBtn}</td>
+              </tr>`;
+            })
+            .join("");
+
+          tbody.querySelectorAll(".btn-desk-revoke").forEach((btn) => {
+            btn.onclick = async () => {
+              const devId = btn.dataset.dev;
+              if (!(await uiConfirm(`Kích hoạt Remote Wipe cho thiết bị ${devId}? Toàn bộ cache Doanh nghiệp trên máy đó sẽ bị xóa sạch ở lần kết nối kế tiếp.`, { danger: true }))) return;
+              try {
+                await apiPost(`/api/enterprise/desktop/devices/${encodeURIComponent(devId)}/revoke`, { reason: "Admin Remote Wipe" });
+                toast(`Đã kích hoạt Remote Wipe cho thiết bị ${devId}!`, "ok");
+                await loadDesktopFleet();
+                await loadAudit();
+              } catch (e) {
+                toast(e.message, "error");
+              }
+            };
+          });
+
+          tbody.querySelectorAll(".btn-desk-restore").forEach((btn) => {
+            btn.onclick = async () => {
+              const devId = btn.dataset.dev;
+              try {
+                await apiPost(`/api/enterprise/desktop/devices/${encodeURIComponent(devId)}/restore`, {});
+                toast(`Đã khôi phục quyền truy cập cho thiết bị ${devId}.`, "ok");
+                await loadDesktopFleet();
+              } catch (e) {
+                toast(e.message, "error");
+              }
+            };
+          });
+        }
+      }
+
+      const dpoBox = root.querySelector("#ent-desktop-dpo-kpi");
+      if (dpoBox) {
+        const tenantBreakdown = Object.entries(dpoRes.by_tenant || {})
+          .map(([k, v]) => `${k}: ${v}`)
+          .join(", ");
+        dpoBox.innerHTML =
+          `<div><strong>📊 Dữ liệu DPO từ EvoNet Desktop:</strong> <span class="chip chip-ok">${Number(dpoRes.total_desktop_dpo_pairs || 0)} cặp sạch PII</span>` +
+          (tenantBreakdown ? ` <span style="opacity:.85;">(${esc(tenantBreakdown)})</span>` : "") +
+          `</div><div style="margin-top:0.35rem;"><strong>📦 Kho Air-Gapped sẵn sàng phân phối:</strong> ${Number(dpoRes.gguf_artifact_count || 0)} model GGUF • ${Number(dpoRes.onnx_bundle_count || 0)} gói ONNX Embedding` +
+          (dpoRes.merged_dataset_path ? ` • File train gần nhất: <code>outputs/desktop_dpo_training.jsonl</code>` : "") +
+          `</div>`;
+      }
+
+      const pqcBox = root.querySelector("#ent-desktop-pqc-kpi");
+      if (pqcBox) {
+        if (pqcRes && pqcRes.enabled) {
+          const kemFp = esc(pqcRes.kem?.fingerprint_sha256 || "");
+          const dsaFp = esc(pqcRes.signing_public_key?.mldsa65_fingerprint_sha256 || "");
+          pqcBox.innerHTML =
+            `<div><strong>🛡️ Bảo mật Hậu Lượng Tử (PQC Hybrid v4):</strong> <span class="chip chip-ok">NIST FIPS 203 + FIPS 204 ACTIVE</span></div>` +
+            `<div style="margin-top:0.3rem;">• Kênh E2EE: <code>X25519 + ML-KEM-768 + AES-256-GCM</code> (KEM FP: <code>${kemFp}</code>)</div>` +
+            `<div style="margin-top:0.2rem;">• Chữ ký Artifact &amp; License: <code>Ed25519 + ML-DSA-65</code> (ML-DSA FP: <code>${dsaFp}</code>)</div>`;
+        } else {
+          pqcBox.innerHTML = `<strong>🛡️ PQC Hybrid:</strong> <span class="chip chip-warn">Chưa kích hoạt</span> (cần <code>cryptography&gt;=46</code> với OpenSSL 3.5+).`;
+        }
+      }
+    } catch (_) {}
+  };
+
+  const btnDeskCopy = root.querySelector("#btn-desktop-copy-link");
+  if (btnDeskCopy) {
+    btnDeskCopy.onclick = async () => {
+      const val = root.querySelector("#ent-desktop-deeplink")?.value || "";
+      if (!val) return;
+      try {
+        await navigator.clipboard.writeText(val);
+        toast("Đã copy Link 1-Click evonet://connect!", "ok");
+      } catch {
+        toast("Hãy bôi đen ô link để copy thủ công.", "warn");
+      }
+    };
+  }
+
+  const btnDeskMdm = root.querySelector("#btn-desktop-dl-mdm");
+  if (btnDeskMdm) {
+    btnDeskMdm.onclick = async () => {
+      try {
+        const mdm = await apiGet("/api/enterprise/desktop/mdm-policy");
+        const blob = new Blob([JSON.stringify(mdm, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "enterprise-policy.json";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        toast("Đã tải file MDM enterprise-policy.json (GPO/Intune/Jamf)!", "ok");
+      } catch (e) {
+        toast(e.message, "error");
+      }
+    };
+  }
+
+  const btnDeskSavePol = root.querySelector("#btn-desktop-save-policy");
+  if (btnDeskSavePol) {
+    btnDeskSavePol.onclick = async () => {
+      try {
+        await apiPut("/api/enterprise/desktop/policy", {
+          enforce_client_dlp: Boolean(root.querySelector("#dpol-enforce-dlp")?.checked),
+          allow_local_fallback: Boolean(root.querySelector("#dpol-local-fallback")?.checked),
+          allow_personal_mode: Boolean(root.querySelector("#dpol-personal-mode")?.checked),
+          remote_wipe_on_revoke: Boolean(root.querySelector("#dpol-remote-wipe")?.checked),
+          min_desktop_version: (root.querySelector("#dpol-min-ver")?.value || "0.1.0").trim(),
+        });
+        toast("Đã lưu Chính sách EvoNet Desktop Fleet!", "ok");
+        await loadDesktopFleet();
+        await loadAudit();
+      } catch (e) {
+        toast(e.message, "error");
+      }
+    };
+  }
+
+  const btnDeskMergeDpo = root.querySelector("#btn-desktop-merge-dpo");
+  if (btnDeskMergeDpo) {
+    btnDeskMergeDpo.onclick = async () => {
+      try {
+        const res = await apiPost("/api/enterprise/desktop/dpo-merge", {});
+        toast(`Đã gom ${res.count} cặp DPO sạch PII vào ${res.relative_path} (sẵn sàng Train DPO/GRPO)!`, "ok");
+        await loadDesktopFleet();
+      } catch (e) {
+        toast(e.message, "error");
+      }
+    };
+  }
+
+  const btnDeskRef = root.querySelector("#btn-desktop-refresh-all");
+  if (btnDeskRef) btnDeskRef.onclick = loadDesktopFleet;
+
   const loadAuthorizedEnterpriseData = async () => {
     await loadProfile();
     await loadLicenseAndSecurity();
@@ -2591,7 +2780,8 @@ export async function renderEnterprise(root) {
         loadDlpPolicyAndViolations(),
         loadBots(),
         loadDataConnectors(),
-        loadClusterStatus()
+        loadClusterStatus(),
+        loadDesktopFleet()
       );
     }
     await Promise.all(tasks);

@@ -713,20 +713,40 @@ class EvalService:
         return f"✅ Đã lưu kết quả vào {file_path} (và DataLake DVC)!"
 
     def get_telemetry_logs(self) -> List[Dict[str, Any]]:
-        file_path = self.config.outputs_dir / "production_logs.jsonl"
-        if not file_path.exists():
-            return []
         logs: List[Dict[str, Any]] = []
-        with open(file_path, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    logs.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
-        return logs[::-1]
+        candidate_files: List[Tuple[Optional[str], Path]] = [(None, self.config.outputs_dir / "production_logs.jsonl")]
+        tenants_root = self.config.data_dir / "tenants"
+        if tenants_root.is_dir():
+            for tdir in sorted(tenants_root.iterdir()):
+                if tdir.is_dir():
+                    tlog = tdir / "outputs" / "production_logs.jsonl"
+                    if tlog.is_file():
+                        candidate_files.append((tdir.name, tlog))
+
+        for tenant_id, file_path in candidate_files:
+            if not file_path.exists():
+                continue
+            with open(file_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(rec, dict):
+                        continue
+                    # Normalize Desktop / Gateway rating ("up"/"down") into Flywheel numeric score (1/-1)
+                    if "score" not in rec and "rating" in rec:
+                        r = str(rec.get("rating") or "").strip().lower()
+                        rec["score"] = 1 if r in ("up", "tot", "positive") else -1
+                    if tenant_id and not rec.get("tenant_id"):
+                        rec["tenant_id"] = tenant_id
+                    logs.append(rec)
+
+        logs.sort(key=lambda x: str(x.get("timestamp") or ""), reverse=True)
+        return logs
 
     def filter_dpo_preferences(self, file_path: str = "outputs/arena_dpo_dataset.jsonl") -> Dict[str, Any]:
         if not os.path.exists(file_path):
