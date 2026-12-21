@@ -136,6 +136,8 @@ export function buildEnterpriseShellHtml({
           <div class="btn-row" style="margin-top:0.25rem;flex-wrap:wrap;">
             <button type="button" class="btn btn-sm" id="btn-ent-chpw">💾 Cập nhật mật khẩu</button>
             <button type="button" data-admin-only="1" class="btn btn-sm btn-outline" id="btn-ent-crypto-audit">🛡️ Tự kiểm toán Mật mã (RFC 5114 + Vault)</button>
+            <button type="button" data-admin-only="1" class="btn btn-sm btn-primary" id="btn-ent-ciso-pdf">📋 Xuất Báo cáo CISO NĐ13 &amp; PQC (PDF)</button>
+            <button type="button" data-admin-only="1" class="btn btn-sm btn-outline" id="btn-ent-ciso-html">🖨️ Xem Bản In Tiếng Việt</button>
           </div>
           <div class="console" id="ent-crypto-audit-out" style="margin-top:0.55rem;max-height:165px;display:none;"></div>
 
@@ -1072,6 +1074,23 @@ Tổng tiền thanh toán: 18.500.000 VNĐ</textarea>
             <input type="text" id="dpol-min-ver" value="0.1.0" placeholder="0.1.0" />
           </div>
           <button type="button" class="btn btn-sm btn-ok" id="btn-desktop-save-policy">💾 Lưu Chính sách Desktop</button>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:0.9rem;">
+        <h3>
+          <span>🔄 Mirror Cập nhật Nội bộ (Auto-Update LAN Không cần Tải lại)</span>
+          <span id="ent-desktop-upd-chip" class="chip chip-info" style="margin-left:auto;">Đang kiểm tra...</span>
+        </h3>
+        <p class="subtitle" style="margin-bottom:0.65rem;">
+          Khi có phiên bản EvoNet Desktop mới trên Portal, bấm <strong>Đồng bộ về Mirror Nội bộ</strong> để tải các gói vá đã ký số <strong>Minisign + PQC ML-DSA-65</strong> về máy chủ này. Toàn bộ laptop nhân viên trong mạng LAN sẽ tự hiện thông báo và cập nhật tại chỗ không cần Internet hay cài lại thủ công.
+        </p>
+        <div id="ent-desktop-upd-kpi" class="subtitle" style="padding:0.6rem 0.75rem;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid var(--border);margin-bottom:0.65rem;">
+          Đang kiểm tra phiên bản Mirror nội bộ &amp; EvoNet Portal...
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn btn-sm btn-ok" id="btn-desktop-sync-updates">⬇️ Đồng bộ bản cập nhật Desktop về Mirror Nội bộ</button>
+          <button type="button" class="btn btn-sm btn-outline" id="btn-desktop-check-updates">🔍 Kiểm tra bản mới từ Portal</button>
         </div>
       </div>
 

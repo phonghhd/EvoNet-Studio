@@ -18,6 +18,9 @@ services:
       - EVONET_LICENSE_FILE=/app/license/license.key
       - EVONET_PORTAL_URL=${EVONET_PORTAL_URL:-https://evonet-studio-portal.founder-27e.workers.dev}
       - EVONET_CRL_URL=${EVONET_CRL_URL:-https://evonet-studio-portal.founder-27e.workers.dev/api/licenses/crl}
+      - EVONET_STRICT_CRL=${EVONET_STRICT_CRL:-true}
+      - EVONET_CRL_GRACE_DAYS=${EVONET_CRL_GRACE_DAYS:-14}
+      - EVONET_MIN_LICENSE_SCHEME=${EVONET_MIN_LICENSE_SCHEME:-}
       - EVONET_TRUST_PROXY=true
       - EVONET_ENABLE_SWAGGER=false
       - EVONET_ENFORCE_MONOTONIC_CLOCK=true
@@ -52,7 +55,7 @@ services:
       - evonet-net
 
   ollama:
-    image: ollama/ollama:latest
+    image: ${OLLAMA_IMAGE:-ollama/ollama:0.6.5}
     container_name: evonet-ollama
     restart: unless-stopped
     profiles: ["local-llm"]
@@ -64,7 +67,7 @@ services:
       - evonet-net
 
   caddy:
-    image: caddy:2-alpine
+    image: ${CADDY_IMAGE:-caddy:2.9.1-alpine}
     container_name: evonet-caddy-https
     restart: unless-stopped
     depends_on:

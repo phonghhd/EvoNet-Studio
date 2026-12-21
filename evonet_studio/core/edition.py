@@ -42,6 +42,12 @@ DEFAULT_PORTAL_PUBLIC_KEY_HEX = (
     "e36c30f40147f80cff06b3d7799a38f03c6f6e6f398865830193adbb41a872b9"
 )
 
+# Pinned official EvoNet Portal verify-only Ed25519 key & ML-DSA-65 SHA-256 fingerprint (matches evonet-desktop).
+DEFAULT_PORTAL_ED25519_PUBLIC_KEY_HEX = (
+    "58df9a0444d5e696bbfa21c404af2907ca29245ba4d05c2fe3eae613f21e8fe0"
+)
+DEFAULT_PORTAL_MLDSA65_FP_SHA256 = "954325725e568718"
+
 DEFAULT_ENTERPRISE_DOCKER_IMAGE = os.environ.get(
     "EVONET_ENTERPRISE_DOCKER_IMAGE",
     "ghcr.io/phonghhd/evonet-enterprise:v2",
@@ -515,16 +521,24 @@ def install_enterprise_wheel_from_portal(
     http_post: Optional[Callable[..., Any]] = None,
     pip_runner: Optional[Callable[[List[str]], subprocess.CompletedProcess]] = None,
     log_cb: Optional[Callable[[str], None]] = None,
+    require_pqc_manifest: Optional[bool] = None,
+    expected_ed25519_pub_hex: Optional[str] = None,
+    expected_mldsa65_pub_b64: Optional[str] = None,
+    expected_mldsa65_fp_sha256: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Download, SHA-256 verify, and install the matching Cython Enterprise Runtime wheel from Portal.
+    Download, PQC-manifest + SHA-256 verify, and install the matching Cython Enterprise Runtime wheel from Portal.
 
     Security invariants:
-    - Strictly pins all HTTP calls to `portal_url` (never follows untrusted URLs).
+    - Strictly pins all HTTP calls to `portal_url` (never follows redirects that leak auth tokens).
+    - Fail-closed PQC (`Ed25519 + ML-DSA-65`) manifest verification against pinned Portal public keys.
     - Strictly validates wheel filename via `_SAFE_WHEEL_RE`.
-    - Strictly verifies SHA-256 checksum before executing pip install.
+    - Strictly verifies SHA-256 checksum bound inside the signed manifest (never trusts same-response headers alone).
     - Installs with `--no-deps --no-index --force-reinstall` to block PyPI hijacking.
     """
+    import base64
+    import hmac as _hmac
+
     log = log_cb or (lambda _msg: None)
     base_url = portal_url.rstrip("/")
     headers: Dict[str, str] = {"Content-Type": "application/json"}
@@ -536,7 +550,7 @@ def install_enterprise_wheel_from_portal(
             return http_post(url, json=payload, headers=headers, timeout=timeout)
         import httpx
 
-        return httpx.post(url, json=payload, headers=headers, timeout=timeout, follow_redirects=True)
+        return httpx.post(url, json=payload, headers=headers, timeout=timeout, follow_redirects=False)
 
     tags = get_platform_wheel_tags()
     log(f"Kiểm tra gói Enterprise Runtime (Cython .whl) cho {tags['os']}/{tags['arch']}/{tags['python_tag']}...")
@@ -548,25 +562,70 @@ def install_enterprise_wheel_from_portal(
 
     manifest = manifest_resp.json()
     pqc_manifest_sig = manifest.get("pqc_manifest_signature")
-    if isinstance(pqc_manifest_sig, dict):
+    allow_unsigned_env = os.environ.get("EVONET_ALLOW_UNSIGNED_WHEEL_MANIFEST", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    must_verify_pqc = (not allow_unsigned_env) if require_pqc_manifest is None else bool(require_pqc_manifest)
+    if must_verify_pqc or isinstance(pqc_manifest_sig, dict):
+        if not isinstance(pqc_manifest_sig, dict):
+            raise RuntimeError(
+                "Portal runtime-manifest thiếu chữ ký hậu lượng tử PQC (pqc_manifest_signature) — từ chối cài đặt (fail-closed)."
+            )
         from evonet_studio.core.pqc_hybrid import is_pqc_available, verify_pqc_hybrid_envelope
 
-        if is_pqc_available():
-            exp_ed = os.environ.get("EVONET_ED25519_PUBLIC_KEY", "").strip()
-            exp_ml = os.environ.get("EVONET_PQC_MLDSA65_PUBLIC_KEY", "").strip()
-            if exp_ed and exp_ml:
-                ok_msig, m_err = verify_pqc_hybrid_envelope(
-                    pqc_manifest_sig,
-                    expected_ed25519_pub_hex=exp_ed,
-                    expected_mldsa65_pub_b64=exp_ml,
-                    expected_envelope_type="artifact",
+        if not is_pqc_available():
+            raise RuntimeError(
+                "Môi trường Python thiếu hỗ trợ ML-DSA-65 (cryptography>=46) để xác minh chữ ký PQC của runtime-manifest."
+            )
+
+        exp_ed = (
+            expected_ed25519_pub_hex
+            or os.environ.get("EVONET_ED25519_PUBLIC_KEY")
+            or DEFAULT_PORTAL_ED25519_PUBLIC_KEY_HEX
+        ).strip().lower()
+        exp_ml = (expected_mldsa65_pub_b64 or os.environ.get("EVONET_PQC_MLDSA65_PUBLIC_KEY") or "").strip()
+        exp_ml_fp = (
+            expected_mldsa65_fp_sha256
+            or os.environ.get("EVONET_PQC_MLDSA65_FINGERPRINT")
+            or (DEFAULT_PORTAL_MLDSA65_FP_SHA256 if (not exp_ml and exp_ed == DEFAULT_PORTAL_ED25519_PUBLIC_KEY_HEX) else "")
+        ).strip().lower()
+
+        if not exp_ed:
+            raise RuntimeError("Thiếu khóa công khai Ed25519 (EVONET_ED25519_PUBLIC_KEY) để xác minh runtime-manifest.")
+        if not exp_ml:
+            if not exp_ml_fp:
+                raise RuntimeError(
+                    "Thiếu khóa công khai ML-DSA-65 (EVONET_PQC_MLDSA65_PUBLIC_KEY hoặc fingerprint ghim sẵn) để xác minh runtime-manifest."
                 )
-                if not ok_msig:
-                    raise RuntimeError(f"Chữ ký hậu lượng tử PQC của runtime-manifest không hợp lệ: {m_err}")
-                signed_wheels = pqc_manifest_sig.get("payload", {}).get("wheels")
-                if signed_wheels != manifest.get("wheels"):
-                    raise RuntimeError("Danh sách wheel trong runtime-manifest không khớp bản đã ký PQC.")
-                log("Đã xác minh chữ ký hậu lượng tử PQC (Ed25519 + ML-DSA-65) của runtime-manifest.")
+            sig_obj = pqc_manifest_sig.get("signature")
+            cand_ml = str(sig_obj.get("mldsa65_pub") or "").strip() if isinstance(sig_obj, dict) else ""
+            if not cand_ml:
+                raise RuntimeError("Chữ ký PQC của runtime-manifest thiếu mldsa65_pub.")
+            try:
+                cand_ml_bytes = base64.b64decode(cand_ml.encode("ascii"), validate=True)
+            except Exception as exc:
+                raise RuntimeError(f"mldsa65_pub trong runtime-manifest không hợp lệ: {exc}")
+            actual_fp = hashlib.sha256(cand_ml_bytes).hexdigest()[:16].lower()
+            if not _hmac.compare_digest(actual_fp, exp_ml_fp):
+                raise RuntimeError(
+                    f"Fingerprint khóa ML-DSA-65 của runtime-manifest không khớp khóa Portal đã ghim ({actual_fp} != {exp_ml_fp})."
+                )
+            exp_ml = cand_ml
+
+        ok_msig, m_err = verify_pqc_hybrid_envelope(
+            pqc_manifest_sig,
+            expected_ed25519_pub_hex=exp_ed,
+            expected_mldsa65_pub_b64=exp_ml,
+            expected_envelope_type="artifact",
+        )
+        if not ok_msig:
+            raise RuntimeError(f"Chữ ký hậu lượng tử PQC của runtime-manifest không hợp lệ: {m_err}")
+        signed_wheels = pqc_manifest_sig.get("payload", {}).get("wheels")
+        if signed_wheels != manifest.get("wheels"):
+            raise RuntimeError("Danh sách wheel trong runtime-manifest không khớp bản đã ký PQC.")
+        log("Đã xác minh chữ ký hậu lượng tử PQC (Ed25519 + ML-DSA-65) của runtime-manifest.")
     wheels = manifest.get("wheels") or []
     if not manifest.get("available") or not wheels:
         raise RuntimeError(
@@ -587,8 +646,8 @@ def install_enterprise_wheel_from_portal(
         raise RuntimeError(f"Tên gói wheel không hợp lệ: '{filename}'.")
 
     expected_sha256 = str(matched.get("sha256") or "").strip().lower()
-    if expected_sha256 and not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
-        raise RuntimeError("Manifest chứa mã SHA-256 không hợp lệ.")
+    if not expected_sha256 or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
+        raise RuntimeError("Manifest thiếu hoặc chứa mã SHA-256 không hợp lệ — hủy cài đặt để đảm bảo an toàn.")
 
     log(f"Đang tải {filename} từ EvoNet Portal...")
     dl_resp = _post(f"{base_url}/api/customer/runtime/download/{filename}", auth_payload, timeout=180.0)
@@ -608,11 +667,12 @@ def install_enterprise_wheel_from_portal(
     resp_hdr_sha = ""
     if hasattr(dl_resp, "headers") and dl_resp.headers:
         resp_hdr_sha = str(dl_resp.headers.get("X-EvoNet-SHA256") or dl_resp.headers.get("x-evonet-sha256") or "").strip().lower()
-    check_sha = expected_sha256 or resp_hdr_sha
-    if not check_sha:
-        raise RuntimeError("Thiếu mã kiểm toàn vẹn SHA-256 cho gói wheel — hủy cài đặt để đảm bảo an toàn.")
-    if actual_sha256 != check_sha:
-        raise RuntimeError(f"Sai chữ ký toàn vẹn SHA-256 (mong đợi {check_sha[:16]}..., nhận được {actual_sha256[:16]}...).")
+    if resp_hdr_sha and resp_hdr_sha != expected_sha256:
+        raise RuntimeError(
+            f"Header X-EvoNet-SHA256 ({resp_hdr_sha[:16]}...) không khớp manifest đã ký ({expected_sha256[:16]}...)."
+        )
+    if actual_sha256 != expected_sha256:
+        raise RuntimeError(f"Sai chữ ký toàn vẹn SHA-256 (mong đợi {expected_sha256[:16]}..., nhận được {actual_sha256[:16]}...).")
 
     log(f"Đã xác minh toàn vẹn SHA-256 ({actual_sha256[:16]}...). Đang cài vào môi trường Python hiện tại...")
 

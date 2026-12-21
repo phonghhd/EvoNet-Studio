@@ -171,9 +171,9 @@ jobs:
         run: |
           bandit -r evonet_studio app.py -lll -iii
 
-      - name: Static Hardening Invariants Check (Zero shell=True / pickle.load / Non-Root Docker)
+      - name: Static Hardening Invariants Check (Zero shell=True / pickle.load / Non-Root Docker / No :latest Compose Tags)
         run: |
-          python -c "import pathlib, sys; py_files = [pathlib.Path('app.py'), *sorted(pathlib.Path('evonet_studio').rglob('*.py'))]; bad_shell = [str(p) for p in py_files if 'shell=True' in p.read_text(encoding='utf-8', errors='ignore')]; bad_pkl = [str(p) for p in py_files if 'pickle.load(' in p.read_text(encoding='utf-8', errors='ignore')]; dockers = [pathlib.Path('Dockerfile'), *sorted(pathlib.Path('deploy/docker').glob('Dockerfile*'))]; bad_root = [str(d) for d in dockers if d.is_file() and 'USER 1000:1000' not in d.read_text(encoding='utf-8')]; sys.exit(f'Hardening check failed: shell={bad_shell}, pkl={bad_pkl}, root={bad_root}') if (bad_shell or bad_pkl or bad_root) else print('STATIC_HARDENING_OK')"
+          python -c "import pathlib, sys; py_files = [pathlib.Path('app.py'), *sorted(pathlib.Path('evonet_studio').rglob('*.py'))]; bad_shell = [str(p) for p in py_files if 'shell=True' in p.read_text(encoding='utf-8', errors='ignore')]; bad_pkl = [str(p) for p in py_files if 'pickle.load(' in p.read_text(encoding='utf-8', errors='ignore')]; dockers = [pathlib.Path('Dockerfile'), *sorted(pathlib.Path('deploy/docker').glob('Dockerfile*'))]; bad_root = [str(d) for d in dockers if d.is_file() and 'USER 1000:1000' not in d.read_text(encoding='utf-8')]; composes = sorted(pathlib.Path('deploy/docker').glob('docker-compose.*.yml')); bad_latest = [str(c) for c in composes if ':latest' in c.read_text(encoding='utf-8')]; sys.exit(f'Hardening check failed: shell={bad_shell}, pkl={bad_pkl}, root={bad_root}, latest={bad_latest}') if (bad_shell or bad_pkl or bad_root or bad_latest) else print('STATIC_HARDENING_OK')"
 
       - name: Node.js SCA CVE Scan (frontend & portal)
         run: |

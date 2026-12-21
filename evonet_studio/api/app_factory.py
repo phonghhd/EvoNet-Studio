@@ -26,6 +26,7 @@ from evonet_studio.api.routes import (
     build_rag_router,
     build_system_router,
     build_training_router,
+    build_vision_router,
 )
 from evonet_studio.api.routes._shared import (
     WEB_DIR,
@@ -223,5 +224,6 @@ def create_studio_app(
     app.include_router(build_chat_router(rctx))
     app.include_router(build_deploy_router(rctx))
     app.include_router(build_account_router(rctx))
+    app.include_router(build_vision_router(rctx))
 
     return app

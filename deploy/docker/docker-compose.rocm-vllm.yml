@@ -45,7 +45,7 @@ services:
       - evonet-rocm-internal
 
   vllm-rocm:
-    image: ${VLLM_ROCM_IMAGE:-rocm/vllm:latest}
+    image: ${VLLM_ROCM_IMAGE:-rocm/vllm:rocm6.2_mi300_ubuntu22.04_py3.12_vllm_0.6.6}
     container_name: evonet-vllm-rocm-engine
     restart: unless-stopped
     ipc: host

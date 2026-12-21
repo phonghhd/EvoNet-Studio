@@ -6,6 +6,8 @@ image:
   repository: ghcr.io/phonghhd/evonet-enterprise
   pullPolicy: IfNotPresent
   tag: "v2"
+  # Optional immutable SHA-256 digest (e.g. "sha256:...") — overrides `tag` when set for supply-chain pinning
+  digest: ""
 
 imagePullSecrets: []
 nameOverride: ""
@@ -36,6 +38,8 @@ env:
   EVONET_ENFORCE_MONOTONIC_CLOCK: "true"
   EVONET_DATA_DIR: "/app/data"
   EVONET_CRL_SYNC_INTERVAL_SEC: "21600"
+  EVONET_STRICT_CRL: "true"
+  EVONET_CRL_GRACE_DAYS: "14"
   EVONET_PORTAL_URL: "https://evonet-studio-portal.founder-27e.workers.dev"
   EVONET_CRL_URL: "https://evonet-studio-portal.founder-27e.workers.dev/api/licenses/crl"
 

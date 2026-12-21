@@ -47,7 +47,7 @@ services:
       - evonet-gpu-internal
 
   vllm:
-    image: vllm/vllm-openai:latest
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.7.3}
     container_name: evonet-vllm-engine
     restart: unless-stopped
     command:
@@ -75,7 +75,7 @@ services:
 
   ollama:
     profiles: ["ollama"]
-    image: ollama/ollama:latest
+    image: ${OLLAMA_IMAGE:-ollama/ollama:0.6.5}
     container_name: evonet-ollama-engine
     restart: unless-stopped
     volumes:

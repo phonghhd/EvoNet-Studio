@@ -81,6 +81,7 @@ jobs:
           echo "tags=${IMAGE}:${{ matrix.variant }},${IMAGE}:${TAG}-${{ matrix.variant }}" >> "$GITHUB_OUTPUT"
 
       - name: Build & Push Docker image (${{ matrix.variant }})
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -94,14 +95,23 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.variant }}
           cache-to: type=gha,mode=max,scope=${{ matrix.variant }}
 
+      - name: Install Sigstore Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign Published Container Digest with Cosign Keyless OIDC
+        env:
+          COSIGN_YES: "true"
+        run: |
+          cosign sign --yes "${{ steps.meta.outputs.image }}@${{ steps.build.outputs.digest }}"
+
       - name: Trivy Container CVE Scan (${{ matrix.variant }})
         if: ${{ matrix.variant == 'cpu' }}
         uses: aquasecurity/trivy-action@0.28.0
         with:
-          image-ref: ${{ steps.meta.outputs.image }}:${{ matrix.variant }}
-          severity: CRITICAL,HIGH
+          image-ref: ${{ steps.meta.outputs.image }}@${{ steps.build.outputs.digest }}
+          severity: CRITICAL
           ignore-unfixed: true
-          exit-code: "0"
+          exit-code: "1"
 
   publish-github-release:
     needs: [build-push-docker-images]

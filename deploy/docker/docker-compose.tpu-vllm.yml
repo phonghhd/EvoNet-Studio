@@ -46,7 +46,7 @@ services:
       - evonet-tpu-internal
 
   vllm-tpu:
-    image: ${VLLM_TPU_IMAGE:-vllm/vllm-tpu:latest}
+    image: ${VLLM_TPU_IMAGE:-vllm/vllm-tpu:v0.7.3}
     container_name: evonet-vllm-tpu-engine
     restart: unless-stopped
     privileged: true
@@ -90,7 +90,7 @@ services:
 
   jetstream-tpu:
     profiles: ["jetstream"]
-    image: ${JETSTREAM_TPU_IMAGE:-us-docker.pkg.dev/cloud-tpu-images/inference/jetstream-maxtext:latest}
+    image: ${JETSTREAM_TPU_IMAGE:-us-docker.pkg.dev/cloud-tpu-images/inference/jetstream-maxtext:v0.2.3}
     container_name: evonet-jetstream-tpu-engine
     restart: unless-stopped
     privileged: true

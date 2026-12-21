@@ -217,3 +217,19 @@ Dự án phát hành theo giấy phép MIT — xem tệp [LICENSE](LICENSE).
 - **Nội dung:** Donate EvoNet Studio
 
 <img src="QR.jpg" alt="QR Code Donate" width="200"/>
+
+---
+
+## 📊 Số Liệu Đo Kiểm Thực Tế (Modal Server CPU & NVIDIA GPU — Zero-Mock)
+
+<!-- MODAL_BENCH_START -->
+*Kết quả đo thực chiến (Zero-Mock) trên **Modal Cloud** ngày `2026-12-20 18:56:36 UTC`:*
+
+| Hạng mục kiểm định EvoNet-Studio Enterprise | Số liệu thực đo | Phần cứng / Ghi chú |
+|:---|:---|:---|
+| **Tải đồng thời SME (40 users / 200 reqs)** | **`64.21 req/s`** \| p50 `183.51 ms` \| p95 `1606.27 ms` | `Modal Serverless Linux x86_64 (8 vCPU / 16 GiB container)`; SQLite lock = `0`; 18 req vượt ngưỡng 60 req/min bị Rate Limiter trả `429` đúng thiết kế |
+| **Strict-Production Neural RAG + `.vaidb` AES-256-GCM** | Hit@3 = **`100.0%`** \| Query p50 **`50.696 ms`** \| Ingest `44.55 docs/s` | `NVIDIA L4`, `intfloat/multilingual-e5-small`, Zero-Plaintext = `True` |
+| **DLP Ẩn PII Nghị định 13 (`AutoPIIMasker`)** | **`14,237.2 docs/s`** (`0.0702 ms/doc`) \| Che sạch **`100.0%`** | Đo trên 300 mẫu CCCD/SĐT/Email/MST/STK |
+| **CUDA PEFT LoRA Fine-Tuning (`Qwen/Qwen2.5-0.5B-Instruct`)** | Loss **`2.4495 → 1.5119`** \| **`1,276.8 tok/s`** \| VRAM `3365.4 MB` | `NVIDIA L4`, `5.966s` cho 2 epochs |
+| **Enterprise QA + Adversarial Pen-Test (P0/P1/P2)** | **`PASSED`** (`24.27s`) | 34/34 test (IDOR, SSRF, MCP HITL, PQC replay, AST/Pickle) |
+<!-- MODAL_BENCH_END -->

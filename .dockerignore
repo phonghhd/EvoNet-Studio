@@ -23,6 +23,7 @@ auth/
 models/
 dataset/
 .master.key
+.pqc_server_seed
 *.evobak
 *.safetensors
 *.pt

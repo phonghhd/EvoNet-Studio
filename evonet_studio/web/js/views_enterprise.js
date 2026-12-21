@@ -1312,6 +1312,42 @@ export async function renderEnterprise(root) {
       toast(e.message, "error");
     }
   };
+  const btnCisoPdf = root.querySelector("#btn-ent-ciso-pdf");
+  if (btnCisoPdf) {
+    btnCisoPdf.onclick = async () => {
+      try {
+        const fname = `evonet_nd13_pqc_compliance_${new Date().toISOString().slice(0, 10)}.pdf`;
+        await downloadAuthUrl("/api/enterprise/security/compliance-report/pdf?period_days=30", fname);
+        toast("✅ Đã tải Báo cáo Tuân thủ Nghị định 13 & PQC (PDF ký chứng thực)!", "ok");
+      } catch (e) {
+        toast(`Lỗi xuất PDF CISO: ${e.message}`, "error");
+      }
+    };
+  }
+  const btnCisoHtml = root.querySelector("#btn-ent-ciso-html");
+  if (btnCisoHtml) {
+    btnCisoHtml.onclick = async () => {
+      try {
+        const tok = getEntToken();
+        const hdrs = tok ? { Authorization: `Bearer ${tok}` } : {};
+        const res = await fetch("/api/enterprise/security/compliance-report/html?period_days=30", {
+          headers: hdrs,
+          credentials: "same-origin",
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const htmlStr = await res.text();
+        const w = window.open("", "_blank");
+        if (w) {
+          w.document.open();
+          w.document.write(htmlStr);
+          w.document.close();
+        }
+        toast("✅ Đã mở bản báo cáo Tiếng Việt sẵn sàng in PDF (Ctrl+P)!", "ok");
+      } catch (e) {
+        toast(`Lỗi mở báo cáo HTML: ${e.message}`, "error");
+      }
+    };
+  }
   root.querySelector("#btn-ent-me").onclick = async () => {
     await loadProfile();
     toast("Đã kiểm tra trạng thái phiên đăng nhập.", "info");
@@ -2584,11 +2620,12 @@ export async function renderEnterprise(root) {
   const loadDesktopFleet = async () => {
     if (currentRole !== "admin") return;
     try {
-      const [polRes, devRes, dpoRes, pqcRes] = await Promise.all([
+      const [polRes, devRes, dpoRes, pqcRes, updRes] = await Promise.all([
         apiGet("/api/enterprise/desktop/policy"),
         apiGet("/api/enterprise/desktop/devices"),
         apiGet("/api/enterprise/desktop/dpo-summary"),
         apiGet("/api/desktop/pqc-kem-key").catch(() => ({ enabled: false })),
+        apiGet("/api/enterprise/desktop/updates/status?check_remote=true").catch(() => null),
       ]);
 
       const pol = polRes.desktop_policy || {};
@@ -2691,6 +2728,30 @@ export async function renderEnterprise(root) {
           pqcBox.innerHTML = `<strong>🛡️ PQC Hybrid:</strong> <span class="chip chip-warn">Chưa kích hoạt</span> (cần <code>cryptography&gt;=46</code> với OpenSSL 3.5+).`;
         }
       }
+
+      const updChip = root.querySelector("#ent-desktop-upd-chip");
+      const updBox = root.querySelector("#ent-desktop-upd-kpi");
+      if (updRes && updBox) {
+        const mirVer = updRes.mirrored_version ? `v${esc(updRes.mirrored_version)}` : "Chưa đồng bộ";
+        const portVer = updRes.portal_latest_version ? `v${esc(updRes.portal_latest_version)}` : "Chưa có release";
+        if (updChip) {
+          if (updRes.desktop_update_available) {
+            updChip.className = "chip chip-warn";
+            updChip.textContent = `🔔 Có bản mới ${portVer}`;
+          } else if (updRes.mirror_active) {
+            updChip.className = "chip chip-ok";
+            updChip.textContent = `✅ Mirror LAN ${mirVer}`;
+          } else {
+            updChip.className = "chip chip-info";
+            updChip.textContent = "Chưa bật Mirror LAN";
+          }
+        }
+        const plats = (updRes.mirrored_platforms || []).join(", ") || "chưa có";
+        updBox.innerHTML =
+          `<div><strong>🏢 Mirror LAN Nội bộ:</strong> <code>${mirVer}</code> (${esc(plats)})${updRes.pqc_signed_mirror ? ' • <span class="chip chip-ok">🛡️ PQC Signed</span>' : ""}</div>` +
+          `<div style="margin-top:0.25rem;"><strong>🌐 EvoNet Portal mới nhất:</strong> <code>${portVer}</code> • Endpoint LAN: <code>${esc(updRes.mirror_endpoint || "")}</code></div>` +
+          `<div style="margin-top:0.25rem;opacity:.85;"><strong>🖥️ Studio Enterprise hiện tại:</strong> <code>v${esc(updRes.studio_version || "2.0.0")}</code> — Nâng cấp Studio: <code>${esc(updRes.studio_upgrade_hint || "")}</code></div>`;
+      }
     } catch (_) {}
   };
 
@@ -2759,6 +2820,36 @@ export async function renderEnterprise(root) {
       } catch (e) {
         toast(e.message, "error");
       }
+    };
+  }
+
+  const btnDeskSyncUpd = root.querySelector("#btn-desktop-sync-updates");
+  if (btnDeskSyncUpd) {
+    btnDeskSyncUpd.onclick = async () => {
+      const orig = btnDeskSyncUpd.textContent;
+      btnDeskSyncUpd.disabled = true;
+      btnDeskSyncUpd.textContent = "⏳ Đang tải & xác minh chữ ký Minisign về Mirror LAN...";
+      try {
+        const res = await apiPost("/api/enterprise/desktop/sync-updates", {});
+        toast(
+          `✅ Đã đồng bộ EvoNet Desktop v${res.version} (${(res.synced_platforms || []).length} nền tảng) về Mirror LAN! Laptop nhân viên sẽ tự báo cập nhật.`,
+          "ok"
+        );
+        await Promise.all([loadDesktopFleet(), loadAudit()]);
+      } catch (e) {
+        toast(`Đồng bộ Mirror thất bại: ${e.message}`, "error");
+      } finally {
+        btnDeskSyncUpd.disabled = false;
+        btnDeskSyncUpd.textContent = orig;
+      }
+    };
+  }
+
+  const btnDeskChkUpd = root.querySelector("#btn-desktop-check-updates");
+  if (btnDeskChkUpd) {
+    btnDeskChkUpd.onclick = async () => {
+      await loadDesktopFleet();
+      toast("Đã kiểm tra phiên bản mới nhất giữa Mirror nội bộ & EvoNet Portal.", "info");
     };
   }
 

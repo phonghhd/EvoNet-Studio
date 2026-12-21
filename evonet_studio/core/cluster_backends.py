@@ -358,6 +358,34 @@ class InMemoryCoordBackend:
                 return None
             return item[1]
 
+    def cache_delete(self, key: str) -> bool:
+        with self._lock:
+            return self._cache.pop(key, None) is not None
+
+    def cache_pop(self, key: str) -> Optional[str]:
+        """Atomically fetch and delete a single-use key (e.g., OIDC state or handoff code)."""
+        now = time.time()
+        with self._lock:
+            item = self._cache.pop(key, None)
+            if not item or item[0] <= now:
+                return None
+            return item[1]
+
+    def claim_replay_token(self, token_key: str, ttl_sec: int = 900) -> bool:
+        """Atomically claim a replay-guard token; returns False if already seen within ttl_sec."""
+        now = time.time()
+        rk = f"__replay__:{token_key}"
+        with self._lock:
+            if len(self._cache) > 8192:
+                stale = [k for k, (exp, _) in self._cache.items() if exp <= now]
+                for k in stale[:2048]:
+                    self._cache.pop(k, None)
+            existing = self._cache.get(rk)
+            if existing is not None and existing[0] > now:
+                return False
+            self._cache[rk] = (now + max(10, int(ttl_sec)), "1")
+            return True
+
     def publish_reload(self, topic: str) -> int:
         with self._lock:
             self._reload_events.append({"topic": topic, "ts": time.time()})
@@ -429,6 +457,30 @@ class RedisCoordBackend:
         if isinstance(val, bytes):
             return val.decode("utf-8", errors="ignore")
         return str(val) if val is not None else None
+
+    def cache_delete(self, key: str) -> bool:
+        cli = self._get_client()
+        return bool(cli.delete(f"{self.key_prefix}cache:{key}"))
+
+    def cache_pop(self, key: str) -> Optional[str]:
+        """Atomically fetch and delete a single-use key across all pods (`GETDEL` with pipeline fallback)."""
+        cli = self._get_client()
+        full_k = f"{self.key_prefix}cache:{key}"
+        if hasattr(cli, "getdel"):
+            val = cli.getdel(full_k)
+        else:
+            val = cli.get(full_k)
+            if val is not None:
+                cli.delete(full_k)
+        if isinstance(val, bytes):
+            return val.decode("utf-8", errors="ignore")
+        return str(val) if val is not None else None
+
+    def claim_replay_token(self, token_key: str, ttl_sec: int = 900) -> bool:
+        """Atomically claim a replay-guard token across all pods (`SET NX EX`)."""
+        cli = self._get_client()
+        k = f"{self.key_prefix}replay:{token_key}"
+        return bool(cli.set(k, "1", nx=True, ex=max(10, int(ttl_sec))))
 
     def publish_reload(self, topic: str) -> int:
         cli = self._get_client()
@@ -618,13 +670,14 @@ class QdrantVectorBackend:
             kwargs["transport"] = self._transport
         return httpx.Client(**kwargs)
 
-    def ensure_collection(self, tenant_id: Optional[str] = None) -> str:
+    def ensure_collection(self, tenant_id: Optional[str] = None, *, dim: Optional[int] = None) -> str:
         col = self.collection_name(tenant_id)
+        vec_dim = max(8, int(dim)) if dim is not None else self.vector_size
         with self._client() as cli:
             resp = cli.put(
                 f"{self.url}/collections/{col}",
                 headers=self._headers(),
-                json={"vectors": {"size": self.vector_size, "distance": "Cosine"}},
+                json={"vectors": {"size": vec_dim, "distance": "Cosine"}},
             )
             if resp.status_code >= 400 and resp.status_code != 409:
                 raise RuntimeError(f"Qdrant ensure_collection HTTP {resp.status_code}: {resp.text[:200]}")

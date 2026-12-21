@@ -437,7 +437,7 @@ def build_account_router(rctx: StudioRouteContext) -> APIRouter:
                 return portal_http_request("POST", url, json=json, headers=headers, timeout=timeout)
             import httpx
 
-            return httpx.post(url, json=json, headers=headers, timeout=timeout, follow_redirects=True)
+            return httpx.post(url, json=json, headers=headers, timeout=timeout, follow_redirects=False)
 
         def _install_job(ctx):
             ctx.update(progress=10)

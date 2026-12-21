@@ -29,12 +29,18 @@ async function renderEnterpriseLazy(container, opts) {
   return mod.renderEnterprise(container, opts);
 }
 
+async function renderVisionLazy(container, opts) {
+  const mod = await import("./views_vision.js?v=3.0");
+  return mod.renderVision(container, opts);
+}
+
 const VIEWS = {
   overview: { render: renderOverview },
   playground: { render: renderPlayground },
   data: { render: renderData },
   training: { render: renderTraining },
   rag: { render: renderRag },
+  vision: { render: renderVisionLazy },
   agents: { render: renderAgents },
   deploy: { render: renderDeploy },
   enterprise: { render: renderEnterpriseLazy },
@@ -645,6 +651,7 @@ function initCommandPalette() {
       { id: "go-playground", icon: "✨", title: t("view.playground.title"), sub: t("view.playground.sub"), kw: "playground runner model huggingface qwen3 gemma3 llama4 deepseek lora finetune", run: () => navigate("playground") },
       { id: "go-agents", icon: "🤖", title: t("view.agents.title"), sub: t("view.agents.sub"), kw: "chat agent swarm dag arena memgpt", run: () => navigate("agents") },
       { id: "go-rag", icon: "📚", title: t("view.rag.title"), sub: t("view.rag.sub"), kw: "rag pdf docx ocr vaidb graphrag ragas", run: () => navigate("rag") },
+      { id: "go-vision", icon: "👁️", title: t("view.vision.title"), sub: t("view.vision.sub"), kw: "vision pii cccd ocr stamp signature bfs onnx multimodal vaidb nd13", run: () => navigate("vision") },
       { id: "go-data", icon: "🧬", title: t("view.data.title"), sub: t("view.data.sub"), kw: "data dataset recipe pii defense dvc", run: () => navigate("data") },
       { id: "go-training", icon: "🚀", title: t("view.training.title"), sub: t("view.training.sub"), kw: "train lora grpo vram deepspeed pytorchjob", run: () => navigate("training") },
       { id: "go-deploy", icon: "⚡", title: t("view.deploy.title"), sub: t("view.deploy.sub"), kw: "eval registry gguf onnx deploy api server", run: () => navigate("deploy") },

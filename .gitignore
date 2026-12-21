@@ -63,6 +63,7 @@ debug_*.txt
 auth/
 data/
 .master.key
+.pqc_server_seed
 *.evobak
 backups/
 *.tar.gz.enc

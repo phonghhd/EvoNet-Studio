@@ -24,6 +24,26 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 ENC_PREFIX = "enc:v1:"
 BACKUP_MAGIC = b"EVOBK1"
 _BACKUP_PBKDF2_ITERS = 310_000
+_ENV_KDF_PBKDF2_ITERS = 200_000
+_ENV_KDF_CACHE: Dict[Tuple[str, str], bytes] = {}
+_ENV_KDF_CACHE_LOCK = threading.Lock()
+
+
+def _derive_env_kdf_key(purpose: str, raw_secret: str) -> bytes:
+    """Stretch environment secret strings with PBKDF2-HMAC-SHA256 (process-memoized to keep init fast)."""
+    digest_id = hashlib.sha256(raw_secret.encode("utf-8")).hexdigest()
+    ck = (purpose, digest_id)
+    with _ENV_KDF_CACHE_LOCK:
+        cached = _ENV_KDF_CACHE.get(ck)
+        if cached is not None:
+            return cached
+    salt = f"evonet-studio-env-kdf-v2:{purpose}".encode("utf-8")
+    derived = hashlib.pbkdf2_hmac("sha256", raw_secret.encode("utf-8"), salt, _ENV_KDF_PBKDF2_ITERS, dklen=32)
+    with _ENV_KDF_CACHE_LOCK:
+        if len(_ENV_KDF_CACHE) > 64:
+            _ENV_KDF_CACHE.clear()
+        _ENV_KDF_CACHE[ck] = derived
+    return derived
 
 
 class SecretVault:
@@ -42,6 +62,7 @@ class SecretVault:
         self._lock = threading.RLock()
         self._source = "local_key_file"
         self._key_acl: Dict[str, Any] = {"platform": os.name, "hardened": False}
+        self._legacy_aesgcm: Optional[AESGCM] = None
         self._root_key = self._load_or_create_root_key(master_key)
         self._secret_key = self._derive_subkey(b"evonet-vault-aes256gcm-v1:")
         self._audit_hmac_key = self._derive_subkey(b"evonet-audit-hmac-sha256-v1:")
@@ -87,8 +108,17 @@ class SecretVault:
         raw_env = (explicit_key if explicit_key is not None else os.environ.get("EVONET_MASTER_KEY", "")).strip()
         if raw_env:
             self._source = "env_master_key"
-            self._key_acl = {"platform": os.name, "hardened": True, "mode": "env_ram_only"}
-            return hashlib.sha256(b"evonet-master-env:" + raw_env.encode("utf-8")).digest()
+            self._key_acl = {"platform": os.name, "hardened": True, "mode": "env_ram_only_pbkdf2"}
+            # Keep legacy SHA-256 cipher solely for transparent read-migration of pre-P1 ciphertexts
+            legacy_root = hashlib.sha256(b"evonet-master-env:" + raw_env.encode("utf-8")).digest()
+            legacy_secret = HKDF(
+                algorithm=hashes.SHA256(),
+                length=32,
+                salt=b"evonet-studio-crypto-vault-salt-v1",
+                info=b"evonet-vault-aes256gcm-v1:",
+            ).derive(legacy_root)
+            self._legacy_aesgcm = AESGCM(legacy_secret)
+            return _derive_env_kdf_key("master_key", raw_env)
 
         with self._lock:
             if self._key_file.exists():
@@ -134,7 +164,7 @@ class SecretVault:
     def audit_hmac_key(self) -> bytes:
         env_audit = os.environ.get("EVONET_AUDIT_HMAC_KEY", "").strip()
         if env_audit:
-            return hashlib.sha256(b"evonet-audit-env:" + env_audit.encode("utf-8")).digest()
+            return _derive_env_kdf_key("audit_hmac_key", env_audit)
         return self._audit_hmac_key
 
     @property
@@ -176,7 +206,13 @@ class SecretVault:
                 raise ValueError("Truncated encrypted secret payload.")
             nonce, ct = raw[:12], raw[12:]
             aad_bytes = aad.encode("utf-8") if aad else None
-            pt = self._aesgcm.decrypt(nonce, ct, aad_bytes)
+            try:
+                pt = self._aesgcm.decrypt(nonce, ct, aad_bytes)
+            except InvalidTag:
+                if self._legacy_aesgcm is not None:
+                    pt = self._legacy_aesgcm.decrypt(nonce, ct, aad_bytes)
+                else:
+                    raise
             return pt.decode("utf-8")
         except (InvalidTag, ValueError, Exception) as exc:
             if strict:

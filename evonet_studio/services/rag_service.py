@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import inspect
 import io
 import json
+import logging
 import os
 import re
 import tempfile
@@ -57,9 +59,19 @@ class RagService:
     _ocr_lock = threading.Lock()
     _ocr_engine: Optional[Any] = None
 
-    def __init__(self, config: StudioConfig, cluster_runtime: Optional[Any] = None) -> None:
+    def __init__(
+        self,
+        config: StudioConfig,
+        cluster_runtime: Optional[Any] = None,
+        *,
+        tenant_id: str = "global",
+    ) -> None:
         self.config = config
         self.cluster_runtime = cluster_runtime
+        self.tenant_id = (tenant_id or "global").strip() or "global"
+        self._logger = logging.getLogger("evonet.rag_service")
+        self._shared_vector_errors: int = 0
+        self._last_shared_vector_error: str = ""
         self._ingest_lock = threading.RLock()
         self._hnsw_enabled = False
         self._hnsw_dirty = False
@@ -85,6 +97,13 @@ class RagService:
             onnx_emb = resolve_http_remote_embedder() or resolve_active_onnx_embedder(self.config.embeddings_dir)
         self._onnx_embedder = onnx_emb
 
+        extra_kwargs: Dict[str, Any] = {}
+        try:
+            if "tenant_id" in inspect.signature(RAGPipeline.__init__).parameters:
+                extra_kwargs["tenant_id"] = self.tenant_id
+        except Exception:
+            pass
+
         if onnx_emb is not None:
             pipe = RAGPipeline(
                 ham_embed=onnx_emb,
@@ -97,6 +116,7 @@ class RagService:
                 duong_dan_vaidb=str(self.config.vaidb_path),
                 quet_bao_mat=True,
                 bat_tuong_lua=True,
+                **extra_kwargs,
             )
             pipe._embedder = onnx_emb
             return pipe
@@ -109,6 +129,7 @@ class RagService:
             duong_dan_vaidb=str(self.config.vaidb_path),
             quet_bao_mat=True,
             bat_tuong_lua=True,
+            **extra_kwargs,
         )
 
     def _configure_sqlite_pragmas(self) -> None:
@@ -602,6 +623,20 @@ class RagService:
         store = self.rag_pipeline.csdl_vector
         if not isinstance(store, KhoTriThucVAIDB):
             return {"fts5_enabled": False, "synced": False, "chunk_count": 0, "fts_count": 0, "rebuilt": False}
+        if getattr(store, "_aesgcm", None) is not None:
+            # Encryption-at-rest mode: never populate unencrypted FTS5 table with chunk plaintext/ciphertext
+            with store._lock:
+                if getattr(store, "_co_fts5", False):
+                    store._conn.execute("DELETE FROM vai_chunks_fts")
+                    store._conn.commit()
+            return {
+                "fts5_enabled": False,
+                "encrypted_at_rest": True,
+                "synced": True,
+                "chunk_count": len(store._ids),
+                "fts_count": 0,
+                "rebuilt": False,
+            }
         if not getattr(store, "_co_fts5", False):
             return {"fts5_enabled": False, "synced": False, "chunk_count": len(store._ids), "fts_count": 0, "rebuilt": False}
 
@@ -643,9 +678,10 @@ class RagService:
         """Run unlimited-scale SQLite FTS5 Vietnamese BM25 lexical search over the full `.vaidb` corpus.
 
         Stage 1 queries SQLite's native inverted FTS5 index (`vai_chunks_fts`) across ALL indexed chunks
-        with column weighting (`noi_dung` accented 2.5x, `noi_dung_khong_dau` accent-folded 1.0x) in O(log N)
-        time — completely removing the legacy 1,500-chunk scan cap.
-        Stage 2 applies dual-token + legal-code precision scoring over the compact FTS5 candidate set.
+        belonging to `self.tenant_id` with column weighting (`noi_dung` accented 2.5x, `noi_dung_khong_dau`
+        accent-folded 1.0x) in O(log N) time — completely removing the legacy 1,500-chunk scan cap.
+        When `.vaidb` encryption-at-rest is enabled, skips unencrypted FTS5 and scores decrypted tenant chunks in memory.
+        Stage 2 applies dual-token + legal-code precision scoring over the compact candidate set.
         """
         store = self.rag_pipeline.csdl_vector
         if not isinstance(store, KhoTriThucVAIDB):
@@ -656,7 +692,9 @@ class RagService:
             return []
 
         cap = max(1, int(top_k))
-        if getattr(store, "_co_fts5", False):
+        has_tenant_col = hasattr(store, "tenant_id")
+        tenant_id = getattr(store, "tenant_id", self.tenant_id)
+        if getattr(store, "_co_fts5", False) and getattr(store, "_aesgcm", None) is None:
             expr = build_fts5_vietnamese_query(clean_q)
             if not expr:
                 return []
@@ -664,18 +702,32 @@ class RagService:
             rows: List[Any] = []
             with store._lock:
                 try:
-                    rows = store._conn.execute(
-                        """
-                        SELECT c.ma_chunk, c.ma_tai_lieu, c.noi_dung, c.metadata_json,
-                               bm25(vai_chunks_fts, 0.0, 0.0, 2.5, 1.0) AS fts_rank
-                        FROM vai_chunks_fts
-                        JOIN vai_chunks c ON c.ma_chunk = vai_chunks_fts.ma_chunk
-                        WHERE vai_chunks_fts MATCH ?
-                        ORDER BY fts_rank ASC
-                        LIMIT ?
-                        """,
-                        (expr, cand_limit),
-                    ).fetchall()
+                    if has_tenant_col:
+                        rows = store._conn.execute(
+                            """
+                            SELECT c.ma_chunk, c.ma_tai_lieu, c.noi_dung, c.metadata_json,
+                                   bm25(vai_chunks_fts, 0.0, 0.0, 2.5, 1.0) AS fts_rank
+                            FROM vai_chunks_fts
+                            JOIN vai_chunks c ON c.ma_chunk = vai_chunks_fts.ma_chunk
+                            WHERE vai_chunks_fts MATCH ? AND c.tenant_id = ?
+                            ORDER BY fts_rank ASC
+                            LIMIT ?
+                            """,
+                            (expr, tenant_id, cand_limit),
+                        ).fetchall()
+                    else:
+                        rows = store._conn.execute(
+                            """
+                            SELECT c.ma_chunk, c.ma_tai_lieu, c.noi_dung, c.metadata_json,
+                                   bm25(vai_chunks_fts, 0.0, 0.0, 2.5, 1.0) AS fts_rank
+                            FROM vai_chunks_fts
+                            JOIN vai_chunks c ON c.ma_chunk = vai_chunks_fts.ma_chunk
+                            WHERE vai_chunks_fts MATCH ?
+                            ORDER BY fts_rank ASC
+                            LIMIT ?
+                            """,
+                            (expr, cand_limit),
+                        ).fetchall()
                 except Exception:
                     rows = []
 
@@ -686,8 +738,9 @@ class RagService:
             max_fts = max(raw_fts_scores) if raw_fts_scores else 0.0
             candidates: List[Dict[str, Any]] = []
             fts_by_id: Dict[str, float] = {}
+            strip_pk = getattr(store, "_strip_chunk_pk", lambda x: x)
             for r, raw_fts in zip(rows, raw_fts_scores):
-                cid = str(r["ma_chunk"])
+                cid = strip_pk(str(r["ma_chunk"]))
                 try:
                     meta = json.loads(str(r["metadata_json"] or "{}"))
                 except Exception:
@@ -726,30 +779,30 @@ class RagService:
                 item["diem"] = item["fts5_score"]
             return candidates[:cap]
 
-        # Graceful fallback only when SQLite was compiled without FTS5
+        # Decrypted & tenant-isolated in-memory BM25 fallback (used when encrypted-at-rest or SQLite lacks FTS5)
         fallback_limit = max(50, int(scan_limit)) if scan_limit and scan_limit > 0 else 5000
         candidates = []
         with store._lock:
-            rows = store._conn.execute(
-                "SELECT ma_chunk, ma_tai_lieu, noi_dung, metadata_json FROM vai_chunks ORDER BY rowid DESC LIMIT ?",
-                (fallback_limit,),
-            ).fetchall()
-        for r in rows:
-            try:
-                meta = json.loads(str(r["metadata_json"] or "{}"))
-            except Exception:
-                meta = {}
-            meta.setdefault("doc_id", str(r["ma_tai_lieu"] or ""))
-            cid = str(r["ma_chunk"])
-            candidates.append(
-                {
-                    "id": cid,
-                    "ma": cid,
-                    "noi_dung": str(r["noi_dung"] or ""),
-                    "metadata": meta,
-                    "lexical_engine": "in_memory_bm25_fallback",
-                }
-            )
+            n_total = len(store._ids)
+            start_idx = max(0, n_total - fallback_limit)
+            for idx in range(n_total - 1, start_idx - 1, -1):
+                cid = str(store._ids[idx])
+                meta = dict(store._metadata[idx]) if idx < len(store._metadata) else {}
+                nd = str(meta.get("noi_dung") or meta.get("page_content") or meta.get("text") or "")
+                meta.setdefault("doc_id", str(meta.get("tai_lieu_goc") or cid.split("_chunk_")[0]))
+                candidates.append(
+                    {
+                        "id": cid,
+                        "ma": cid,
+                        "noi_dung": nd,
+                        "metadata": meta,
+                        "lexical_engine": (
+                            "encrypted_memory_bm25"
+                            if getattr(store, "_aesgcm", None) is not None
+                            else "in_memory_bm25_fallback"
+                        ),
+                    }
+                )
         if not candidates:
             return []
         scorer = VietnameseBM25Scorer()
@@ -851,23 +904,25 @@ class RagService:
                     if vec_backend is not None and callable(getattr(vec_backend, "is_cluster_shared", None)) and vec_backend.is_cluster_shared():
                         try:
                             if callable(getattr(vec_backend, "ensure_collection", None)):
-                                vec_backend.ensure_collection("global", dim=int(vecs.shape[1]))
+                                vec_backend.ensure_collection(self.tenant_id, dim=int(vecs.shape[1]))
                             if callable(getattr(vec_backend, "upsert_chunks", None)):
                                 vec_backend.upsert_chunks(
-                                    "global",
-                                    [
-                                        {
-                                            "id": cid,
-                                            "doc_id": doc_id,
-                                            "text": ctext,
-                                            "vector": vec.tolist(),
-                                            "metadata": cmeta,
-                                        }
+                                    tenant_id=self.tenant_id,
+                                    doc_id=doc_id,
+                                    chunks=[
+                                        (ctext, vec.tolist(), {**cmeta, "chunk_id": cid})
                                         for cid, ctext, vec, cmeta in zip(chunk_ids, chunk_texts, vecs, chunk_metas)
                                     ],
                                 )
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            self._shared_vector_errors += 1
+                            self._last_shared_vector_error = f"upsert({doc_id}): {exc}"[:240]
+                            self._logger.warning(
+                                "Shared vector dual-write failed for tenant=%s doc=%s (degraded to local .vaidb): %s",
+                                self.tenant_id,
+                                doc_id,
+                                exc,
+                            )
 
                 sha = hashlib.sha256(clean_text.encode("utf-8")).hexdigest()
                 store.ghi_nhan_tai_lieu(
@@ -974,20 +1029,33 @@ class RagService:
             raw_docs = store.danh_sach_tai_lieu()
             docs: List[Dict[str, Any]] = []
             with store._lock:
+                has_tenant_col = hasattr(store, "tenant_id")
+                tenant_id = getattr(store, "tenant_id", self.tenant_id)
+                dec_text = getattr(store, "_dec_text", lambda s, _aad: s)
                 for row in raw_docs:
                     doc_id = str(row.get("ma_tai_lieu") or "")
                     meta = dict(row.get("metadata") or {})
-                    # If vai_documents had empty metadata, pull from first chunk
+                    # If vai_documents had empty metadata, pull from first chunk belonging to this tenant
                     if not meta and doc_id:
                         try:
-                            c_row = store._conn.execute(
-                                "SELECT metadata_json FROM vai_chunks WHERE ma_tai_lieu = ? LIMIT 1",
-                                (doc_id,),
-                            ).fetchone()
+                            if has_tenant_col:
+                                c_row = store._conn.execute(
+                                    "SELECT ma_chunk, metadata_json FROM vai_chunks WHERE ma_tai_lieu = ? AND tenant_id = ? LIMIT 1",
+                                    (doc_id, tenant_id),
+                                ).fetchone()
+                            else:
+                                c_row = store._conn.execute(
+                                    "SELECT ma_chunk, metadata_json FROM vai_chunks WHERE ma_tai_lieu = ? LIMIT 1",
+                                    (doc_id,),
+                                ).fetchone()
                             if c_row and c_row["metadata_json"]:
-                                meta = json.loads(str(c_row["metadata_json"]))
+                                raw_m = dec_text(
+                                    str(c_row["metadata_json"]),
+                                    f"vaidb-meta:{tenant_id}:{c_row['ma_chunk']}",
+                                )
+                                meta = json.loads(raw_m)
                         except Exception:
-                            pass
+                            meta = {}
                     docs.append(
                         {
                             "doc_id": doc_id,
@@ -1014,27 +1082,48 @@ class RagService:
         chunks: List[Dict[str, Any]] = []
         if isinstance(store, KhoTriThucVAIDB):
             with store._lock:
-                rows = store._conn.execute(
-                    """
-                    SELECT ma_chunk, noi_dung, metadata_json, cap_nhat_luc
-                    FROM vai_chunks
-                    WHERE ma_tai_lieu = ?
-                    ORDER BY rowid ASC
-                    LIMIT ?
-                    """,
-                    (clean_id, cap),
-                ).fetchall()
+                has_tenant_col = hasattr(store, "tenant_id")
+                tenant_id = getattr(store, "tenant_id", self.tenant_id)
+                dec_text = getattr(store, "_dec_text", lambda s, _aad: s)
+                strip_pk = getattr(store, "_strip_chunk_pk", lambda x: x)
+                if has_tenant_col:
+                    rows = store._conn.execute(
+                        """
+                        SELECT ma_chunk, noi_dung, metadata_json, cap_nhat_luc
+                        FROM vai_chunks
+                        WHERE ma_tai_lieu = ? AND tenant_id = ?
+                        ORDER BY rowid ASC
+                        LIMIT ?
+                        """,
+                        (clean_id, tenant_id, cap),
+                    ).fetchall()
+                else:
+                    rows = store._conn.execute(
+                        """
+                        SELECT ma_chunk, noi_dung, metadata_json, cap_nhat_luc
+                        FROM vai_chunks
+                        WHERE ma_tai_lieu = ?
+                        ORDER BY rowid ASC
+                        LIMIT ?
+                        """,
+                        (clean_id, cap),
+                    ).fetchall()
                 for idx, r in enumerate(rows, 1):
+                    stored_pk = str(r["ma_chunk"])
                     try:
-                        meta = json.loads(str(r["metadata_json"] or "{}"))
+                        meta_str = dec_text(
+                            str(r["metadata_json"] or "{}"),
+                            f"vaidb-meta:{tenant_id}:{stored_pk}",
+                        )
+                        meta = json.loads(meta_str)
                     except Exception:
                         meta = {}
-                    txt = str(r["noi_dung"] or "")
+                    txt = dec_text(str(r["noi_dung"] or ""), f"vaidb-txt:{tenant_id}:{stored_pk}")
                     pm = _PAGE_MARKER_RE.search(txt)
                     chunks.append(
                         {
                             "index": idx,
-                            "chunk_id": str(r["ma_chunk"]),
+                            "chunk_id": strip_pk(stored_pk),
                             "text": txt,
                             "char_count": len(txt),
                             "page": int(pm.group(1)) if pm else meta.get("page"),
@@ -1065,9 +1154,16 @@ class RagService:
             if vec_backend is not None and callable(getattr(vec_backend, "is_cluster_shared", None)) and vec_backend.is_cluster_shared():
                 try:
                     if callable(getattr(vec_backend, "delete_document", None)):
-                        vec_backend.delete_document("global", clean_id)
-                except Exception:
-                    pass
+                        vec_backend.delete_document(tenant_id=self.tenant_id, doc_id=clean_id)
+                except Exception as exc:
+                    self._shared_vector_errors += 1
+                    self._last_shared_vector_error = f"delete({clean_id}): {exc}"[:240]
+                    self._logger.warning(
+                        "Shared vector delete_document failed for tenant=%s doc=%s: %s",
+                        self.tenant_id,
+                        clean_id,
+                        exc,
+                    )
 
             # Prune all GraphRAG edges & orphaned nodes uniquely sourced from this document
             pruned_graph_edges = 0
@@ -1174,7 +1270,14 @@ class RagService:
         ):
             try:
                 q_vec = self._embed_texts_np([question], mode="query")[0].tolist()
-                cluster_hits = list(vec_backend.search("global", q_vec, top_k=max(cap * 3, 15)) or [])
+                cluster_hits = list(
+                    vec_backend.search(
+                        tenant_id=self.tenant_id,
+                        query_vector=q_vec,
+                        top_k=max(cap * 3, 15),
+                    )
+                    or []
+                )
                 for ch in cluster_hits:
                     if not isinstance(ch, dict):
                         continue
@@ -1189,7 +1292,14 @@ class RagService:
                             "metadata": {**c_meta, "noi_dung": c_txt, "doc_id": ch.get("doc_id") or c_meta.get("doc_id")},
                         }
                     )
-            except Exception:
+            except Exception as exc:
+                self._shared_vector_errors += 1
+                self._last_shared_vector_error = f"search: {exc}"[:240]
+                self._logger.warning(
+                    "Shared vector search failed for tenant=%s (degraded to local .vaidb): %s",
+                    self.tenant_id,
+                    exc,
+                )
                 vec_hits = []
         if not vec_hits:
             if isinstance(store, KhoTriThucVAIDB):
@@ -1682,10 +1792,22 @@ class RagService:
             return {"status": "skipped", "reindexed_chunks": 0, "message": "Active vector store is not KhoTriThucVAIDB."}
 
         with self._ingest_lock:
+            has_tenant_col = hasattr(store, "tenant_id")
+            tenant_id = getattr(store, "tenant_id", self.tenant_id)
+            dec_text = getattr(store, "_dec_text", lambda s, _aad: s)
+            enc_text = getattr(store, "_enc_text", lambda s, _aad: s)
+            enc_vec = getattr(store, "_enc_vec", lambda v, _aad: np.ascontiguousarray(v, dtype=np.float32).tobytes())
+            is_encrypted = getattr(store, "_aesgcm", None) is not None
             with store._lock:
-                rows = store._conn.execute(
-                    "SELECT ma_chunk, ma_tai_lieu, noi_dung, metadata_json FROM vai_chunks ORDER BY rowid ASC"
-                ).fetchall()
+                if has_tenant_col:
+                    rows = store._conn.execute(
+                        "SELECT ma_chunk, ma_tai_lieu, noi_dung, metadata_json FROM vai_chunks WHERE tenant_id = ? ORDER BY rowid ASC",
+                        (tenant_id,),
+                    ).fetchall()
+                else:
+                    rows = store._conn.execute(
+                        "SELECT ma_chunk, ma_tai_lieu, noi_dung, metadata_json FROM vai_chunks ORDER BY rowid ASC"
+                    ).fetchall()
 
             active_fp = self._active_embedding_fingerprint()
             if not rows:
@@ -1708,36 +1830,53 @@ class RagService:
                     "embedding_status": self.get_embedding_status(),
                 }
 
-            chunk_texts = [str(r["noi_dung"] or "") for r in rows]
+            chunk_texts = [
+                dec_text(str(r["noi_dung"] or ""), f"vaidb-txt:{tenant_id}:{r['ma_chunk']}")
+                for r in rows
+            ]
             vecs = self._embed_texts_np(chunk_texts, mode="passage")
             new_dim = int(vecs.shape[1])
 
             with store._lock:
                 store._conn.execute("BEGIN IMMEDIATE")
                 try:
-                    for row, vec in zip(rows, vecs):
+                    for row, nd, vec in zip(rows, chunk_texts, vecs):
+                        stored_pk = str(row["ma_chunk"])
                         v32 = np.asarray(vec, dtype=np.float32).flatten()
                         v_norm = float(np.linalg.norm(v32))
-                        nd = str(row["noi_dung"] or "")
                         kd = fold_vietnamese(nd).lower()
-                        store._conn.execute(
-                            "UPDATE vai_chunks SET vector_blob = ?, vector_norm = ?, noi_dung_khong_dau = ? WHERE ma_chunk = ?",
-                            (v32.tobytes(), v_norm, kd, str(row["ma_chunk"])),
-                        )
+                        stored_vec = enc_vec(v32, f"vaidb-vec:{tenant_id}:{stored_pk}")
+                        stored_kd = enc_text(kd, f"vaidb-kd:{tenant_id}:{stored_pk}")
+                        if has_tenant_col:
+                            store._conn.execute(
+                                "UPDATE vai_chunks SET vector_blob = ?, vector_norm = ?, noi_dung_khong_dau = ? WHERE ma_chunk = ? AND tenant_id = ?",
+                                (stored_vec, v_norm, stored_kd, stored_pk, tenant_id),
+                            )
+                        else:
+                            store._conn.execute(
+                                "UPDATE vai_chunks SET vector_blob = ?, vector_norm = ?, noi_dung_khong_dau = ? WHERE ma_chunk = ?",
+                                (stored_vec, v_norm, stored_kd, stored_pk),
+                            )
                     if getattr(store, "_co_fts5", False):
-                        store._conn.execute("DELETE FROM vai_chunks_fts")
-                        store._conn.executemany(
-                            "INSERT INTO vai_chunks_fts (ma_chunk, ma_tai_lieu, noi_dung, noi_dung_khong_dau) VALUES (?, ?, ?, ?)",
-                            [
-                                (
-                                    str(r["ma_chunk"]),
-                                    str(r["ma_tai_lieu"]),
-                                    str(r["noi_dung"] or ""),
-                                    fold_vietnamese(str(r["noi_dung"] or "")).lower(),
-                                )
-                                for r in rows
-                            ],
-                        )
+                        if is_encrypted:
+                            store._conn.execute("DELETE FROM vai_chunks_fts")
+                        else:
+                            store._conn.executemany(
+                                "DELETE FROM vai_chunks_fts WHERE ma_chunk = ?",
+                                [(str(r["ma_chunk"]),) for r in rows],
+                            )
+                            store._conn.executemany(
+                                "INSERT INTO vai_chunks_fts (ma_chunk, ma_tai_lieu, noi_dung, noi_dung_khong_dau) VALUES (?, ?, ?, ?)",
+                                [
+                                    (
+                                        str(r["ma_chunk"]),
+                                        str(r["ma_tai_lieu"]),
+                                        nd,
+                                        fold_vietnamese(nd).lower(),
+                                    )
+                                    for r, nd in zip(rows, chunk_texts)
+                                ],
+                            )
                     # Clear persisted HNSW/quantization artifacts from previous vector space
                     store._conn.execute("DELETE FROM vai_hnsw_meta")
                     store._conn.execute("DELETE FROM vai_hnsw_nodes")
@@ -1888,6 +2027,22 @@ class RagService:
             "edges": edges,
         }
 
+    def shared_vector_health(self) -> Dict[str, Any]:
+        vec_backend = getattr(self.cluster_runtime, "vector", None)
+        shared = bool(
+            vec_backend is not None
+            and callable(getattr(vec_backend, "is_cluster_shared", None))
+            and vec_backend.is_cluster_shared()
+        )
+        return {
+            "enabled": shared,
+            "backend": getattr(vec_backend, "backend_type", "vaidb") if vec_backend is not None else "vaidb",
+            "tenant_id": self.tenant_id,
+            "status": "disabled" if not shared else ("degraded" if self._shared_vector_errors > 0 else "ok"),
+            "error_count": self._shared_vector_errors,
+            "last_error": self._last_shared_vector_error,
+        }
+
     def get_stats(self) -> Dict[str, Any]:
         stats = self.rag_pipeline.thong_ke()
         store = self.rag_pipeline.csdl_vector
@@ -1896,6 +2051,7 @@ class RagService:
             "pipeline": stats,
             "vaidb": vaidb_stats,
             "embedding_status": self.get_embedding_status(),
+            "shared_vector_health": self.shared_vector_health(),
             "graph": {
                 "nodes": self.graph_store.graph.number_of_nodes(),
                 "edges": self.graph_store.graph.number_of_edges(),

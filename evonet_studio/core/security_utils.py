@@ -71,8 +71,8 @@ def _check_ip_allowed(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, *, allo
         return
     if ip.is_reserved:
         raise ValueError(f"Blocked {field_name} reserved IP range '{ip}' (SSRF protection).")
-    if not allow_private and ip.is_private:
-        raise ValueError(f"Blocked {field_name} private IP '{ip}' (SSRF protection).")
+    if not allow_private and (ip.is_private or not ip.is_global):
+        raise ValueError(f"Blocked {field_name} private/non-global IP '{ip}' (SSRF protection).")
 
 
 def validate_outbound_url(
@@ -82,6 +82,7 @@ def validate_outbound_url(
     allow_http: bool = True,
     field_name: str = "URL",
     resolve_dns: bool = True,
+    fail_closed_dns: bool = False,
 ) -> str:
     """
     Validate an outbound HTTP(S) URL against SSRF attacks.
@@ -128,12 +129,16 @@ def validate_outbound_url(
             if host == "localhost" or any(host.endswith(suf) for suf in _PRIVATE_HOST_SUFFIXES):
                 raise ValueError(f"Blocked {field_name} private/local hostname '{host}' (SSRF protection).")
 
-        # 2. Best-effort DNS resolution to stop DNS rebinding / nip.io / internal aliases
+        # 2. DNS resolution to stop DNS rebinding / nip.io / internal aliases
         if resolve_dns:
             try:
                 infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme.lower() == "https" else 80), type=socket.SOCK_STREAM)
-            except (socket.gaierror, OSError):
+            except (socket.gaierror, OSError) as exc:
+                if fail_closed_dns:
+                    raise ValueError(f"Blocked {field_name}: DNS resolution failed for '{host}' ({exc}).") from exc
                 infos = []
+            if fail_closed_dns and not infos:
+                raise ValueError(f"Blocked {field_name}: DNS returned no addresses for '{host}'.")
             for _fam, _stype, _proto, _canon, sockaddr in infos:
                 addr_str = str(sockaddr[0]).split("%", 1)[0]
                 try:
