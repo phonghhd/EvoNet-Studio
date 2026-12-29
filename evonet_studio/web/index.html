@@ -139,7 +139,7 @@
   </div>
 
   <!-- Command Palette Quick Jump (Ctrl+K / Cmd+K) -->
-  <div id="cmdk-modal" class="modal-backdrop" style="display:none;" role="dialog" aria-modal="true" aria-label="Command Palette">
+  <div id="cmdk-modal" class="modal-backdrop" style="display:none;" role="dialog" aria-modal="true" aria-label="Command Palette" tabindex="-1">
     <div class="cmdk-card">
       <div class="cmdk-search-row">
         <span class="cmdk-search-icon">🔍</span>
@@ -156,12 +156,12 @@
   </div>
 
   <!-- Enterprise SSO Login Overlay (auto-shown only in Enterprise Edition when unauthenticated) -->
-  <div id="ent-login-modal" class="modal-backdrop" style="display:none;" role="dialog" aria-modal="true" aria-label="Đăng nhập EvoNet-Studio Enterprise">
+  <div id="ent-login-modal" class="modal-backdrop" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="ent-login-modal-title" tabindex="-1">
     <div class="modal-card login-modal-card">
       <div style="display:flex;align-items:center;gap:0.7rem;margin-bottom:0.65rem;">
         <div class="brand-logo" style="width:38px;height:38px;font-size:0.95rem;">🔐</div>
         <div>
-          <h2 style="margin:0;" data-i18n="login.title">Đăng nhập EvoNet-Studio Enterprise</h2>
+          <h2 id="ent-login-modal-title" style="margin:0;" data-i18n="login.title">Đăng nhập EvoNet-Studio Enterprise</h2>
           <p class="subtitle" style="margin:0.1rem 0 0;" data-i18n="login.sub">Hỗ trợ tài khoản EvoNet Portal hoặc tài khoản RBAC nội bộ</p>
         </div>
       </div>
@@ -174,7 +174,7 @@
         <label for="modal-ent-pass" data-i18n="login.pass">Mật khẩu</label>
         <div class="input-with-btn">
           <input type="password" id="modal-ent-pass" autocomplete="current-password" placeholder="••••••••" />
-          <button type="button" class="input-eye-btn" id="btn-toggle-modal-pass" title="Show / Hide">👁</button>
+          <button type="button" class="input-eye-btn" id="btn-toggle-modal-pass" title="Show / Hide" aria-label="Show or hide password">👁</button>
         </div>
       </div>
       <div class="field">
@@ -196,14 +196,14 @@
   </div>
 
   <!-- Compact License Upload & Enterprise Runtime Installer Modal (Portal handles Account/Trial/Billing) -->
-  <div id="account-modal" class="modal-backdrop" style="display:none;" role="dialog" aria-modal="true" aria-label="Kích hoạt bản quyền và Enterprise Runtime">
+  <div id="account-modal" class="modal-backdrop" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="account-modal-title" tabindex="-1">
     <div class="modal-card modal-card-wide">
       <div class="modal-head">
         <div>
-          <h2>🔑 Kích Hoạt Bản Quyền &amp; Enterprise Runtime</h2>
+          <h2 id="account-modal-title">🔑 Kích Hoạt Bản Quyền &amp; Enterprise Runtime</h2>
           <p class="subtitle">Đăng ký tài khoản, Dùng thử 14 ngày &amp; mua gói Pro/Enterprise được quản lý tập trung tại EvoNet Portal. Dùng hộp thoại này để nạp <code>license.key</code> (Offline/.zip) hoặc cài Cython Runtime.</p>
         </div>
-        <button class="modal-close-btn" id="btn-close-acc-modal" type="button" title="Đóng">✕</button>
+        <button class="modal-close-btn" id="btn-close-acc-modal" type="button" title="Đóng" aria-label="Đóng hộp thoại bản quyền">✕</button>
       </div>
 
       <div id="acc-status-bar" style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-bottom:0.85rem;"></div>

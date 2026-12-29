@@ -1,8 +1,127 @@
 /**
  * Zero-CDN Accessible Promise-Based Dialog Modals (`uiConfirm`, `uiPrompt`)
+ * and Reusable Modal Keyboard Focus-Trap (`createFocusTrap`, `getFocusableElements`).
  * Replaces blocking native window.confirm() / window.prompt() calls with
- * WCAG-compliant dialogs (role="dialog", aria-modal="true", Escape/Enter, focus management).
+ * WCAG-compliant dialogs (role="dialog", aria-modal="true", Tab focus-trap, Escape/Enter, focus restoration).
  */
+
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "area[href]",
+  "button:not([disabled])",
+  'input:not([disabled]):not([type="hidden"])',
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  '[tabindex]:not([tabindex="-1"])',
+].join(", ");
+
+function _isElementVisibleInContainer(el, container) {
+  if (!el) return false;
+  if (el.hidden || el.getAttribute?.("aria-hidden") === "true") return false;
+  let cur = el;
+  while (cur && cur !== container) {
+    if (cur.style && cur.style.display === "none") return false;
+    if (cur.classList && cur.classList.contains("subpanel") && !cur.classList.contains("active")) {
+      return false;
+    }
+    cur = cur.parentElement;
+  }
+  return true;
+}
+
+export function getFocusableElements(container) {
+  if (!container || typeof container.querySelectorAll !== "function") return [];
+  return Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR)).filter((el) =>
+    _isElementVisibleInContainer(el, container)
+  );
+}
+
+/**
+ * Create a reusable WCAG keyboard focus-trap for any static or dynamic dialog modal.
+ * Handles Tab / Shift+Tab focus cycling, optional Escape-to-close, and restoring
+ * focus back to the element that opened the modal upon deactivation.
+ */
+export function createFocusTrap(modalEl, opts = {}) {
+  const { onEscape = null, initialFocus = null } = opts || {};
+  let active = false;
+  let prevFocus = null;
+
+  const onKeyDown = (e) => {
+    if (!active) return;
+    if (e.key === "Escape") {
+      if (typeof onEscape === "function") {
+        e.preventDefault();
+        onEscape(e);
+      }
+      return;
+    }
+    if (e.key !== "Tab") return;
+    const focusables = getFocusableElements(modalEl);
+    if (!focusables.length) {
+      e.preventDefault();
+      if (modalEl && typeof modalEl.focus === "function") {
+        try {
+          modalEl.focus();
+        } catch (_) {}
+      }
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const current = typeof document !== "undefined" ? document.activeElement : null;
+    const inside = modalEl && typeof modalEl.contains === "function" ? modalEl.contains(current) : false;
+    if (e.shiftKey) {
+      if (current === first || !inside) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (current === last || !inside) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+
+  return {
+    activate(focusTarget = null) {
+      if (active) return;
+      active = true;
+      prevFocus = typeof document !== "undefined" ? document.activeElement : null;
+      if (modalEl && typeof modalEl.setAttribute === "function" && !modalEl.hasAttribute?.("tabindex")) {
+        modalEl.setAttribute("tabindex", "-1");
+      }
+      if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        document.addEventListener("keydown", onKeyDown, true);
+      }
+      const resolvedInitial =
+        focusTarget ||
+        (typeof initialFocus === "function" ? initialFocus() : initialFocus) ||
+        getFocusableElements(modalEl)[0] ||
+        modalEl;
+      if (resolvedInitial && typeof resolvedInitial.focus === "function") {
+        try {
+          resolvedInitial.focus();
+        } catch (_) {}
+      }
+    },
+    deactivate({ restoreFocus = true } = {}) {
+      if (!active) return;
+      active = false;
+      if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+        document.removeEventListener("keydown", onKeyDown, true);
+      }
+      const target = prevFocus;
+      prevFocus = null;
+      if (restoreFocus && target && typeof target.focus === "function" && target.isConnected !== false) {
+        try {
+          target.focus();
+        } catch (_) {}
+      }
+    },
+    isActive() {
+      return active;
+    },
+  };
+}
 
 function _createDialogBackdrop() {
   const backdrop = document.createElement("div");
@@ -22,7 +141,6 @@ export function uiConfirm(message, opts = {}) {
   } = opts || {};
 
   return new Promise((resolve) => {
-    const prevFocus = document.activeElement;
     const backdrop = _createDialogBackdrop();
     const card = document.createElement("div");
     card.className = "modal-card evo-dialog-card";
@@ -59,24 +177,17 @@ export function uiConfirm(message, opts = {}) {
     backdrop.appendChild(card);
 
     let done = false;
+    const trap = createFocusTrap(backdrop, {
+      initialFocus: btnOk,
+      onEscape: () => finish(false),
+    });
+
     const finish = (val) => {
       if (done) return;
       done = true;
-      document.removeEventListener("keydown", onKey);
+      trap.deactivate({ restoreFocus: true });
       backdrop.remove();
-      if (prevFocus && typeof prevFocus.focus === "function") {
-        try {
-          prevFocus.focus();
-        } catch (_) {}
-      }
       resolve(Boolean(val));
-    };
-
-    const onKey = (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        finish(false);
-      }
     };
 
     btnCancel.addEventListener("click", () => finish(false));
@@ -84,10 +195,9 @@ export function uiConfirm(message, opts = {}) {
     backdrop.addEventListener("click", (e) => {
       if (e.target === backdrop) finish(false);
     });
-    document.addEventListener("keydown", onKey);
 
     document.body.appendChild(backdrop);
-    btnOk.focus();
+    trap.activate(btnOk);
   });
 }
 
@@ -101,7 +211,6 @@ export function uiPrompt(message, defaultValue = "", opts = {}) {
   } = opts || {};
 
   return new Promise((resolve) => {
-    const prevFocus = document.activeElement;
     const backdrop = _createDialogBackdrop();
     const card = document.createElement("div");
     card.className = "modal-card evo-dialog-card";
@@ -151,38 +260,36 @@ export function uiPrompt(message, defaultValue = "", opts = {}) {
     backdrop.appendChild(card);
 
     let done = false;
-    const finish = (val) => {
-      if (done) return;
-      done = true;
-      document.removeEventListener("keydown", onKey);
-      backdrop.remove();
-      if (prevFocus && typeof prevFocus.focus === "function") {
-        try {
-          prevFocus.focus();
-        } catch (_) {}
-      }
-      resolve(val);
-    };
+    const trap = createFocusTrap(backdrop, {
+      initialFocus: input,
+      onEscape: () => finish(null),
+    });
 
-    const onKey = (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        finish(null);
-      } else if (e.key === "Enter") {
+    const onEnter = (e) => {
+      if (e.key === "Enter") {
         e.preventDefault();
         finish(input.value);
       }
     };
 
+    const finish = (val) => {
+      if (done) return;
+      done = true;
+      input.removeEventListener("keydown", onEnter);
+      trap.deactivate({ restoreFocus: true });
+      backdrop.remove();
+      resolve(val);
+    };
+
+    input.addEventListener("keydown", onEnter);
     btnCancel.addEventListener("click", () => finish(null));
     btnOk.addEventListener("click", () => finish(input.value));
     backdrop.addEventListener("click", (e) => {
       if (e.target === backdrop) finish(null);
     });
-    document.addEventListener("keydown", onKey);
 
     document.body.appendChild(backdrop);
-    input.focus();
+    trap.activate(input);
     input.select();
   });
 }

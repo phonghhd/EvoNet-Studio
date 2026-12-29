@@ -635,6 +635,58 @@ export const DICT = {
   "login.totp": { vi: "Mã xác thực 2FA / TOTP (bỏ trống nếu chưa bật)", en: "2FA / TOTP Code (leave blank if disabled)", fr: "Code 2FA / TOTP (vide si désactivé)", de: "2FA / TOTP-Code (leer lassen falls inaktiv)", ru: "Код 2FA / TOTP (если включён)", zh: "2FA / TOTP 验证码（未启用请留空）", ja: "2FA / TOTP コード（未設定時は空欄）", ko: "2FA / TOTP 코드 (미사용 시 비워둠)" },
   "login.submit": { vi: "🔓 Đăng nhập Enterprise SSO", en: "🔓 Sign In with Enterprise SSO", fr: "🔓 Connexion SSO Entreprise", de: "🔓 Mit Enterprise SSO anmelden", ru: "🔓 Войти через Enterprise SSO", zh: "🔓 登录企业 SSO", ja: "🔓 Enterprise SSO でログイン", ko: "🔓 Enterprise SSO 로그인" },
   "login.forgot": { vi: "🔑 Quên mật khẩu Portal?", en: "🔑 Forgot Portal Password?", fr: "🔑 Mot de passe oublié ?", de: "🔑 Portal-Passwort vergessen?", ru: "🔑 Забыли пароль Portal?", zh: "🔑 忘记 Portal 密码？", ja: "🔑 パスワードをお忘れですか？", ko: "🔑 비밀번호를 잊으셨나요?" },
+
+  // Shared ErrorBoundary keys (synchronized with frontend/src/i18n/translations.ts)
+  "err.boundary.title_prefix": {
+    vi: "⚠️ Không thể hiển thị",
+    en: "⚠️ Unable to render",
+    fr: "⚠️ Impossible d'afficher",
+    de: "⚠️ Darstellung fehlgeschlagen:",
+    ru: "⚠️ Не удалось отобразить",
+    zh: "⚠️ 无法渲染组件",
+    ja: "⚠️ 表示できません:",
+    ko: "⚠️ 표시할 수 없음:",
+  },
+  "err.boundary.default_name": {
+    vi: "giao diện",
+    en: "component",
+    fr: "le composant",
+    de: "Komponente",
+    ru: "компонент",
+    zh: "界面",
+    ja: "コンポーネント",
+    ko: "화면 구성 요소",
+  },
+  "err.boundary.subtitle": {
+    vi: "Đã xảy ra lỗi ngoài ý muốn trong thành phần giao diện. Dữ liệu phiên làm việc của bạn vẫn an toàn.",
+    en: "An unexpected UI error occurred in this panel. Your session data remains safe.",
+    fr: "Une erreur d'interface inattendue s'est produite. Vos données de session restent intactes.",
+    de: "In dieser Komponente ist ein unerwarteter UI-Fehler aufgetreten. Ihre Sitzungsdaten bleiben sicher.",
+    ru: "Произошла непредвиденная ошибка интерфейса. Данные вашей сессии в безопасности.",
+    zh: "界面组件发生意外错误，您的会话数据仍然安全。",
+    ja: "UI コンポーネントで予期しないエラーが発生しました。セッションデータは安全です。",
+    ko: "UI 구성 요소에서 예기치 않은 오류가 발생했습니다. 세션 데이터는 안전합니다.",
+  },
+  "err.boundary.unknown": {
+    vi: "Lỗi hiển thị không xác định.",
+    en: "Unknown rendering error.",
+    fr: "Erreur d'affichage inconnue.",
+    de: "Unbekannter Darstellungsfehler.",
+    ru: "Неизвестная ошибка отображения.",
+    zh: "未知渲染错误。",
+    ja: "不明なレンダリングエラー。",
+    ko: "알 수 없는 렌더링 오류입니다.",
+  },
+  "err.boundary.retry": {
+    vi: "🔄 Thử tải lại thành phần",
+    en: "🔄 Reload component",
+    fr: "🔄 Recharger le composant",
+    de: "🔄 Komponente neu laden",
+    ru: "🔄 Перезагрузить компонент",
+    zh: "🔄 重新加载组件",
+    ja: "🔄 コンポーネントを再読み込み",
+    ko: "🔄 구성 요소 다시 불러오기",
+  },
 };
 
 // Dynamic Phrase Dictionary for automatic live translation of rendered View DOM across all 7 workspaces
@@ -886,11 +938,15 @@ export function loadSavedLang() {
 export function setLang(code) {
   const next = LANG_CODES.has(code) ? code : "vi";
   _currentLang = next;
-  document.documentElement.lang = next;
+  if (typeof document !== "undefined" && document.documentElement) {
+    document.documentElement.lang = next;
+  }
   try {
-    localStorage.setItem(LANG_STORAGE_KEY, next);
+    if (typeof localStorage !== "undefined") localStorage.setItem(LANG_STORAGE_KEY, next);
   } catch (_) {}
-  window.dispatchEvent(new CustomEvent("evonet:lang-changed", { detail: { lang: next } }));
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+    window.dispatchEvent(new CustomEvent("evonet:lang-changed", { detail: { lang: next } }));
+  }
   return next;
 }
 
@@ -1011,4 +1067,15 @@ export function installDomAutoTranslator(container) {
   });
   obs.observe(container, { childList: true, subtree: true, characterData: true });
   return obs;
+}
+
+if (typeof window !== "undefined") {
+  window.evoI18n = {
+    LANGUAGES,
+    DICT,
+    getLang,
+    getLangMeta,
+    setLang,
+    t,
+  };
 }

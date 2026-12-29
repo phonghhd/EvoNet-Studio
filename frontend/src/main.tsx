@@ -1,5 +1,6 @@
 import { render } from "preact";
 import "./styles/studio-v3.css";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import type { PromptTemplate, StudioBridge } from "./types";
 import { RagStudioView } from "./views/RagStudioView";
 import { UnifiedWorkspaceView } from "./views/UnifiedWorkspaceView";
@@ -31,14 +32,24 @@ export function mountUnifiedWorkspace(container: HTMLElement, bridge: StudioBrid
   };
   pendingIntent = {};
   container.innerHTML = "";
-  render(<UnifiedWorkspaceView bridge={mergedBridge} />, container);
+  render(
+    <ErrorBoundary name="Unified Workspace">
+      <UnifiedWorkspaceView bridge={mergedBridge} />
+    </ErrorBoundary>,
+    container
+  );
   activeMountEl = container;
 }
 
 export function mountRagStudio(container: HTMLElement, bridge: StudioBridge = {}): void {
   unmountActiveView();
   container.innerHTML = "";
-  render(<RagStudioView bridge={bridge} />, container);
+  render(
+    <ErrorBoundary name="RAG Studio">
+      <RagStudioView bridge={bridge} />
+    </ErrorBoundary>,
+    container
+  );
   activeMountEl = container;
 }
 

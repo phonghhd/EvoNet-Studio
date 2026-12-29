@@ -11,19 +11,260 @@ Architecture:
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import inspect
 import io
+import json
 import math
+import os
 import re
+import secrets
+import shutil
 import tempfile
+import threading
 import time
+import unicodedata
+import urllib.parse
+import urllib.request
 from collections import deque
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from PIL import Image
+
+_MAX_VISION_MODEL_DOWNLOAD_BYTES = 512 * 1024 * 1024  # 512 MB hard download cap
+_MM_PBKDF2_ITERS = 600_000
+_MM_ENC_PREFIX = "enc:vaidb:v1:"
+_MM_KDF_CACHE: Dict[Tuple[bytes, bytes], bytes] = {}
+_MM_KDF_LOCK = threading.Lock()
+_ONNX_SESSION_CACHE: Dict[str, Any] = {}
+_ONNX_SESSION_LOCK = threading.Lock()
+
+
+VISION_ONNX_PRESETS: Dict[str, Dict[str, Any]] = {
+    "yunet-face": {
+        "ma_mo_hinh": "yunet-face",
+        "ten_hien_thi": "YuNet 2023Mar ONNX (Phát hiện khuôn mặt 5 điểm mốc — 227 KB)",
+        "loai": "face_yunet",
+        "url": "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
+        "ten_tep": "face_detection_yunet_2023mar.onnx",
+        "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+        "kich_thuoc_dau_vao": [640, 640],
+        "dung_luong_mb": 0.22,
+        "tep_phu": [],
+    },
+    "yunet-face-int8": {
+        "ma_mo_hinh": "yunet-face-int8",
+        "ten_hien_thi": "YuNet 2023Mar INT8 ONNX (Siêu gọn 100 KB Edge/IoT)",
+        "loai": "face_yunet",
+        "url": "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar_int8.onnx",
+        "ten_tep": "face_detection_yunet_2023mar_int8.onnx",
+        "sha256": "321aa5a6afabf7ecc46a3d06bfab2b579dc96eb5c3be7edd365fa04502ad9294",
+        "kich_thuoc_dau_vao": [640, 640],
+        "dung_luong_mb": 0.10,
+        "tep_phu": [],
+    },
+    "scrfd-2.5g": {
+        "ma_mo_hinh": "scrfd-2.5g",
+        "ten_hien_thi": "SCRFD-2.5G ONNX (Khuôn mặt nghiêng/nhỏ độ chính xác cao, 5 landmarks)",
+        "loai": "face_scrfd",
+        "url": "https://huggingface.co/RuteNL/SCRFD-face-detection-ONNX/resolve/main/2.5g_bnkps.onnx",
+        "ten_tep": "scrfd_2.5g_bnkps.onnx",
+        "sha256": "3f1ac54e769cb5fd76eda11ac3c088eed78d1f51a935a839d04d49b0e770219e",
+        "kich_thuoc_dau_vao": [640, 640],
+        "dung_luong_mb": 3.14,
+        "tep_phu": [],
+    },
+    "doclayout-yolo": {
+        "ma_mo_hinh": "doclayout-yolo",
+        "ten_hien_thi": "DocLayout-YOLO DocStructBench ONNX (Tách tiêu đề, bảng, hình, công thức)",
+        "loai": "document_layout",
+        "url": "https://huggingface.co/wybxc/DocLayout-YOLO-DocStructBench-onnx/resolve/main/doclayout_yolo_docstructbench_imgsz1024.onnx",
+        "ten_tep": "doclayout_yolo_docstructbench_imgsz1024.onnx",
+        "sha256": "fece9af02f618b603ff7921ccec6861d13e7e1f9830e091dfb7e8ad9311e5b21",
+        "kich_thuoc_dau_vao": [1024, 1024],
+        "dung_luong_mb": 71.83,
+        "tep_phu": [],
+    },
+    "vietocr-onnx": {
+        "ma_mo_hinh": "vietocr-onnx",
+        "ten_hien_thi": "VietOCR VGG-Transformer ONNX (OCR tiếng Việt đủ dấu 100% không cần PyTorch)",
+        "loai": "ocr_vn_onnx",
+        "url": "https://huggingface.co/lawrnsfeng/vietocr-onnx/resolve/main/encoder.onnx",
+        "ten_tep": "encoder.onnx",
+        "sha256": "57c94c49853fc3585a9e13fa71c802abb31d1c85110283a243ea70ececb5a3a1",
+        "kich_thuoc_dau_vao": [32, 256],
+        "dung_luong_mb": 147.0,
+        "tep_phu": [
+            {
+                "ten_tep": "decoder.onnx",
+                "url": "https://huggingface.co/lawrnsfeng/vietocr-onnx/resolve/main/decoder.onnx",
+                "sha256": "b9aca187df2f8686338dd886b41000fabf85f28a8996a159959d865c6c8185df",
+            },
+            {
+                "ten_tep": "vocab.json",
+                "url": "https://huggingface.co/lawrnsfeng/vietocr-onnx/resolve/main/vocab.json",
+                "sha256": "b4ec9437ef82d952a65c101ea7ec6748a7168777c2d84cdb6a1bba7540bd163d",
+            },
+        ],
+    },
+}
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fp:
+        for chunk in iter(lambda: fp.read(262144), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _download_and_verify_sha256(
+    url: str,
+    dest: Path,
+    expected_sha256: str,
+    hf_token: Optional[str] = None,
+    *,
+    max_bytes: int = _MAX_VISION_MODEL_DOWNLOAD_BYTES,
+) -> int:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Unsupported URL scheme: {parsed.scheme}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_suffix(dest.suffix + ".part")
+    headers: Dict[str, str] = {"User-Agent": "EvoNet-Studio/2.0"}
+    tok = hf_token or os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_HUB_TOKEN")
+    host = (parsed.hostname or "").strip().lower()
+    if tok and (host in {"huggingface.co", "hf.co"} or host.endswith(".huggingface.co")):
+        headers["Authorization"] = f"Bearer {tok}"
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    total = 0
+    cap = max(1, int(max_bytes))
+    hasher = hashlib.sha256()
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            with open(part, "wb") as out:
+                while True:
+                    chunk = resp.read(262144)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > cap:
+                        raise ValueError(
+                            f"Download size exceeded maximum limit ({cap} bytes) for {dest.name}."
+                        )
+                    hasher.update(chunk)
+                    out.write(chunk)
+        # Verify SHA-256 on the staged `.part` file BEFORE atomic rename into `dest` (eliminates TOCTOU).
+        actual = hasher.hexdigest()
+        if expected_sha256 and actual.lower() != expected_sha256.strip().lower():
+            raise ValueError(f"SHA-256 mismatch for {dest.name}: expected {expected_sha256}, got {actual}")
+        os.replace(part, dest)
+        return total
+    except Exception:
+        part.unlink(missing_ok=True)
+        raise
+
+
+def list_vision_models(models_dir: Path) -> List[Dict[str, Any]]:
+    """List 1-Click Vision ONNX presets & local cache status (compatible with both 31.3.0 & 31.4+)."""
+    try:
+        from vietnamese_ai.edge.model_hub import QuanLyMoHinhEdge
+
+        hub = QuanLyMoHinhEdge(thu_muc_luu=models_dir)
+        if hasattr(hub, "danh_sach_mo_hinh_thi_giac"):
+            return hub.danh_sach_mo_hinh_thi_giac()
+    except Exception:
+        pass
+
+    out: List[Dict[str, Any]] = []
+    for ma, info in VISION_ONNX_PRESETS.items():
+        p_main = models_dir / "vision" / ma / str(info["ten_tep"])
+        aux_ok = all((p_main.parent / str(a["ten_tep"])).is_file() for a in info.get("tep_phu", []))
+        installed = p_main.is_file() and aux_ok
+        out.append(
+            {
+                **info,
+                "khoa_mo_hinh": f"{ma}:ONNX",
+                "da_tai_cuc_bo": installed,
+                "duong_dan": str(p_main) if installed else None,
+                "thu_muc": str(p_main.parent) if installed else None,
+            }
+        )
+    return out
+
+
+def pull_vision_model(
+    preset: str,
+    models_dir: Path,
+    *,
+    dry_run: bool = False,
+    force: bool = False,
+    hf_token: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Pull a pinned-SHA256 Vision ONNX preset into `models_dir` (delegates to QuanLyMoHinhEdge when >=31.4)."""
+    ma = str(preset or "").strip().lower()
+    if ma not in VISION_ONNX_PRESETS:
+        raise ValueError(f"Unknown Vision ONNX preset '{preset}'. Allowed: {', '.join(sorted(VISION_ONNX_PRESETS))}")
+
+    try:
+        from vietnamese_ai.edge.model_hub import QuanLyMoHinhEdge
+
+        hub = QuanLyMoHinhEdge(thu_muc_luu=models_dir)
+        if hasattr(hub, "tai_mo_hinh_thi_giac"):
+            return hub.tai_mo_hinh_thi_giac(ma, chay_that=not dry_run, tai_lai=force, hf_token=hf_token)
+    except ValueError:
+        raise
+    except Exception:
+        pass
+
+    info = VISION_ONNX_PRESETS[ma]
+    vis_dir = models_dir / "vision" / ma
+    main_dest = vis_dir / str(info["ten_tep"])
+    aux_list = list(info.get("tep_phu") or [])
+    aux_ok = all((vis_dir / str(a["ten_tep"])).is_file() for a in aux_list)
+
+    if dry_run:
+        return {
+            "trang_thai": "xem_truoc_dry_run",
+            "khoa_mo_hinh": f"{ma}:ONNX",
+            "ma_mo_hinh": ma,
+            "loai_mo_hinh": info["loai"],
+            "url": info["url"],
+            "duong_dan": str(main_dest),
+            "sha256_mong_doi": info["sha256"],
+            "da_ton_tai": main_dest.is_file() and aux_ok,
+            "dung_luong_mb": info["dung_luong_mb"],
+        }
+
+    if main_dest.is_file() and aux_ok and not force:
+        sha = _sha256_file(main_dest)
+        if sha.lower() != str(info["sha256"]).lower():
+            raise ValueError(f"Cached file {main_dest.name} failed SHA-256 verification; pass force=True.")
+        return {
+            "trang_thai": "da_co_san",
+            "khoa_mo_hinh": f"{ma}:ONNX",
+            "ma_mo_hinh": ma,
+            "duong_dan": str(main_dest),
+            "sha256": sha,
+            "kich_thuoc_bytes": main_dest.stat().st_size,
+        }
+
+    total_bytes = _download_and_verify_sha256(str(info["url"]), main_dest, str(info["sha256"]), hf_token=hf_token)
+    for aux in aux_list:
+        total_bytes += _download_and_verify_sha256(
+            str(aux["url"]), vis_dir / str(aux["ten_tep"]), str(aux["sha256"]), hf_token=hf_token
+        )
+    return {
+        "trang_thai": "da_tai_thanh_cong",
+        "khoa_mo_hinh": f"{ma}:ONNX",
+        "ma_mo_hinh": ma,
+        "duong_dan": str(main_dest),
+        "sha256": str(info["sha256"]),
+        "kich_thuoc_bytes": total_bytes,
+    }
 
 
 def has_framework_vision_v314() -> bool:
@@ -257,6 +498,190 @@ def _builtin_deskew(rgb: np.ndarray) -> Tuple[np.ndarray, float]:
     return fixed.astype(np.uint8), round(best_angle, 2)
 
 
+def _nms_face_boxes(boxes: List[Dict[str, Any]], iou_thresh: float = 0.35) -> List[Dict[str, Any]]:
+    if len(boxes) <= 1:
+        return boxes
+    ordered = sorted(boxes, key=lambda b: float(b.get("do_tin_cay", 0.0)), reverse=True)
+    kept: List[Dict[str, Any]] = []
+    for cand in ordered:
+        cx1, cy1, cx2, cy2 = cand["x1"], cand["y1"], cand["x2"], cand["y2"]
+        c_area = max(1, (cx2 - cx1 + 1) * (cy2 - cy1 + 1))
+        overlap = False
+        for k in kept:
+            ix1 = max(cx1, k["x1"])
+            iy1 = max(cy1, k["y1"])
+            ix2 = min(cx2, k["x2"])
+            iy2 = min(cy2, k["y2"])
+            if ix2 >= ix1 and iy2 >= iy1:
+                inter = (ix2 - ix1 + 1) * (iy2 - iy1 + 1)
+                k_area = max(1, (k["x2"] - k["x1"] + 1) * (k["y2"] - k["y1"] + 1))
+                if inter / float(c_area + k_area - inter) > iou_thresh:
+                    overlap = True
+                    break
+        if not overlap:
+            kept.append(cand)
+    return kept
+
+
+def _find_local_onnx_face_model(models_dir: Optional[Path] = None) -> Optional[Tuple[str, Path]]:
+    base = Path(models_dir) if models_dir is not None else (Path(os.environ.get("EVONET_DATA_DIR", "data")) / "vision_models")
+    candidates = (
+        ("yunet_onnx", base / "vision" / "yunet-face" / "face_detection_yunet_2023mar.onnx"),
+        ("yunet_onnx", base / "vision" / "yunet-face-int8" / "face_detection_yunet_2023mar_int8.onnx"),
+        ("scrfd_onnx", base / "vision" / "scrfd-2.5g" / "scrfd_2.5g_bnkps.onnx"),
+    )
+    for kind, path in candidates:
+        if path.is_file():
+            return kind, path
+    return None
+
+
+def _get_onnx_session(model_path: Path) -> Any:
+    import onnxruntime as ort  # type: ignore
+
+    key = str(model_path.resolve())
+    with _ONNX_SESSION_LOCK:
+        sess = _ONNX_SESSION_CACHE.get(key)
+        if sess is None:
+            sess = ort.InferenceSession(key, providers=["CPUExecutionProvider"])
+            if len(_ONNX_SESSION_CACHE) >= 8:
+                _ONNX_SESSION_CACHE.clear()
+            _ONNX_SESSION_CACHE[key] = sess
+        return sess
+
+
+def _detect_faces_onnx(
+    rgb: np.ndarray,
+    *,
+    models_dir: Optional[Path] = None,
+    score_thresh: float = 0.55,
+) -> Optional[Tuple[str, List[Dict[str, Any]]]]:
+    """Run local ONNX Runtime YuNet / SCRFD face detection when downloaded under `vision_models/vision/`."""
+    found = _find_local_onnx_face_model(models_dir)
+    if found is None:
+        return None
+    kind, model_path = found
+    try:
+        sess = _get_onnx_session(model_path)
+    except Exception:
+        return None
+
+    h, w = rgb.shape[:2]
+    in_meta = sess.get_inputs()[0]
+    in_name = in_meta.name
+    in_shape = getattr(in_meta, "shape", None) or [1, 3, 640, 640]
+    in_h = int(in_shape[2]) if len(in_shape) >= 4 and isinstance(in_shape[2], int) and in_shape[2] > 0 else 640
+    in_w = int(in_shape[3]) if len(in_shape) >= 4 and isinstance(in_shape[3], int) and in_shape[3] > 0 else 640
+
+    resized = np.asarray(Image.fromarray(rgb).resize((in_w, in_h), Image.BILINEAR), dtype=np.float32)
+    sx = float(w) / float(in_w)
+    sy = float(h) / float(in_h)
+    boxes: List[Dict[str, Any]] = []
+
+    if kind == "yunet_onnx":
+        bgr = resized[..., ::-1]
+        tensor = np.transpose(bgr, (2, 0, 1))[None, ...].astype(np.float32)
+        outputs = sess.run(None, {in_name: tensor})
+        strides = (8, 16, 32)
+        if len(outputs) >= 9:
+            for si, stride in enumerate(strides):
+                cls_arr = np.asarray(outputs[si]).reshape(-1)
+                obj_arr = np.asarray(outputs[si + 3]).reshape(-1)
+                bbox_arr = np.asarray(outputs[si + 6]).reshape(-1, 4)
+                n_cells = min(cls_arr.shape[0], obj_arr.shape[0], bbox_arr.shape[0])
+                scores = np.sqrt(np.clip(cls_arr[:n_cells], 0.0, 1.0) * np.clip(obj_arr[:n_cells], 0.0, 1.0))
+                cols = max(1, in_w // stride)
+                idxs = np.flatnonzero(scores >= score_thresh)
+                for idx in idxs.tolist():
+                    gy, gx = divmod(idx, cols)
+                    dx, dy, dw, dh = bbox_arr[idx]
+                    cx = (gx + float(dx)) * stride
+                    cy = (gy + float(dy)) * stride
+                    bw = math.exp(min(10.0, float(dw))) * stride
+                    bh = math.exp(min(10.0, float(dh))) * stride
+                    x1 = max(0, min(w - 1, int(round((cx - bw / 2.0) * sx))))
+                    y1 = max(0, min(h - 1, int(round((cy - bh / 2.0) * sy))))
+                    x2 = max(x1, min(w - 1, int(round((cx + bw / 2.0) * sx))))
+                    y2 = max(y1, min(h - 1, int(round((cy + bh / 2.0) * sy))))
+                    boxes.append(
+                        {
+                            "x1": x1,
+                            "y1": y1,
+                            "x2": x2,
+                            "y2": y2,
+                            "rong": x2 - x1 + 1,
+                            "cao": y2 - y1 + 1,
+                            "dien_tich": (x2 - x1 + 1) * (y2 - y1 + 1),
+                            "nhan": "face",
+                            "do_tin_cay": round(float(scores[idx]), 4),
+                        }
+                    )
+        elif len(outputs) >= 1:
+            arr = np.asarray(outputs[0]).reshape(-1, np.asarray(outputs[0]).shape[-1])
+            if arr.shape[-1] >= 5:
+                for row in arr:
+                    sc = float(row[4])
+                    if sc < score_thresh:
+                        continue
+                    x1 = max(0, min(w - 1, int(round(float(row[0]) * sx))))
+                    y1 = max(0, min(h - 1, int(round(float(row[1]) * sy))))
+                    x2 = max(x1, min(w - 1, int(round(float(row[2]) * sx))))
+                    y2 = max(y1, min(h - 1, int(round(float(row[3]) * sy))))
+                    boxes.append(
+                        {
+                            "x1": x1,
+                            "y1": y1,
+                            "x2": x2,
+                            "y2": y2,
+                            "rong": x2 - x1 + 1,
+                            "cao": y2 - y1 + 1,
+                            "dien_tich": (x2 - x1 + 1) * (y2 - y1 + 1),
+                            "nhan": "face",
+                            "do_tin_cay": round(sc, 4),
+                        }
+                    )
+    else:
+        # SCRFD-2.5G (strides 8, 16, 32 with 2 anchors per grid location)
+        normed = (resized - 127.5) / 128.0
+        tensor = np.transpose(normed, (2, 0, 1))[None, ...].astype(np.float32)
+        outputs = sess.run(None, {in_name: tensor})
+        strides = (8, 16, 32)
+        fmc = 3
+        if len(outputs) >= 6:
+            for si, stride in enumerate(strides):
+                sc_arr = np.asarray(outputs[si]).reshape(-1)
+                bb_arr = np.asarray(outputs[si + fmc]).reshape(-1, 4) * float(stride)
+                gh = max(1, in_h // stride)
+                gw = max(1, in_w // stride)
+                num_anchors = max(1, sc_arr.shape[0] // max(1, gh * gw))
+                idxs = np.flatnonzero(sc_arr >= score_thresh)
+                for idx in idxs.tolist():
+                    cell = idx // num_anchors
+                    gy, gx = divmod(cell, gw)
+                    acx = float(gx * stride)
+                    acy = float(gy * stride)
+                    l_d, t_d, r_d, b_d = bb_arr[idx]
+                    x1 = max(0, min(w - 1, int(round((acx - float(l_d)) * sx))))
+                    y1 = max(0, min(h - 1, int(round((acy - float(t_d)) * sy))))
+                    x2 = max(x1, min(w - 1, int(round((acx + float(r_d)) * sx))))
+                    y2 = max(y1, min(h - 1, int(round((acy + float(b_d)) * sy))))
+                    boxes.append(
+                        {
+                            "x1": x1,
+                            "y1": y1,
+                            "x2": x2,
+                            "y2": y2,
+                            "rong": x2 - x1 + 1,
+                            "cao": y2 - y1 + 1,
+                            "dien_tich": (x2 - x1 + 1) * (y2 - y1 + 1),
+                            "nhan": "face",
+                            "do_tin_cay": round(float(sc_arr[idx]), 4),
+                        }
+                    )
+
+    return kind, _nms_face_boxes(boxes)
+
+
 def _builtin_redact_pii(
     rgb: np.ndarray,
     *,
@@ -266,26 +691,34 @@ def _builtin_redact_pii(
     mask_qr: bool = False,
     method: str = "pixelate",
     block_size: int = 12,
+    models_dir: Optional[Path] = None,
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
     t0 = time.perf_counter()
     h, w = rgb.shape[:2]
     regions: List[Dict[str, Any]] = []
+    face_method = "disabled"
 
     if mask_faces:
-        f = rgb.astype(np.float32)
-        r, g, b = f[..., 0], f[..., 1], f[..., 2]
-        y = 0.299 * r + 0.587 * g + 0.114 * b
-        cb = 128.0 - 0.168736 * r - 0.331264 * g + 0.5 * b
-        cr = 128.0 + 0.5 * r - 0.418688 * g - 0.081312 * b
-        skin = (y >= 55.0) & (cb >= 77.0) & (cb <= 127.0) & (cr >= 133.0) & (cr <= 173.0)
-        if np.any(skin):
-            for box in _bfs_components(_dilate_bool(skin, 3, 3), max(36, int(h * w * 0.002)), "face"):
-                aspect = float(box["rong"]) / max(1.0, float(box["cao"]))
-                solidity = float(np.sum(skin[box["y1"] : box["y2"] + 1, box["x1"] : box["x2"] + 1])) / max(
-                    1.0, float(box["rong"] * box["cao"])
-                )
-                if 0.50 <= aspect <= 1.65 and solidity >= 0.32:
-                    regions.append(box)
+        onnx_res = _detect_faces_onnx(rgb, models_dir=models_dir)
+        if onnx_res is not None:
+            face_method, onnx_boxes = onnx_res
+            regions.extend(onnx_boxes)
+        else:
+            face_method = "skin_bfs_heuristic"
+            f = rgb.astype(np.float32)
+            r, g, b = f[..., 0], f[..., 1], f[..., 2]
+            y = 0.299 * r + 0.587 * g + 0.114 * b
+            cb = 128.0 - 0.168736 * r - 0.331264 * g + 0.5 * b
+            cr = 128.0 + 0.5 * r - 0.418688 * g - 0.081312 * b
+            skin = (y >= 55.0) & (cb >= 77.0) & (cb <= 127.0) & (cr >= 133.0) & (cr <= 173.0)
+            if np.any(skin):
+                for box in _bfs_components(_dilate_bool(skin, 3, 3), max(36, int(h * w * 0.002)), "face"):
+                    aspect = float(box["rong"]) / max(1.0, float(box["cao"]))
+                    solidity = float(np.sum(skin[box["y1"] : box["y2"] + 1, box["x1"] : box["x2"] + 1])) / max(
+                        1.0, float(box["rong"] * box["cao"])
+                    )
+                    if 0.50 <= aspect <= 1.65 and solidity >= 0.32:
+                        regions.append(box)
 
     if mask_stamps or mask_signatures:
         m_red, m_blue = _stamp_and_sig_masks(rgb)
@@ -338,7 +771,7 @@ def _builtin_redact_pii(
     bao_cao: Dict[str, Any] = {
         "tieu_chuan": "ND13-2023-Visual-PII-Shield",
         "phuong_phap_che": method,
-        "phuong_phap_phat_hien_mat": "skin_bfs_heuristic" if mask_faces else "disabled",
+        "phuong_phap_phat_hien_mat": face_method,
         "tong_so_vung_da_che": len(expanded),
         "chi_tiet_theo_loai": counts,
         "danh_sach_vung": expanded,
@@ -414,6 +847,7 @@ def analyze_document_file(
     safe_name: str,
     auto_deskew: bool = True,
     mask_visual_pii: bool = False,
+    models_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     from vietnamese_ai.vision.ocr import TrichXuatVanBanAnh
 
@@ -447,7 +881,9 @@ def analyze_document_file(
     kq_ocr = ocr.doc_van_ban(tmp_path)
     bao_cao_pii = None
     if mask_visual_pii:
-        _, bao_cao_pii = _builtin_redact_pii(working, mask_faces=True, mask_stamps=True, mask_signatures=True)
+        _, bao_cao_pii = _builtin_redact_pii(
+            working, mask_faces=True, mask_stamps=True, mask_signatures=True, models_dir=models_dir
+        )
     return {
         "filename": safe_name,
         "van_ban": str(kq_ocr.get("van_ban") or ""),
@@ -489,6 +925,7 @@ def redact_image_pii_bytes(
     mask_qr: bool = False,
     method: str = "pixelate",
     block_size: int = 12,
+    models_dir: Optional[Path] = None,
 ) -> Tuple[bytes, Dict[str, Any]]:
     rgb = load_sanitized_rgb_from_bytes(raw, ext)
     if has_framework_vision_v314():
@@ -513,34 +950,172 @@ def redact_image_pii_bytes(
         mask_qr=bool(mask_qr),
         method=method,
         block_size=int(block_size),
+        models_dir=models_dir,
     )
     return encode_rgb_png_bytes(redacted), bao_cao
 
 
-class StudioMultimodalStore:
-    """Tenant-isolated persistent Multimodal `.vaidb` wrapper compatible with both `vietnamese-ai` 31.3.0 and 31.4+."""
+def _strip_vi_accents(text: str) -> str:
+    if not text:
+        return ""
+    s = text.replace("đ", "d").replace("Đ", "D")
+    nfd = unicodedata.normalize("NFD", s)
+    return unicodedata.normalize("NFC", "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")).lower()
 
-    def __init__(self, db_path: Path, tenant_id: str = "global") -> None:
+
+def _derive_mm_aesgcm_key(raw_key: str, salt: bytes) -> bytes:
+    secret_hash = hashlib.sha256(raw_key.encode("utf-8")).digest()
+    ck = (secret_hash, salt)
+    with _MM_KDF_LOCK:
+        cached = _MM_KDF_CACHE.get(ck)
+        if cached is not None:
+            return cached
+    derived = hashlib.pbkdf2_hmac("sha256", raw_key.encode("utf-8"), salt, _MM_PBKDF2_ITERS, dklen=32)
+    with _MM_KDF_LOCK:
+        if len(_MM_KDF_CACHE) >= 64:
+            _MM_KDF_CACHE.clear()
+        _MM_KDF_CACHE[ck] = derived
+    return derived
+
+
+class StudioMultimodalStore:
+    """Tenant-isolated persistent Multimodal `.vaidb` wrapper with real AES-256-GCM encryption on both 31.3.0 & 31.4+."""
+
+    def __init__(
+        self,
+        db_path: Path,
+        tenant_id: str = "global",
+        *,
+        encryption_key: Optional[str] = None,
+    ) -> None:
         self.tenant_id = str(tenant_id or "global").strip() or "global"
         self._native_mm: Optional[Any] = None
         self._vaidb: Optional[Any] = None
+        self._mm_aesgcm: Optional[Any] = None
+
+        eff_key = (
+            str(encryption_key)
+            if encryption_key is not None
+            else str(os.environ.get("EVONET_VAIDB_ENCRYPTION_KEY") or "")
+        ).strip()
 
         if has_framework_vision_v314():
             from vietnamese_ai.rag.multimodal.vaidb_multimodal import KhoDaPhuongThucVAIDB
 
-            self._native_mm = KhoDaPhuongThucVAIDB(duong_dan=db_path, tenant_id=self.tenant_id)
+            mm_params = inspect.signature(KhoDaPhuongThucVAIDB.__init__).parameters
+            mm_kwargs: Dict[str, Any] = {"duong_dan": db_path, "tenant_id": self.tenant_id}
+            if eff_key and "encryption_key" in mm_params:
+                mm_kwargs["encryption_key"] = eff_key
+            self._native_mm = KhoDaPhuongThucVAIDB(**mm_kwargs)
         else:
             from vietnamese_ai.rag.vaidb_store import KhoTriThucVAIDB
 
             params = inspect.signature(KhoTriThucVAIDB.__init__).parameters
+            extra_kw: Dict[str, Any] = {}
+            if eff_key and "encryption_key" in params:
+                extra_kw["encryption_key"] = eff_key
             if "tenant_id" in params:
                 self._vaidb = KhoTriThucVAIDB(
-                    duong_dan=db_path, kich_thuoc=512, khoang_cach="cosine", tenant_id=self.tenant_id
+                    duong_dan=db_path, kich_thuoc=512, khoang_cach="cosine", tenant_id=self.tenant_id, **extra_kw
                 )
+                self._manual_tenant_scope = False
             else:
-                safe_tid = re.sub(r"[^a-zA-Z0-9_-]", "_", self.tenant_id)[:48] or "global"
-                scoped_path = db_path if safe_tid == "global" else db_path.with_name(f"{db_path.stem}__{safe_tid}.vaidb")
-                self._vaidb = KhoTriThucVAIDB(duong_dan=scoped_path, kich_thuoc=512, khoang_cach="cosine")
+                # PyPI vietnamese-ai==31.3.0 has no native tenant_id column: keep the canonical single-file
+                # `db_path` and enforce strict logical tenant isolation across all read/write/search/delete ops.
+                self._vaidb = KhoTriThucVAIDB(duong_dan=db_path, kich_thuoc=512, khoang_cach="cosine", **extra_kw)
+                self._manual_tenant_scope = True
+
+            # When running on PyPI vietnamese-ai==31.3.0 (no native KhoTriThucVAIDB._aesgcm), enforce Studio AES-256-GCM at rest.
+            if eff_key and getattr(self._vaidb, "_aesgcm", None) is None:
+                from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+                salt = self._load_or_create_db_salt()
+                self._mm_aesgcm = AESGCM(_derive_mm_aesgcm_key(eff_key, salt))
+
+    def _scoped_doc_key(self, doc_id: str) -> str:
+        if not getattr(self, "_manual_tenant_scope", False) or self.tenant_id == "global":
+            return doc_id
+        return f"{self.tenant_id}::{doc_id}"
+
+    def _unscope_doc_key(self, scoped_key: str) -> str:
+        if getattr(self, "_manual_tenant_scope", False) and self.tenant_id != "global":
+            pref = f"{self.tenant_id}::"
+            if scoped_key.startswith(pref):
+                return scoped_key[len(pref) :]
+        return scoped_key
+
+    def _belongs_to_tenant(self, scoped_key: str, meta: Optional[Dict[str, Any]]) -> bool:
+        if not getattr(self, "_manual_tenant_scope", False):
+            return True
+        m = meta if isinstance(meta, dict) else {}
+        stored_tid = str(m.get("tenant_id") or "").strip()
+        if stored_tid:
+            return stored_tid == self.tenant_id
+        if self.tenant_id == "global":
+            return "::" not in str(scoped_key or "")
+        return str(scoped_key or "").startswith(f"{self.tenant_id}::")
+
+    def _load_or_create_db_salt(self) -> bytes:
+        assert self._vaidb is not None
+        conn = getattr(self._vaidb, "_conn", None)
+        lock = getattr(self._vaidb, "_lock", None)
+        meta_key = f"evonet_mm_enc_salt_v1:{self.tenant_id}"
+        if conn is None:
+            return hashlib.sha256(f"evonet-mm-salt:{self.tenant_id}".encode("utf-8")).digest()[:16]
+
+        def _get_or_set() -> bytes:
+            row = conn.execute("SELECT gia_tri FROM vai_meta WHERE khoa=?", (meta_key,)).fetchone()
+            if row is not None and row[0]:
+                try:
+                    raw = bytes.fromhex(str(row[0]).strip())
+                    if len(raw) == 16:
+                        return raw
+                except ValueError:
+                    pass
+            fresh_salt = secrets.token_bytes(16)
+            conn.execute(
+                "INSERT OR REPLACE INTO vai_meta(khoa, gia_tri) VALUES (?, ?)",
+                (meta_key, fresh_salt.hex()),
+            )
+            conn.commit()
+            return fresh_salt
+
+        if lock is not None:
+            with lock:
+                return _get_or_set()
+        return _get_or_set()
+
+    def _encrypt_payload(self, doc_id: str, sensitive: Dict[str, Any]) -> str:
+        assert self._mm_aesgcm is not None
+        nonce = secrets.token_bytes(12)
+        aad = f"{self.tenant_id}:{doc_id}".encode("utf-8")
+        pt = json.dumps(sensitive, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ct = self._mm_aesgcm.encrypt(nonce, pt, aad)
+        return _MM_ENC_PREFIX + base64.b64encode(nonce + ct).decode("ascii")
+
+    def _decrypt_payload(self, doc_id: str, token: str) -> Dict[str, Any]:
+        if self._mm_aesgcm is None or not isinstance(token, str) or not token.startswith(_MM_ENC_PREFIX):
+            return {}
+        raw = base64.b64decode(token[len(_MM_ENC_PREFIX) :].encode("ascii"), validate=True)
+        if len(raw) < 12 + 16:
+            raise ValueError("Truncated encrypted multimodal payload.")
+        nonce, ct = raw[:12], raw[12:]
+        aad = f"{self.tenant_id}:{doc_id}".encode("utf-8")
+        pt = self._mm_aesgcm.decrypt(nonce, ct, aad)
+        parsed = json.loads(pt.decode("utf-8"))
+        return parsed if isinstance(parsed, dict) else {}
+
+    def _decrypt_meta(self, doc_id: str, meta: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        out = dict(meta or {})
+        enc_tok = out.get("enc_payload")
+        if enc_tok and self._mm_aesgcm is not None:
+            try:
+                dec = self._decrypt_payload(doc_id, str(enc_tok))
+                out.update(dec)
+                out.pop("enc_payload", None)
+            except Exception:
+                pass
+        return out
 
     def __enter__(self) -> "StudioMultimodalStore":
         return self
@@ -558,19 +1133,35 @@ class StudioMultimodalStore:
         if self._native_mm is not None:
             return int(self._native_mm.so_luong())
         assert self._vaidb is not None
-        return int(self._vaidb.so_luong())
+        if not getattr(self, "_manual_tenant_scope", False):
+            return int(self._vaidb.so_luong())
+        return sum(1 for mid in self._vaidb.danh_sach_ma() if self._belongs_to_tenant(mid, self._vaidb.lay_metadata(mid)))
 
     def list_items(self) -> List[Dict[str, Any]]:
         if self._native_mm is not None:
             return self._native_mm.danh_sach_anh()
         assert self._vaidb is not None
-        return self._vaidb.danh_sach_tai_lieu()
+        docs = self._vaidb.danh_sach_tai_lieu()
+        out: List[Dict[str, Any]] = []
+        for d in docs:
+            row = dict(d)
+            raw_key = str(row.get("ma_tai_lieu") or "")
+            raw_m = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+            if not self._belongs_to_tenant(raw_key, raw_m):
+                continue
+            orig_id = str(raw_m.get("ma_anh") or self._unscope_doc_key(raw_key))
+            row["ma_tai_lieu"] = orig_id
+            if self._mm_aesgcm is not None and raw_m.get("enc_payload"):
+                row["metadata"] = self._decrypt_meta(orig_id, raw_m)
+            out.append(row)
+        return out
 
     def delete(self, doc_id: str) -> int:
         if self._native_mm is not None:
             return int(self._native_mm.xoa_anh(doc_id))
         assert self._vaidb is not None
-        return int(self._vaidb.xoa_tai_lieu(doc_id))
+        scoped_key = self._scoped_doc_key(doc_id)
+        return int(self._vaidb.xoa_tai_lieu(scoped_key))
 
     def ingest(
         self,
@@ -614,24 +1205,63 @@ class StudioMultimodalStore:
         parts = [p for p in [description.strip(), " | ".join(tags)] if p]
         content = "\n".join(parts) if parts else f"Hình ảnh {doc_id}"
         sha = hashlib.sha256(working.tobytes() + content.encode("utf-8")).hexdigest()
-        meta = {
-            "loai_phuong_thuc": "image_multimodal",
-            "tai_lieu_goc": doc_id,
-            "ma_anh": doc_id,
-            "noi_dung": content,
-            "mo_ta": description.strip(),
-            "van_ban_ocr": "",
-            "bo_cuc": bo_cuc,
-            "da_che_pii_anh": bool(redact_pii),
-            "sha256_anh": sha,
-        }
-        self._vaidb.chen(doc_id, vec, meta)
+        scoped_key = self._scoped_doc_key(doc_id)
+
+        if self._mm_aesgcm is not None:
+            sensitive = {
+                "noi_dung": content,
+                "mo_ta": description.strip(),
+                "van_ban_ocr": "",
+                "bo_cuc": bo_cuc,
+            }
+            enc_blob = self._encrypt_payload(doc_id, sensitive)
+            meta: Dict[str, Any] = {
+                "loai_phuong_thuc": "image_multimodal",
+                "tenant_id": self.tenant_id,
+                "tai_lieu_goc": scoped_key,
+                "ma_anh": doc_id,
+                "noi_dung": "",
+                "encrypted": True,
+                "enc_payload": enc_blob,
+                "da_che_pii_anh": bool(redact_pii),
+                "sha256_anh": sha,
+            }
+            doc_meta: Dict[str, Any] = {
+                "loai": "image_multimodal",
+                "tenant_id": self.tenant_id,
+                "ma_anh": doc_id,
+                "encrypted": True,
+                "enc_payload": enc_blob,
+                "da_che_pii_anh": bool(redact_pii),
+            }
+        else:
+            meta = {
+                "loai_phuong_thuc": "image_multimodal",
+                "tenant_id": self.tenant_id,
+                "tai_lieu_goc": scoped_key,
+                "ma_anh": doc_id,
+                "noi_dung": content,
+                "mo_ta": description.strip(),
+                "van_ban_ocr": "",
+                "bo_cuc": bo_cuc,
+                "da_che_pii_anh": bool(redact_pii),
+                "sha256_anh": sha,
+            }
+            doc_meta = {
+                "loai": "image_multimodal",
+                "tenant_id": self.tenant_id,
+                "ma_anh": doc_id,
+                "bo_cuc": bo_cuc,
+                "da_che_pii_anh": bool(redact_pii),
+            }
+
+        self._vaidb.chen(scoped_key, vec, meta)
         self._vaidb.ghi_nhan_tai_lieu(
-            ma_tai_lieu=doc_id,
+            ma_tai_lieu=scoped_key,
             sha256_noi_dung=sha,
             so_chunks=1,
             kich_thuoc_bytes=int(working.nbytes),
-            metadata={"loai": "image_multimodal", "bo_cuc": bo_cuc, "da_che_pii_anh": bool(redact_pii)},
+            metadata=doc_meta,
         )
         return {
             "ma_anh": doc_id,
@@ -641,7 +1271,48 @@ class StudioMultimodalStore:
             "van_ban_ocr": "",
             "da_che_pii_anh": bool(redact_pii),
             "bao_cao_pii_anh": bao_cao_pii,
+            "encrypted": self._mm_aesgcm is not None,
         }
+
+    def _encrypted_lexical_search(self, query: str, top_k: int) -> List[Dict[str, Any]]:
+        """Decrypt metadata in RAM for the active tenant only and rank lexical matches without plaintext FTS5."""
+        assert self._vaidb is not None
+        q_raw = str(query or "").strip()
+        if not q_raw:
+            return []
+        q_low = q_raw.lower()
+        q_unacc = _strip_vi_accents(q_raw)
+        q_toks = [t for t in re.findall(r"[0-9a-zà-ỹ_]+", q_low) if len(t) >= 2]
+        q_unacc_toks = [t for t in re.findall(r"[0-9a-z_]+", q_unacc) if len(t) >= 2]
+        tok_set = list(dict.fromkeys(q_toks + q_unacc_toks))
+
+        scored: List[Tuple[float, str, Dict[str, Any]]] = []
+        for scoped_mid in self._vaidb.danh_sach_ma():
+            raw_meta = self._vaidb.lay_metadata(scoped_mid)
+            if not self._belongs_to_tenant(scoped_mid, raw_meta):
+                continue
+            orig_id = str((raw_meta or {}).get("ma_anh") or self._unscope_doc_key(scoped_mid))
+            dec = self._decrypt_meta(orig_id, raw_meta)
+            haystack_raw = " ".join(
+                str(dec.get(f) or "") for f in ("noi_dung", "mo_ta", "van_ban_ocr")
+            )
+            hay_low = haystack_raw.lower()
+            hay_unacc = _strip_vi_accents(haystack_raw)
+            score = 0.0
+            if q_low in hay_low:
+                score += 5.0
+            elif q_unacc and q_unacc in hay_unacc:
+                score += 4.0
+            if tok_set:
+                hay_toks = set(re.findall(r"[0-9a-zà-ỹ_]+", hay_low)) | set(re.findall(r"[0-9a-z_]+", hay_unacc))
+                matched = sum(1 for tok in tok_set if tok in hay_toks)
+                if matched > 0:
+                    score += (matched / float(len(tok_set))) * 3.0 + (matched * 0.25)
+            if score > 0.0:
+                scored.append((score, orig_id, dec))
+
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [{"ma": mid, "diem": sc, "metadata": dec} for sc, mid, dec in scored[:top_k]]
 
     def search(
         self,
@@ -658,8 +1329,36 @@ class StudioMultimodalStore:
 
         assert self._vaidb is not None
         k = max(1, int(top_k))
-        img_hits = self._vaidb.tim_kiem(_builtin_embed_512(rgb), top_k=k * 3) if rgb is not None else []
-        txt_hits = self._vaidb.tim_kiem_fts(query, top_k=k * 3) if query else []
+        manual_scope = getattr(self, "_manual_tenant_scope", False)
+        raw_scan_k = max(k * 3, int(self._vaidb.so_luong())) if manual_scope else k * 3
+        img_hits_raw = self._vaidb.tim_kiem(_builtin_embed_512(rgb), top_k=max(1, raw_scan_k)) if rgb is not None else []
+        img_hits = [
+            {
+                **it,
+                "ma": str((it.get("metadata") or {}).get("ma_anh") or self._unscope_doc_key(str(it.get("ma") or ""))),
+            }
+            for it in img_hits_raw
+            if self._belongs_to_tenant(str(it.get("ma") or ""), it.get("metadata"))
+        ][: k * 3]
+
+        if query:
+            if self._mm_aesgcm is not None:
+                txt_hits = self._encrypted_lexical_search(query, top_k=k * 3)
+            else:
+                txt_hits_raw = self._vaidb.tim_kiem_fts(query, top_k=max(1, raw_scan_k))
+                txt_hits = [
+                    {
+                        **it,
+                        "ma": str(
+                            (it.get("metadata") or {}).get("ma_anh")
+                            or self._unscope_doc_key(str(it.get("ma") or ""))
+                        ),
+                    }
+                    for it in txt_hits_raw
+                    if self._belongs_to_tenant(str(it.get("ma") or ""), it.get("metadata"))
+                ][: k * 3]
+        else:
+            txt_hits = []
         w_img = max(0.0, min(1.0, float(image_weight))) if (query and rgb is not None) else (1.0 if rgb is not None else 0.0)
         w_txt = 1.0 - w_img
         loai = "hybrid_multimodal_rrf" if (query and rgb is not None) else ("image_to_image" if rgb is not None else "text_to_image")
@@ -670,13 +1369,13 @@ class StudioMultimodalStore:
             mid = str(it.get("ma") or "")
             if mid:
                 scores[mid] = scores.get(mid, 0.0) + w_img / float(60 + rank)
-                metas[mid] = dict(it.get("metadata") or {})
+                metas[mid] = self._decrypt_meta(mid, it.get("metadata") or {})
         for rank, it in enumerate(txt_hits, start=1):
             mid = str(it.get("ma") or "")
             if mid:
                 scores[mid] = scores.get(mid, 0.0) + w_txt / float(60 + rank)
                 if mid not in metas:
-                    metas[mid] = dict(it.get("metadata") or {})
+                    metas[mid] = self._decrypt_meta(mid, it.get("metadata") or {})
 
         ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)[:k]
         return [

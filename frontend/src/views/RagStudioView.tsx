@@ -1,7 +1,7 @@
 import type { VNode } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Badge, CitationAccordion, EmptyState, MarkdownView, MetricCard } from "../components/ui";
-import { useI18n } from "../i18n/translations";
+import { useI18n } from "../i18n";
 import { apiDelete, apiGet, apiPost, apiUpload, showToast } from "../lib/api";
 import type {
   CitationItem,

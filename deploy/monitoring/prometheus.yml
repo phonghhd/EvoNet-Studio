@@ -5,14 +5,14 @@ global:
 
 scrape_configs:
   - job_name: "evonet-studio"
-    metrics_path: "/api/metrics"
+    metrics_path: "/metrics"
     scheme: http
     static_configs:
-      - targets: ["evonet-api:7860"]
+      - targets: ["evonet-api:8080"]
         labels:
           service: "evonet-studio"
           env: "production"
-    # For Enterprise /api/metrics with EVONET_METRICS_TOKEN, mount bearer token file:
+    # For Enterprise /metrics with EVONET_METRICS_TOKEN, mount bearer token file:
     # authorization:
     #   type: Bearer
     #   credentials_file: /etc/prometheus/evonet_metrics_token

@@ -11,7 +11,7 @@ requires-python = ">=3.10"
 license = { text = "MIT" }
 dependencies = [
     "vietnamese-ai[api,llm]>=31.3.0",
-    "cryptography>=44.0.1",
+    "cryptography>=46.0.0",
     "pypdf>=6.0.0",
     "networkx>=3.0",
     "pillow>=11.1.0",
@@ -79,6 +79,7 @@ rag-torch = [
 ]
 ha = [
     "psycopg[binary]>=3.2.0",
+    "psycopg-pool>=3.2.0",
     "redis>=5.0.0",
     "boto3>=1.34.0",
 ]
@@ -105,5 +106,17 @@ include = ["evonet_studio*"]
 exclude = ["evonet_studio.enterprise*"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "qa_tests"]
+norecursedirs = [".git", "venv", ".venv", "dist", "build", "frontend", "node_modules", "ops"]
 addopts = "-ra"
+markers = [
+    "security: Security, RBAC, DLP Decree 13, PQC, CRL, SSRF, and adversarial pen-test suites",
+    "ha: Tier-3 Multi-Pod High Availability (PostgreSQL, Redis, Qdrant, S3, DB migrations)",
+    "rag: Hybrid RAG, .vaidb AES-256-GCM vector store, and citation verification tests",
+    "vision: Edge Vision, OCR, layout BFS, and visual PII redaction tests",
+    "portal: Standalone Cloudflare Workers licensing portal interop tests",
+    "desktop: EvoNet Desktop Copilot API, MDM policy, and PQC E2EE tunnel tests",
+    "soak: Sustained live TCP/HTTP multi-tenant concurrency and RSS memory soak benchmarks",
+    "supply_chain: Supply-chain policy auditor, CycloneDX 1.5 SBOM, Helm HA guard, Prometheus/Grafana parity, and release train checks",
+    "e2e: End-to-end browser (Playwright) and full-stack integration tests",
+    "slow: Long-running tests (containerized HA, multi-second soak benchmarks, model downloads)",
+]

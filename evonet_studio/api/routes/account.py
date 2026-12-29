@@ -353,6 +353,8 @@ def build_account_router(rctx: StudioRouteContext) -> APIRouter:
 
         req_origin = (request.headers.get("Origin") or "").strip()
         req_referer = (request.headers.get("Referer") or "").strip()
+        clean_state = (cb_state or "").strip()
+
         if req_origin:
             if req_origin.lower() == "null" or req_origin.lower().rstrip("/") not in allowed_origins:
                 return "csrf_origin_blocked"
@@ -362,11 +364,12 @@ def build_account_router(rctx: StudioRouteContext) -> APIRouter:
             if not ref_orig or ref_orig not in allowed_origins:
                 return "csrf_origin_blocked"
 
-        clean_state = (cb_state or "").strip()
         if clean_state:
             exp = app.state._portal_cb_states.pop(clean_state, None)
             if exp is None or time.monotonic() > exp:
                 return "csrf_state_invalid"
+        elif not req_origin and not req_referer:
+            return "csrf_origin_missing"
         return None
 
     @router.post("/api/account/portal-callback", include_in_schema=False)

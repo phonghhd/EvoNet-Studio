@@ -19,7 +19,6 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 from vietnamese_ai.api.fastapi_server import BoThuThapTelemetryAPI
-from vietnamese_ai.api.gateway import EvoNetGateway
 from vietnamese_ai.api.security_middleware import AISecurityMiddleware
 from vietnamese_ai.edge.native_inference import DongCoSuyLuanEdge
 from vietnamese_ai.security.llm_firewall import TuongLuaAI
@@ -30,35 +29,62 @@ from evonet_studio.core.security_utils import check_prompt_with_firewall
 
 
 class _SlidingWindowAISecurityMiddleware(AISecurityMiddleware):
-    """AISecurityMiddleware subclass that scans long-context user messages via sliding windows."""
+    """AISecurityMiddleware subclass that scans long-context user messages via sliding windows (fail-closed)."""
 
     async def dispatch(self, request: Request, call_next):
         if request.url.path.endswith("/completions"):
             try:
                 body = await request.body()
-                if body:
+            except Exception as exc:
+                if self.ghi_log:
+                    self.logger.warning(f"BẢO MẬT: Không thể đọc request body (fail-closed): {exc}")
+                return JSONResponse(
+                    status_code=400,
+                    content={"error": "MalformedRequest", "message": "Unable to read request body."},
+                )
+            if body:
+                try:
                     data = json.loads(body.decode("utf-8"))
-                    messages = data.get("messages", [])
-                    if isinstance(messages, list):
-                        for msg in messages:
-                            if isinstance(msg, dict) and msg.get("role") == "user":
-                                noi_dung = msg.get("content", "")
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    return JSONResponse(
+                        status_code=400,
+                        content={"error": "MalformedJSON", "message": "Request body must be valid UTF-8 JSON."},
+                    )
+                if not isinstance(data, dict):
+                    return JSONResponse(
+                        status_code=400,
+                        content={"error": "MalformedJSON", "message": "Request body must be a JSON object."},
+                    )
+                messages = data.get("messages", [])
+                if isinstance(messages, list):
+                    for msg in messages:
+                        if isinstance(msg, dict) and msg.get("role") == "user":
+                            noi_dung = msg.get("content", "")
+                            try:
                                 an_toan, ly_do = check_prompt_with_firewall(self.tuong_lua, str(noi_dung or ""))
-                                if not an_toan:
-                                    if self.ghi_log:
-                                        nguon = request.client.host if request.client else "unknown"
-                                        self.logger.warning(
-                                            f"BẢO MẬT: Đã chặn truy vấn độc hại. Lý do: {ly_do}. Nguồn: {nguon}"
-                                        )
-                                    return JSONResponse(
-                                        status_code=400,
-                                        content={
-                                            "error": "SecurityViolation",
-                                            "message": f"Yêu cầu đã bị Tường lửa AI chặn. Lý do: {ly_do}",
-                                        },
+                            except Exception as exc:
+                                if self.ghi_log:
+                                    self.logger.warning(f"BẢO MẬT: Lỗi nội bộ Tường lửa AI (fail-closed): {exc}")
+                                return JSONResponse(
+                                    status_code=503,
+                                    content={
+                                        "error": "SecurityFirewallUnavailable",
+                                        "message": "AI security firewall check failed closed.",
+                                    },
+                                )
+                            if not an_toan:
+                                if self.ghi_log:
+                                    nguon = request.client.host if request.client else "unknown"
+                                    self.logger.warning(
+                                        f"BẢO MẬT: Đã chặn truy vấn độc hại. Lý do: {ly_do}. Nguồn: {nguon}"
                                     )
-            except Exception:
-                pass
+                                return JSONResponse(
+                                    status_code=400,
+                                    content={
+                                        "error": "SecurityViolation",
+                                        "message": f"Yêu cầu đã bị Tường lửa AI chặn. Lý do: {ly_do}",
+                                    },
+                                )
         return await call_next(request)
 
 
@@ -356,7 +382,6 @@ def build_inference_app(
             print(f"[!] Could not load Challenger Model B '{ab_model}': {exc}. A/B fallback disabled.")
 
     expected_api_key = (api_key or os.environ.get("EVONET_API_KEY", "")).strip()
-    gateway_base = EvoNetGateway(bo_xu_ly=primary_backend, ten="EvoNet-Studio Native API", enable_watermark=enable_watermark)
     telemetry = BoThuThapTelemetryAPI(ten_dich_vu="evonet-studio-api")
     firewall = TuongLuaAI(ngat_ket_noi_khi_phat_hien=True, use_aho_corasick=True)
 
@@ -673,8 +698,6 @@ def build_inference_app(
             tmp_path.replace(file_path)
         return JSONResponse(content={"status": "success", "message": f"Updated score for {req.log_id} to {req.score}"})
 
-    # Keep reference to gateway_base so OpenAPI metadata remains accessible
-    app.state.gateway_base = gateway_base
     return app
 
 

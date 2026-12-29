@@ -79,7 +79,36 @@ function renderLayoutBadges(boCuc) {
   return badges.join(" ");
 }
 
-export async function renderVision(container) {
+const _activeObjectUrls = new Set();
+
+function _trackObjectUrl(fileOrBlob) {
+  const url = URL.createObjectURL(fileOrBlob);
+  _activeObjectUrls.add(url);
+  return url;
+}
+
+function _revokeObjectUrl(url) {
+  if (!url) return;
+  try {
+    URL.revokeObjectURL(url);
+  } catch (_) {}
+  _activeObjectUrls.delete(url);
+}
+
+function _revokeAllObjectUrls() {
+  for (const url of Array.from(_activeObjectUrls)) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch (_) {}
+  }
+  _activeObjectUrls.clear();
+}
+
+export async function renderVision(container, opts = {}) {
+  _revokeAllObjectUrls();
+  if (opts && opts.signal) {
+    opts.signal.addEventListener("abort", () => _revokeAllObjectUrls(), { once: true });
+  }
   container.innerHTML = `
     <div class="kpi-grid" id="vis-kpi-grid" style="margin-bottom:1rem;">
       <div class="kpi"><div class="kpi-label">Lõi Edge Vision (Zero-GPU)</div><div class="kpi-val" id="vis-kpi-core">...</div><div class="kpi-sub">BFS/DFS · Sobel · Otsu · Deskew · CNN</div></div>
@@ -93,6 +122,7 @@ export async function renderVision(container) {
         <button class="subtab-btn active" type="button" data-sub="vis-analyze">📄 Phân tích Tài liệu &amp; Bố cục BFS</button>
         <button class="subtab-btn" type="button" data-sub="vis-redact">🛡️ Lá chắn Che PII Ảnh (NĐ 13)</button>
         <button class="subtab-btn" type="button" data-sub="vis-multimodal">🖼️ Kho Đa Phương Thức (.vaidb)</button>
+        <button class="subtab-btn" type="button" data-sub="vis-hub">📦 Kho Mô Hình ONNX Vision (1-Click)</button>
       </div>
 
       <!-- TAB 1: Document Layout & OCR Analysis -->
@@ -170,6 +200,7 @@ export async function renderVision(container) {
 
         <div class="btn-row" style="margin-bottom:0.85rem;">
           <button type="button" class="btn btn-ok" id="btn-vis-red-run">🛡️ Che PII theo Nghị định 13</button>
+          <button type="button" class="btn btn-outline" id="btn-vis-red-demo60">⚡ Chạy Demo 60s Offline (Hợp đồng + Dấu đỏ + Chữ ký)</button>
           <a id="btn-vis-red-dl" class="btn btn-outline" style="display:none;text-decoration:none;" download="redacted_nd13.png">⬇️ Tải xuống ảnh đã che sạch (.png)</a>
         </div>
 
@@ -255,6 +286,20 @@ export async function renderVision(container) {
             <button type="button" class="btn btn-sm btn-outline" id="btn-vis-mm-refresh">🔄 Làm mới</button>
           </div>
           <div id="vis-mm-list" class="subtitle">Đang tải danh sách...</div>
+        </div>
+      </div>
+
+      <!-- TAB 4: 1-Click ONNX Vision Model Hub -->
+      <div class="subpanel" id="sub-vis-hub" style="margin-top:0.9rem;">
+        <div class="surface-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.65rem;gap:0.5rem;flex-wrap:wrap;">
+            <div>
+              <div style="font-weight:700;font-size:0.92rem;">📦 1-Click Edge Vision ONNX Hub (Ghim SHA-256 nghiêm ngặt)</div>
+              <div class="subtitle" style="margin-top:0.15rem;">Tải một chạm YuNet (227 KB), SCRFD-2.5G, DocLayout-YOLO và VietOCR ONNX chạy 100% CPU không cần GPU hay PyTorch.</div>
+            </div>
+            <button type="button" class="btn btn-sm btn-outline" id="btn-vis-hub-refresh">🔄 Làm mới danh mục</button>
+          </div>
+          <div id="vis-hub-table" class="subtitle">Đang tải danh mục mô hình ONNX Vision...</div>
         </div>
       </div>
     </div>
@@ -397,16 +442,23 @@ export async function renderVision(container) {
       }
       anaOut.textContent = lines.join("\n");
 
-      // Draw image + bounding boxes on canvas
-      if (_anaObjectUrl) URL.revokeObjectURL(_anaObjectUrl);
-      _anaObjectUrl = URL.createObjectURL(file);
+      // Draw image + bounding boxes on canvas, then immediately revoke temporary blob URL
+      _revokeObjectUrl(_anaObjectUrl);
+      const localUrl = _trackObjectUrl(file);
+      _anaObjectUrl = localUrl;
       const img = new Image();
-      img.onload = () => {
+      img.addEventListener("load", () => {
         anaPlaceholder.style.display = "none";
         anaCanvas.style.display = "block";
         drawLayoutOverlay(anaCanvas, img, res.bo_cuc_bfs);
-      };
-      img.src = _anaObjectUrl;
+        _revokeObjectUrl(localUrl);
+        if (_anaObjectUrl === localUrl) _anaObjectUrl = "";
+      });
+      img.addEventListener("error", () => {
+        _revokeObjectUrl(localUrl);
+        if (_anaObjectUrl === localUrl) _anaObjectUrl = "";
+      });
+      img.src = localUrl;
       toast("Phân tích bố cục & OCR hoàn tất!", "ok");
     } catch (e) {
       anaOut.textContent = `Lỗi: ${e.message}`;
@@ -426,16 +478,14 @@ export async function renderVision(container) {
   redFileInput.addEventListener("change", () => {
     const f = redFileInput.files && redFileInput.files[0];
     if (!f) return;
-    if (_redBeforeUrl) URL.revokeObjectURL(_redBeforeUrl);
-    _redBeforeUrl = URL.createObjectURL(f);
+    _revokeObjectUrl(_redBeforeUrl);
+    _redBeforeUrl = _trackObjectUrl(f);
     redBeforeImg.src = _redBeforeUrl;
     redBeforeImg.style.display = "block";
     redBeforePh.style.display = "none";
   });
 
-  container.querySelector("#btn-vis-red-run").addEventListener("click", async () => {
-    const file = redFileInput.files && redFileInput.files[0];
-    if (!file) return toast("Vui lòng chọn tệp ảnh cần che PII trước.", "warn");
+  async function runVisualPiiRedaction(file) {
     const fd = new FormData();
     fd.append("file", file);
     fd.append("mask_faces", container.querySelector("#vis-red-faces").checked ? "true" : "false");
@@ -475,6 +525,105 @@ export async function renderVision(container) {
     } catch (e) {
       redAfterPh.textContent = `Lỗi: ${e.message}`;
       toast(`Che PII thất bại: ${e.message}`, "error");
+    }
+  }
+
+  function buildDemo60sContractCanvasBlob() {
+    return new Promise((resolve, reject) => {
+      const cv = document.createElement("canvas");
+      cv.width = 720;
+      cv.height = 880;
+      const ctx = cv.getContext("2d");
+      if (!ctx) return reject(new Error("Canvas 2D không khả dụng"));
+      ctx.fillStyle = "#fcfbf8";
+      ctx.fillRect(0, 0, cv.width, cv.height);
+      ctx.strokeStyle = "#d4d0c8";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(18, 18, cv.width - 36, cv.height - 36);
+
+      ctx.fillStyle = "#0f172a";
+      ctx.font = "700 18px system-ui, sans-serif";
+      ctx.fillText("HỢP ĐỒNG DỊCH VỤ PHẦN MỀM — DEMO 60S OFFLINE", 95, 62);
+      ctx.font = "500 13px system-ui, sans-serif";
+      ctx.fillStyle = "#1e293b";
+      ctx.fillText("Đại diện Bên A: Ông Nguyễn Văn An • CCCD: 079204008811", 52, 118);
+      ctx.fillText("Điều 5: Phạt vi phạm 15% tổng giá trị hợp đồng (vượt trần 8%)", 52, 150);
+      ctx.fillText("Điều 6: Đơn phương chấm dứt không cần báo trước", 52, 182);
+
+      // ID card portrait (skin tone)
+      ctx.fillStyle = "#e4ecf4";
+      ctx.fillRect(555, 96, 112, 134);
+      ctx.fillStyle = "#d6a282";
+      ctx.beginPath();
+      ctx.ellipse(611, 152, 30, 38, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Table grid
+      ctx.strokeStyle = "#141820";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(52, 260, 615, 190);
+      for (const ry of [308, 356, 404]) {
+        ctx.beginPath();
+        ctx.moveTo(52, ry);
+        ctx.lineTo(667, ry);
+        ctx.stroke();
+      }
+      for (const cx of [140, 420, 540]) {
+        ctx.beginPath();
+        ctx.moveTo(cx, 260);
+        ctx.lineTo(cx, 450);
+        ctx.stroke();
+      }
+
+      // Red corporate stamp
+      ctx.strokeStyle = "#d71c24";
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(190, 690, 62, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(190, 690, 42, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = "#d71c24";
+      ctx.fillRect(156, 682, 68, 16);
+
+      // Blue ink signature
+      ctx.strokeStyle = "#103edc";
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(430, 705);
+      ctx.lineTo(458, 648);
+      ctx.lineTo(486, 718);
+      ctx.lineTo(520, 640);
+      ctx.lineTo(552, 706);
+      ctx.lineTo(610, 675);
+      ctx.stroke();
+
+      cv.toBlob((blob) => {
+        if (!blob) return reject(new Error("Không thể xuất PNG từ Canvas"));
+        resolve(new File([blob], "demo_hop_dong_nd13_offline.png", { type: "image/png" }));
+      }, "image/png");
+    });
+  }
+
+  container.querySelector("#btn-vis-red-run").addEventListener("click", async () => {
+    const file = redFileInput.files && redFileInput.files[0];
+    if (!file) return toast("Vui lòng chọn tệp ảnh cần che PII trước.", "warn");
+    await runVisualPiiRedaction(file);
+  });
+
+  container.querySelector("#btn-vis-red-demo60").addEventListener("click", async () => {
+    try {
+      const demoFile = await buildDemo60sContractCanvasBlob();
+      _revokeObjectUrl(_redBeforeUrl);
+      _redBeforeUrl = _trackObjectUrl(demoFile);
+      redBeforeImg.src = _redBeforeUrl;
+      redBeforeImg.style.display = "block";
+      redBeforePh.style.display = "none";
+      await runVisualPiiRedaction(demoFile);
+    } catch (e) {
+      toast(`Không thể chạy Demo 60s Offline: ${e.message}`, "error");
     }
   });
 
@@ -549,5 +698,79 @@ export async function renderVision(container) {
     }
   });
 
-  await Promise.all([refreshCapabilities(), refreshMultimodalList()]);
+  async function refreshVisionHub() {
+    const host = container.querySelector("#vis-hub-table");
+    if (!host) return;
+    try {
+      const data = await apiGet("/api/vision/models");
+      const models = Array.isArray(data.models) ? data.models : [];
+      if (!models.length) {
+        host.innerHTML = `<div class="subtitle">Không có preset ONNX Vision nào.</div>`;
+        return;
+      }
+      host.innerHTML = `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Preset</th>
+                <th>Loại</th>
+                <th>Dung lượng</th>
+                <th>SHA-256 ghim</th>
+                <th>Trạng thái</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${models
+                .map((m) => {
+                  const st = m.da_tai_cuc_bo
+                    ? `<span class="chip chip-ok">✅ Đã tải</span>`
+                    : `<span class="chip chip-info">Sẵn sàng</span>`;
+                  return `
+                    <tr>
+                      <td><strong>${esc(m.ma_mo_hinh)}</strong><div class="subtitle" style="font-size:0.75rem;">${esc(m.ten_hien_thi)}</div></td>
+                      <td><code>${esc(m.loai)}</code></td>
+                      <td>${esc(m.dung_luong_mb)} MB</td>
+                      <td><code>${esc(String(m.sha256 || "").slice(0, 12))}…</code></td>
+                      <td>${st}</td>
+                      <td><button type="button" class="btn btn-sm btn-ok vis-hub-pull-btn" data-preset="${esc(m.ma_mo_hinh)}">${m.da_tai_cuc_bo ? "🔄 Kiểm tra / Tải lại" : "⬇️ Tải ngay"}</button></td>
+                    </tr>
+                  `;
+                })
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+      host.querySelectorAll(".vis-hub-pull-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const preset = btn.getAttribute("data-preset") || "";
+          if (!preset) return;
+          btn.disabled = true;
+          const prevLabel = btn.textContent;
+          btn.textContent = "⏳ Đang tải & xác minh SHA-256...";
+          try {
+            const fd = new FormData();
+            fd.append("preset", preset);
+            fd.append("dry_run", "false");
+            fd.append("force", "false");
+            const r = await apiUpload("/api/vision/models/pull", fd);
+            toast(`✅ ${preset}: ${r.trang_thai} (SHA-256 hợp lệ)`, "ok");
+            await refreshVisionHub();
+          } catch (err) {
+            toast(`Tải ${preset} thất bại: ${err.message}`, "error");
+            btn.disabled = false;
+            btn.textContent = prevLabel;
+          }
+        });
+      });
+    } catch (e) {
+      host.innerHTML = `<div class="subtitle" style="color:#f87171;">${esc(e.message)}</div>`;
+    }
+  }
+
+  container.querySelector("#btn-vis-hub-refresh").addEventListener("click", () => refreshVisionHub());
+
+  await Promise.all([refreshCapabilities(), refreshMultimodalList(), refreshVisionHub()]);
 }

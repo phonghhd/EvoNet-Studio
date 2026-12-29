@@ -1,11 +1,12 @@
 import { useEffect, useState } from "preact/hooks";
 import type { LangCode } from "../types";
 
-const VALID_LANGS: ReadonlySet<string> = new Set(["vi", "en", "fr", "de", "ru", "zh", "ja", "ko"]);
+export const SUPPORTED_LANGS: readonly LangCode[] = ["vi", "en", "fr", "de", "ru", "zh", "ja", "ko"] as const;
+const VALID_LANGS: ReadonlySet<string> = new Set(SUPPORTED_LANGS);
 
-type TranslationEntry = Record<LangCode, string>;
+export type TranslationEntry = Record<LangCode, string>;
 
-const DICT: Record<string, TranslationEntry> = {
+export const DICT: Record<string, TranslationEntry> = {
   // Unified AI Workspace Tabs & Layout
   "ws.tab.workspace": {
     vi: "💬 AI Workspace Hợp nhất",
@@ -479,14 +480,466 @@ const DICT: Record<string, TranslationEntry> = {
     ja: "🧠 思考プロセス (<think>)",
     ko: "🧠 추론 과정 (<think>)",
   },
+
+  // ErrorBoundary (canonical keys shared with evonet_studio/web/js/i18n.js)
+  "err.boundary.title_prefix": {
+    vi: "⚠️ Không thể hiển thị",
+    en: "⚠️ Unable to render",
+    fr: "⚠️ Impossible d'afficher",
+    de: "⚠️ Darstellung fehlgeschlagen:",
+    ru: "⚠️ Не удалось отобразить",
+    zh: "⚠️ 无法渲染组件",
+    ja: "⚠️ 表示できません:",
+    ko: "⚠️ 표시할 수 없음:",
+  },
+  "err.boundary.default_name": {
+    vi: "giao diện",
+    en: "component",
+    fr: "le composant",
+    de: "Komponente",
+    ru: "компонент",
+    zh: "界面",
+    ja: "コンポーネント",
+    ko: "화면 구성 요소",
+  },
+  "err.boundary.subtitle": {
+    vi: "Đã xảy ra lỗi ngoài ý muốn trong thành phần giao diện. Dữ liệu phiên làm việc của bạn vẫn an toàn.",
+    en: "An unexpected UI error occurred in this panel. Your session data remains safe.",
+    fr: "Une erreur d'interface inattendue s'est produite. Vos données de session restent intactes.",
+    de: "In dieser Komponente ist ein unerwarteter UI-Fehler aufgetreten. Ihre Sitzungsdaten bleiben sicher.",
+    ru: "Произошла непредвиденная ошибка интерфейса. Данные вашей сессии в безопасности.",
+    zh: "界面组件发生意外错误，您的会话数据仍然安全。",
+    ja: "UI コンポーネントで予期しないエラーが発生しました。セッションデータは安全です。",
+    ko: "UI 구성 요소에서 예기치 않은 오류가 발생했습니다. 세션 데이터는 안전합니다.",
+  },
+  "err.boundary.unknown": {
+    vi: "Lỗi hiển thị không xác định.",
+    en: "Unknown rendering error.",
+    fr: "Erreur d'affichage inconnue.",
+    de: "Unbekannter Darstellungsfehler.",
+    ru: "Неизвестная ошибка отображения.",
+    zh: "未知渲染错误。",
+    ja: "不明なレンダリングエラー。",
+    ko: "알 수 없는 렌더링 오류입니다.",
+  },
+  "err.boundary.retry": {
+    vi: "🔄 Thử tải lại thành phần",
+    en: "🔄 Reload component",
+    fr: "🔄 Recharger le composant",
+    de: "🔄 Komponente neu laden",
+    ru: "🔄 Перезагрузить компонент",
+    zh: "🔄 重新加载组件",
+    ja: "🔄 コンポーネントを再読み込み",
+    ko: "🔄 구성 요소 다시 불러오기",
+  },
+
+  // Workspace Presets, Starters & Drawer Labels
+  "ws.preset.general": {
+    vi: "🤖 Trợ lý đa năng",
+    en: "🤖 General Assistant",
+    fr: "🤖 Assistant général",
+    de: "🤖 Allround-Assistent",
+    ru: "🤖 Универсальный",
+    zh: "🤖 全能助手",
+    ja: "🤖 汎用アシスタント",
+    ko: "🤖 범용 어시스턴트",
+  },
+  "ws.preset.coder": {
+    vi: "💻 Lập trình viên",
+    en: "💻 Software Engineer",
+    fr: "💻 Développeur",
+    de: "💻 Entwickler",
+    ru: "💻 Программист",
+    zh: "💻 编程专家",
+    ja: "💻 エンジニア",
+    ko: "💻 개발자",
+  },
+  "ws.preset.reasoning": {
+    vi: "🧠 Suy luận sâu",
+    en: "🧠 Deep Reasoning",
+    fr: "🧠 Raisonnement",
+    de: "🧠 Tiefes Denken",
+    ru: "🧠 Глубокая логика",
+    zh: "🧠 深度推理",
+    ja: "🧠 深い推論",
+    ko: "🧠 심층 추론",
+  },
+  "ws.preset.translate": {
+    vi: "🌐 Dịch thuật",
+    en: "🌐 Translator",
+    fr: "🌐 Traducteur",
+    de: "🌐 Übersetzer",
+    ru: "🌐 Переводчик",
+    zh: "🌐 专业翻译",
+    ja: "🌐 翻訳",
+    ko: "🌐 번역가",
+  },
+  "ws.preset.summarize": {
+    vi: "📄 Tóm tắt",
+    en: "📄 Summarizer",
+    fr: "📄 Résumé",
+    de: "📄 Zusammenfassung",
+    ru: "📄 Резюме",
+    zh: "📄 内容摘要",
+    ja: "📄 要約",
+    ko: "📄 요약",
+  },
+  "ws.preset.rag": {
+    vi: "📚 Hỏi đáp RAG",
+    en: "📚 RAG Q&A",
+    fr: "📚 Questions RAG",
+    de: "📚 RAG-Fragen",
+    ru: "📚 Вопросы RAG",
+    zh: "📚 RAG 知识问答",
+    ja: "📚 RAG 質問応答",
+    ko: "📚 RAG 질의응답",
+  },
+  "ws.schema.summary": {
+    vi: "📋 Tóm tắt",
+    en: "📋 Summary",
+    fr: "📋 Résumé",
+    de: "📋 Zusammenfassung",
+    ru: "📋 Резюме",
+    zh: "📋 文档摘要",
+    ja: "📋 要約",
+    ko: "📋 요약",
+  },
+  "ws.schema.contract": {
+    vi: "📄 Hợp đồng",
+    en: "📄 Contract",
+    fr: "📄 Contrat",
+    de: "📄 Vertrag",
+    ru: "📄 Договор",
+    zh: "📄 合同抽取",
+    ja: "📄 契約書",
+    ko: "📄 계약서",
+  },
+  "ws.schema.nd13": {
+    vi: "🛡️ Rủi ro NĐ13",
+    en: "🛡️ Decree 13 PII",
+    fr: "🛡️ Risque PII",
+    de: "🛡️ PII-Compliance",
+    ru: "🛡️ Аудит PII",
+    zh: "🛡️ 隐私合规",
+    ja: "🛡️ 個人情報監査",
+    ko: "🛡️ 개인정보 점검",
+  },
+  "ws.schema.heading": {
+    vi: "📐 Structured Output JSON Schema",
+    en: "📐 Structured Output JSON Schema",
+    fr: "📐 Schéma JSON structuré",
+    de: "📐 Strukturiertes JSON-Schema",
+    ru: "📐 Структурированная JSON-схема",
+    zh: "📐 结构化输出 JSON Schema",
+    ja: "📐 構造化出力 JSON Schema",
+    ko: "📐 구조화 출력 JSON 스키마",
+  },
+  "ws.starter.rag.title": {
+    vi: "📚 Hỏi đáp Tài liệu .vaidb",
+    en: "📚 Query .vaidb Documents",
+    fr: "📚 Interroger .vaidb",
+    de: "📚 .vaidb-Dokumente abfragen",
+    ru: "📚 Поиск по .vaidb",
+    zh: "📚 检索 .vaidb 知识库",
+    ja: "📚 .vaidb 文書を検索",
+    ko: "📚 .vaidb 문서 질의응답",
+  },
+  "ws.starter.rag.sub": {
+    vi: "Tìm kiếm lai ONNX + FTS5 kèm trích dẫn [1]",
+    en: "Hybrid ONNX + FTS5 retrieval with citations [1]",
+    fr: "Recherche hybride ONNX + FTS5 avec citations [1]",
+    de: "Hybride ONNX + FTS5 Suche mit Quellen [1]",
+    ru: "Гибридный поиск ONNX + FTS5 с цитатами [1]",
+    zh: "ONNX + FTS5 混合检索并附来源引用 [1]",
+    ja: "ONNX + FTS5 ハイブリッド検索・出典引用 [1]",
+    ko: "ONNX + FTS5 하이브리드 검색 및 출처 인용 [1]",
+  },
+  "ws.starter.ft.title": {
+    vi: "🚀 Kiến trúc Fine-Tuning",
+    en: "🚀 Fine-Tuning Architecture",
+    fr: "🚀 Architecture Fine-Tuning",
+    de: "🚀 Fine-Tuning-Architektur",
+    ru: "🚀 Архитектура Fine-Tuning",
+    zh: "🚀 微调架构对比",
+    ja: "🚀 ファインチューニング設計",
+    ko: "🚀 파인튜닝 아키텍처",
+  },
+  "ws.starter.ft.sub": {
+    vi: "So sánh QLoRA, DoRA, GRPO & VRAM",
+    en: "Compare QLoRA, DoRA, GRPO & VRAM budgets",
+    fr: "Comparer QLoRA, DoRA, GRPO & VRAM",
+    de: "QLoRA, DoRA, GRPO & VRAM vergleichen",
+    ru: "Сравнение QLoRA, DoRA, GRPO и VRAM",
+    zh: "对比 QLoRA、DoRA、GRPO 与显存需求",
+    ja: "QLoRA / DoRA / GRPO・VRAM 比較",
+    ko: "QLoRA, DoRA, GRPO 및 VRAM 비교",
+  },
+  "ws.starter.nd13.title": {
+    vi: "🛡️ Tuân thủ NĐ13 / DLP",
+    en: "🛡️ Privacy & DLP Compliance",
+    fr: "🛡️ Conformité RGPD / DLP",
+    de: "🛡️ Datenschutz & DLP",
+    ru: "🛡️ Комплаенс и DLP",
+    zh: "🛡️ 隐私合规与 DLP",
+    ja: "🛡️ プライバシー / DLP 準拠",
+    ko: "🛡️ 개인정보 보호 / DLP",
+  },
+  "ws.starter.nd13.sub": {
+    vi: "Thiết kế AI Privacy Gateway nội bộ",
+    en: "Design an internal AI Privacy Gateway",
+    fr: "Concevoir une passerelle de confidentialité IA",
+    de: "Internes KI-Privacy-Gateway entwerfen",
+    ru: "Архитектура корпоративного AI Privacy Gateway",
+    zh: "设计企业内部 AI 隐私防护网关",
+    ja: "社内向け AI プライバシーゲートウェイ設計",
+    ko: "사내 AI 프라이버시 게이트웨이 설계",
+  },
+  "ws.starter.models.title": {
+    vi: "⚡ Chọn Model HF / LoRA / Ollama",
+    en: "⚡ Pick HF / LoRA / Ollama Model",
+    fr: "⚡ Choisir Modèle HF / LoRA / Ollama",
+    de: "⚡ HF / LoRA / Ollama Modell wählen",
+    ru: "⚡ Выбрать модель HF / LoRA / Ollama",
+    zh: "⚡ 选择 HF / LoRA / Ollama 模型",
+    ja: "⚡ HF / LoRA / Ollama モデル選択",
+    ko: "⚡ HF / LoRA / Ollama 모델 선택",
+  },
+  "ws.starter.models.sub": {
+    vi: "Mở danh mục Qwen3, Gemma 3, Llama 4 & LoRA",
+    en: "Browse Qwen3, Gemma 3, Llama 4 & LoRA catalog",
+    fr: "Ouvrir le catalogue Qwen3, Gemma 3, Llama 4 & LoRA",
+    de: "Katalog für Qwen3, Gemma 3, Llama 4 & LoRA öffnen",
+    ru: "Каталог Qwen3, Gemma 3, Llama 4 и LoRA",
+    zh: "打开 Qwen3、Gemma 3、Llama 4 与 LoRA 目录",
+    ja: "Qwen3 / Gemma 3 / Llama 4・LoRA カタログを開く",
+    ko: "Qwen3, Gemma 3, Llama 4 및 LoRA 카탈로그 열기",
+  },
+  "ws.thinking_status": {
+    vi: "⏳ Đang suy luận...",
+    en: "⏳ Generating response...",
+    fr: "⏳ Génération en cours...",
+    de: "⏳ Antwort wird generiert...",
+    ru: "⏳ Генерация ответа...",
+    zh: "⏳ 正在推理生成...",
+    ja: "⏳ 推論中...",
+    ko: "⏳ 응답 생성 중...",
+  },
+  "ws.uploading": {
+    vi: "⏳ Đang nạp...",
+    en: "⏳ Uploading...",
+    fr: "⏳ Envoi...",
+    de: "⏳ Hochladen...",
+    ru: "⏳ Загрузка...",
+    zh: "⏳ 上传中...",
+    ja: "⏳ 取込中...",
+    ko: "⏳ 업로드 중...",
+  },
+  "ws.delete": {
+    vi: "Xóa",
+    en: "Delete",
+    fr: "Supprimer",
+    de: "Löschen",
+    ru: "Удалить",
+    zh: "删除",
+    ja: "削除",
+    ko: "삭제",
+  },
+  "ws.download_dpo": {
+    vi: "⬇️ Tải DPO (.jsonl)",
+    en: "⬇️ Download DPO (.jsonl)",
+    fr: "⬇️ Télécharger DPO (.jsonl)",
+    de: "⬇️ DPO laden (.jsonl)",
+    ru: "⬇️ Скачать DPO (.jsonl)",
+    zh: "⬇️ 下载 DPO (.jsonl)",
+    ja: "⬇️ DPO ダウンロード (.jsonl)",
+    ko: "⬇️ DPO 다운로드 (.jsonl)",
+  },
+  "ws.prompts.heading": {
+    vi: "📚 Thư viện Prompt Phòng ban",
+    en: "📚 Department Prompt Library",
+    fr: "📚 Bibliothèque de Prompts",
+    de: "📚 Prompt-Bibliothek",
+    ru: "📚 Библиотека промптов",
+    zh: "📚 部门提示词库",
+    ja: "📚 部署プロンプト集",
+    ko: "📚 부서별 프롬프트 라이브러리",
+  },
+  "ws.prompts.empty": {
+    vi: "Chưa có mẫu Prompt. Tạo tại mục Agents & DAG → Thư viện Prompt.",
+    en: "No prompt templates yet. Create them in Agents & DAG → Prompt Library.",
+    fr: "Aucun modèle de prompt. Créez-en dans Agents & DAG.",
+    de: "Noch keine Vorlagen. Erstellen Sie diese unter Agents & DAG.",
+    ru: "Шаблонов пока нет. Создайте их в Agents & DAG.",
+    zh: "暂无提示词模板，请在 Agents & DAG → 提示词库中创建。",
+    ja: "テンプレートがありません。Agents & DAG から作成できます。",
+    ko: "프롬프트 템플릿이 없습니다. Agents & DAG에서 생성하세요.",
+  },
+  "ws.prompts.default_dept": {
+    vi: "Chung",
+    en: "General",
+    fr: "Général",
+    de: "Allgemein",
+    ru: "Общий",
+    zh: "通用",
+    ja: "共通",
+    ko: "공통",
+  },
+  "ws.dpo.placeholder": {
+    vi: "Nhập câu trả lời chuẩn (Chosen) để nạp cặp DPO vào Flywheel...",
+    en: "Enter the ideal (Chosen) response to save a DPO pair to Flywheel...",
+    fr: "Saisissez la réponse idéale (Chosen) pour le jeu DPO...",
+    de: "Geben Sie die gewünschte (Chosen) Antwort für das DPO-Paar ein...",
+    ru: "Введите эталонный ответ (Chosen) для сохранения пары DPO...",
+    zh: "输入理想回答（Chosen）以将 DPO 偏好对写入数据飞轮...",
+    ja: "理想的な回答（Chosen）を入力して DPO ペアを保存...",
+    ko: "Flywheel DPO 쌍으로 저장할 모범 답변(Chosen)을 입력하세요...",
+  },
+  "ws.hitl.waiting": {
+    vi: "⏸️ Chờ phê duyệt HITL:",
+    en: "⏸️ Awaiting HITL approval:",
+    fr: "⏸️ En attente d'approbation HITL :",
+    de: "⏸️ Wartet auf HITL-Freigabe:",
+    ru: "⏸️ Ожидает одобрения HITL:",
+    zh: "⏸️ 等待人工审批 (HITL)：",
+    ja: "⏸️ HITL 承認待ち:",
+    ko: "⏸️ HITL 승인 대기:",
+  },
+  "ws.hitl.open_queue": {
+    vi: "🔐 Mở Hàng đợi Phê duyệt HITL",
+    en: "🔐 Open HITL Approval Queue",
+    fr: "🔐 Ouvrir la file HITL",
+    de: "🔐 HITL-Warteschlange öffnen",
+    ru: "🔐 Открыть очередь HITL",
+    zh: "🔐 打开 HITL 审批队列",
+    ja: "🔐 HITL 承認キューを開く",
+    ko: "🔐 HITL 승인 대기열 열기",
+  },
+  "ws.drawer.backend": {
+    vi: "Backend",
+    en: "Backend",
+    fr: "Moteur",
+    de: "Backend",
+    ru: "Бэкенд",
+    zh: "推理后端",
+    ja: "バックエンド",
+    ko: "백엔드",
+  },
+  "ws.drawer.model_path": {
+    vi: "Model Path / ID",
+    en: "Model Path / ID",
+    fr: "Modèle / Chemin",
+    de: "Modellpfad / ID",
+    ru: "Путь / ID модели",
+    zh: "模型路径 / ID",
+    ja: "モデルパス / ID",
+    ko: "모델 경로 / ID",
+  },
+  "ws.drawer.base_url": {
+    vi: "Base URL (tùy chọn)",
+    en: "Base URL (optional)",
+    fr: "URL de base (optionnel)",
+    de: "Base-URL (optional)",
+    ru: "Base URL (опционально)",
+    zh: "Base URL（可选）",
+    ja: "Base URL（任意）",
+    ko: "Base URL (선택)",
+  },
+  "ws.drawer.api_key": {
+    vi: "API Key (lưu an toàn)",
+    en: "API Key (stored securely)",
+    fr: "Clé API (stockée en sécurité)",
+    de: "API-Schlüssel (sicher gespeichert)",
+    ru: "API-ключ (хранится безопасно)",
+    zh: "API Key（加密保存）",
+    ja: "API キー（安全に保存）",
+    ko: "API 키 (안전 저장)",
+  },
+  "ws.drawer.api_key_placeholder": {
+    vi: "Để trống nếu đã lưu...",
+    en: "Leave blank if already saved...",
+    fr: "Laisser vide si déjà enregistré...",
+    de: "Leer lassen, falls bereits gespeichert...",
+    ru: "Оставьте пустым, если уже сохранён...",
+    zh: "如已保存请留空...",
+    ja: "保存済みの場合は空欄...",
+    ko: "이미 저장된 경우 비워두세요...",
+  },
+  "ws.drawer.system_prompt": {
+    vi: "System Prompt",
+    en: "System Prompt",
+    fr: "System Prompt",
+    de: "System-Prompt",
+    ru: "Системный промпт",
+    zh: "系统提示词",
+    ja: "システムプロンプト",
+    ko: "시스템 프롬프트",
+  },
+  "ws.drawer.hf_lab": {
+    vi: "⚡ HF Catalog & LoRA Lab",
+    en: "⚡ HF Catalog & LoRA Lab",
+    fr: "⚡ Catalogue HF & LoRA Lab",
+    de: "⚡ HF-Katalog & LoRA-Lab",
+    ru: "⚡ Каталог HF и LoRA Lab",
+    zh: "⚡ HF 模型目录与 LoRA 实验室",
+    ja: "⚡ HF カタログ・LoRA ラボ",
+    ko: "⚡ HF 카탈로그 & LoRA 랩",
+  },
+  "ws.tenant.global": {
+    vi: "🏢 Global RAG",
+    en: "🏢 Global RAG",
+    fr: "🏢 RAG Global",
+    de: "🏢 Globales RAG",
+    ru: "🏢 Глобальный RAG",
+    zh: "🏢 全局 RAG",
+    ja: "🏢 グローバル RAG",
+    ko: "🏢 글로벌 RAG",
+  },
+  "ws.schema.valid": {
+    vi: "✅ JSON Schema Valid",
+    en: "✅ JSON Schema Valid",
+    fr: "✅ Schéma JSON valide",
+    de: "✅ JSON-Schema gültig",
+    ru: "✅ JSON-схема валидна",
+    zh: "✅ JSON Schema 校验通过",
+    ja: "✅ JSON Schema 検証 OK",
+    ko: "✅ JSON 스키마 유효",
+  },
+  "ws.schema.errors": {
+    vi: "lỗi",
+    en: "errors",
+    fr: "erreurs",
+    de: "Fehler",
+    ru: "ошибок",
+    zh: "项错误",
+    ja: "件のエラー",
+    ko: "개 오류",
+  },
+  "ws.toggle_rail": {
+    vi: "Ẩn / Hiện lịch sử",
+    en: "Toggle history rail",
+    fr: "Afficher / masquer l'historique",
+    de: "Verlaufsleiste umschalten",
+    ru: "Показать / скрыть историю",
+    zh: "展开 / 收起历史栏",
+    ja: "履歴パネル切替",
+    ko: "기록 패널 전환",
+  },
 };
 
 export function getActiveLang(): LangCode {
   try {
-    const htmlLang = document.documentElement.lang?.toLowerCase();
-    if (htmlLang && VALID_LANGS.has(htmlLang)) return htmlLang as LangCode;
-    const saved = localStorage.getItem("evonet_lang")?.toLowerCase();
-    if (saved && VALID_LANGS.has(saved)) return saved as LangCode;
+    if (typeof window !== "undefined") {
+      const sharedLang = window.evoI18n?.getLang?.()?.toLowerCase();
+      if (sharedLang && VALID_LANGS.has(sharedLang)) return sharedLang as LangCode;
+    }
+    if (typeof document !== "undefined") {
+      const htmlLang = document.documentElement?.lang?.toLowerCase();
+      if (htmlLang && VALID_LANGS.has(htmlLang)) return htmlLang as LangCode;
+    }
+    if (typeof localStorage !== "undefined") {
+      const saved = localStorage.getItem("evonet_lang")?.toLowerCase();
+      if (saved && VALID_LANGS.has(saved)) return saved as LangCode;
+    }
   } catch {
     // ignore storage errors
   }
@@ -494,6 +947,18 @@ export function getActiveLang(): LangCode {
 }
 
 export function translateKey(key: string, lang: LangCode = getActiveLang()): string {
+  if (typeof window !== "undefined" && window.evoI18n) {
+    const sharedEntry = window.evoI18n.DICT?.[key];
+    if (sharedEntry) {
+      const sharedCurrent = window.evoI18n.getLang?.()?.toLowerCase();
+      if (sharedCurrent === lang && typeof window.evoI18n.t === "function") {
+        const res = window.evoI18n.t(key);
+        if (res && res !== key) return res;
+      }
+      const direct = sharedEntry[lang] || sharedEntry.en || sharedEntry.vi;
+      if (direct) return direct;
+    }
+  }
   const row = DICT[key];
   if (!row) return key;
   return row[lang] || row.en || row.vi || key;

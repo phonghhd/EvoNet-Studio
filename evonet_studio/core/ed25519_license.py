@@ -184,7 +184,9 @@ def get_or_create_node_id(state_dir: Optional[Path] = None) -> str:
     try:
         base.mkdir(parents=True, exist_ok=True)
         tmp = node_file.with_suffix(".tmp")
-        tmp.write_text(new_id, encoding="utf-8")
+        fd = os.open(str(tmp), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(new_id)
         try:
             os.chmod(tmp, 0o600)
         except OSError:

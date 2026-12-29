@@ -1,6 +1,13 @@
 // API & SSE utilities + Zero-Dependency Canvas renderers for EvoNet-Studio Pro
-import { uiConfirm as _uiConfirm, uiPrompt as _uiPrompt } from "./ui_dialogs.js?v=3.0";
+import {
+  createFocusTrap as _createFocusTrap,
+  getFocusableElements as _getFocusableElements,
+  uiConfirm as _uiConfirm,
+  uiPrompt as _uiPrompt,
+} from "./ui_dialogs.js?v=3.0";
 
+export const createFocusTrap = _createFocusTrap;
+export const getFocusableElements = _getFocusableElements;
 export const uiConfirm = _uiConfirm;
 export const uiPrompt = _uiPrompt;
 
@@ -611,6 +618,28 @@ export function enhanceFormAccessibility(rootEl) {
 }
 
 // =========================================================================
+// Modern UTF-8 Base64 Helpers (TextEncoder / TextDecoder)
+// =========================================================================
+export function utf8ToBase64(text) {
+  const bytes = new TextEncoder().encode(String(text ?? ""));
+  let bin = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(bin);
+}
+
+export function base64ToUtf8(b64) {
+  const bin = atob(String(b64 || ""));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
+// =========================================================================
 // XSS-Safe Zero-Dependency Markdown Renderer & Citation Helpers
 // =========================================================================
 function formatInlineMd(escapedLine) {
@@ -641,7 +670,7 @@ export function renderMarkdown(rawText) {
     const cleanCode = String(code || "").replace(/\n$/, "");
     const langLabel = lang ? esc(lang) : "code";
     blocks.push(
-      `<div class="md-code-wrap"><div class="md-code-head"><span>${langLabel}</span><button type="button" class="btn-md-copy" data-copy-b64="${btoa(unescape(encodeURIComponent(cleanCode)))}">📋 Copy</button></div><pre><code>${esc(cleanCode)}</code></pre></div>`
+      `<div class="md-code-wrap"><div class="md-code-head"><span>${langLabel}</span><button type="button" class="btn-md-copy" data-copy-b64="${utf8ToBase64(cleanCode)}">📋 Copy</button></div><pre><code>${esc(cleanCode)}</code></pre></div>`
     );
     return `\n\u0000BLOCK${idx}\u0000\n`;
   });
@@ -743,7 +772,7 @@ export function bindMarkdownCopyButtons(container) {
     btn.dataset.boundCopy = "1";
     btn.addEventListener("click", () => {
       try {
-        const decoded = decodeURIComponent(escape(atob(btn.dataset.copyB64 || "")));
+        const decoded = base64ToUtf8(btn.dataset.copyB64 || "");
         copyText(decoded, "Code");
       } catch (_) {
         toast("Không thể copy đoạn mã.", "error");

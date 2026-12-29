@@ -201,6 +201,44 @@ class SQLiteComputeQueue:
             finally:
                 conn.close()
 
+    def reclaim_stale_jobs(
+        self,
+        *,
+        stale_after_sec: float = 300.0,
+        worker_stale_sec: Optional[float] = None,
+    ) -> int:
+        """Requeue zombie 'running' jobs whose worker died or exceeded stale_after_sec without completing."""
+        now = _now()
+        cutoff = now - max(1.0, float(stale_after_sec))
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                if worker_stale_sec is not None:
+                    hb_cutoff = now - max(5.0, float(worker_stale_sec))
+                    cur = conn.execute(
+                        "UPDATE compute_jobs SET status = 'queued', worker_id = NULL, started_at = NULL "
+                        "WHERE status = 'running' AND started_at IS NOT NULL AND started_at <= ? "
+                        "AND (worker_id IS NULL OR worker_id NOT IN ("
+                        "  SELECT worker_id FROM compute_workers WHERE last_heartbeat >= ?"
+                        "))",
+                        (cutoff, hb_cutoff),
+                    )
+                else:
+                    cur = conn.execute(
+                        "UPDATE compute_jobs SET status = 'queued', worker_id = NULL, started_at = NULL "
+                        "WHERE status = 'running' AND started_at IS NOT NULL AND started_at <= ?",
+                        (cutoff,),
+                    )
+                reclaimed = int(cur.rowcount or 0)
+                conn.commit()
+                return reclaimed
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+
     def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
             conn = self._connect()
@@ -364,6 +402,9 @@ class RedisComputeQueue:
     def _qkey(self, accel: str) -> str:
         return f"{self.key_prefix}q:{accel}"
 
+    def _pkey(self) -> str:
+        return f"{self.key_prefix}processing"
+
     def _jkey(self, job_id: str) -> str:
         return f"{self.key_prefix}job:{job_id}"
 
@@ -415,14 +456,23 @@ class RedisComputeQueue:
     ) -> Optional[Dict[str, Any]]:
         cli = self._get_client()
         lanes = [_normalize_target_accel(a) for a in supported_accelerators] + ["any"]
+        proc_key = self._pkey()
         for lane in dict.fromkeys(lanes):
-            jid = cli.lpop(self._qkey(lane))
+            qkey = self._qkey(lane)
+            if hasattr(cli, "lmove"):
+                jid = cli.lmove(qkey, proc_key, "LEFT", "RIGHT")
+            elif hasattr(cli, "rpoplpush"):
+                jid = cli.rpoplpush(qkey, proc_key)
+            else:
+                jid = cli.lpop(qkey)
             if not jid:
                 continue
             if isinstance(jid, bytes):
                 jid = jid.decode("utf-8", errors="ignore")
             raw = cli.get(self._jkey(str(jid)))
             if not raw:
+                if hasattr(cli, "lrem"):
+                    cli.lrem(proc_key, 0, str(jid))
                 continue
             if isinstance(raw, bytes):
                 raw = raw.decode("utf-8", errors="ignore")
@@ -442,6 +492,8 @@ class RedisComputeQueue:
         doc["result"] = result
         doc["finished_at"] = _now()
         cli.set(self._jkey(job_id), json.dumps(doc, ensure_ascii=False, default=str), ex=86400 * 7)
+        if hasattr(cli, "lrem"):
+            cli.lrem(self._pkey(), 0, str(job_id))
 
     def fail_job(self, job_id: str, error: str) -> None:
         cli = self._get_client()
@@ -451,6 +503,57 @@ class RedisComputeQueue:
         doc["error"] = str(error)[:2000]
         doc["finished_at"] = _now()
         cli.set(self._jkey(job_id), json.dumps(doc, ensure_ascii=False, default=str), ex=86400 * 7)
+        if hasattr(cli, "lrem"):
+            cli.lrem(self._pkey(), 0, str(job_id))
+
+    def reclaim_stale_jobs(
+        self,
+        *,
+        stale_after_sec: float = 300.0,
+        worker_stale_sec: Optional[float] = None,
+    ) -> int:
+        """Requeue zombie jobs stuck in the Redis processing list after worker crash."""
+        cli = self._get_client()
+        if not hasattr(cli, "lrange"):
+            return 0
+        now = _now()
+        cutoff = now - max(1.0, float(stale_after_sec))
+        proc_key = self._pkey()
+        active_workers = (
+            {str(w.get("worker_id")) for w in self.list_workers(active_within_sec=float(worker_stale_sec))}
+            if worker_stale_sec is not None
+            else set()
+        )
+        reclaimed = 0
+        for raw_jid in list(cli.lrange(proc_key, 0, -1) or []):
+            jid = raw_jid.decode("utf-8", errors="ignore") if isinstance(raw_jid, bytes) else str(raw_jid)
+            raw = cli.get(self._jkey(jid))
+            if not raw:
+                if hasattr(cli, "lrem"):
+                    cli.lrem(proc_key, 0, jid)
+                continue
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8", errors="ignore")
+            doc = json.loads(raw)
+            if doc.get("status") != "running":
+                if hasattr(cli, "lrem"):
+                    cli.lrem(proc_key, 0, jid)
+                continue
+            started_at = float(doc.get("started_at") or 0.0)
+            if started_at > cutoff:
+                continue
+            if worker_stale_sec is not None and str(doc.get("worker_id") or "") in active_workers:
+                continue
+            doc["status"] = "queued"
+            doc["worker_id"] = None
+            doc["started_at"] = None
+            target = _normalize_target_accel(doc.get("target_accelerator"))
+            cli.set(self._jkey(jid), json.dumps(doc, ensure_ascii=False, default=str), ex=86400 * 7)
+            if hasattr(cli, "lrem"):
+                cli.lrem(proc_key, 0, jid)
+            cli.rpush(self._qkey(target), jid)
+            reclaimed += 1
+        return reclaimed
 
     def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
         cli = self._get_client()

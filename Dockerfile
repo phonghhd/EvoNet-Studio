@@ -2,7 +2,7 @@
 # Build CPU/Edge: docker build -t evonet-studio:latest .
 # Build CUDA GPU: docker build --build-arg BASE_IMAGE=pytorch/pytorch:2.4.1-cuda12.1-cudnn9-runtime --build-arg ACCEL_TARGET=cuda -t evonet-studio:cuda .
 # Build AMD ROCm: docker build -f deploy/docker/Dockerfile.rocm -t evonet-studio:rocm .
-ARG BASE_IMAGE=python:3.11-slim
+ARG BASE_IMAGE=python:3.12.9-slim-bookworm
 FROM ${BASE_IMAGE} AS builder
 
 WORKDIR /src
@@ -50,7 +50,12 @@ COPY --from=builder /wheels /tmp/wheels
 COPY --from=builder /tmp/requirements-runtime.txt /tmp/requirements-runtime.txt
 COPY requirements-gpu.txt requirements-rocm.txt requirements-xpu.txt requirements-tpu.txt /tmp/
 
-RUN TARGET="${ACCEL_TARGET}"; \
+RUN apt-get update && \
+    apt-get upgrade -y --no-install-recommends && \
+    rm -rf /var/lib/apt/lists/* && \
+    python3 -m pip install --no-cache-dir --upgrade pip "setuptools>=78.1.1" wheel && \
+    rm -rf /usr/local/lib/python3.12/ensurepip && \
+    TARGET="${ACCEL_TARGET}"; \
     if [ "${INSTALL_GPU}" = "true" ] && [ "${TARGET}" = "cpu" ]; then TARGET="cuda"; fi; \
     python3 -m pip install --no-cache-dir --no-index --find-links=/tmp/wheels -r /tmp/requirements-runtime.txt && \
     case "${TARGET}" in \
@@ -68,6 +73,9 @@ RUN (getent group 1000 >/dev/null || groupadd -g 1000 evonet) && \
     chown -R 1000:1000 /app
 
 COPY --chown=1000:1000 . /app
+
+# Fail-closed build-time guard: OSS image MUST NEVER ship proprietary Enterprise source
+RUN test ! -e /app/app_enterprise.py && test ! -d /app/evonet_studio/enterprise
 
 USER 1000:1000
 

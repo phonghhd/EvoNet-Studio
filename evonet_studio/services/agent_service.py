@@ -91,6 +91,7 @@ class AgentService(AgentSessionStoreMixin, AgentWorkflowPromptMixin):
         self.loaded_model_info: Dict[str, Any] = {"backend": "none", "model": None}
 
         self._session_lock = threading.RLock()
+        self._edge_init_lock = threading.Lock()
         self._max_sessions = 128
         self._memgpt_sessions: "OrderedDict[str, HethongNhoMemGPT]" = OrderedDict()
         self._session_wrappers: "OrderedDict[str, Any]" = OrderedDict()
@@ -661,10 +662,15 @@ class AgentService(AgentSessionStoreMixin, AgentWorkflowPromptMixin):
                 yield f"API Inference Error: {exc}"
                 return
 
-        # 3. Default / Loaded DongCoSuyLuanEdge (Zero-GPU native)
-        if self.edge_engine is None:
-            self.edge_engine = DongCoSuyLuanEdge(rag_pipeline=self.rag_service.rag_pipeline)
-            self.loaded_model_info = {"backend": "vietnamese_ai.DongCoSuyLuanEdge", "model": "micro-core-edge"}
+        # 3. Default / Loaded DongCoSuyLuanEdge (Zero-GPU native, thread-safe single-init)
+        edge_eng = self.edge_engine
+        if edge_eng is None:
+            with self._edge_init_lock:
+                edge_eng = self.edge_engine
+                if edge_eng is None:
+                    edge_eng = DongCoSuyLuanEdge(rag_pipeline=self.rag_service.rag_pipeline)
+                    self.edge_engine = edge_eng
+                    self.loaded_model_info = {"backend": "vietnamese_ai.DongCoSuyLuanEdge", "model": "micro-core-edge"}
 
         try:
             if rag_context_override:

@@ -140,9 +140,11 @@ class SecretVault:
                 return key_bytes[:32]
             new_key = secrets.token_bytes(32)
             tmp = self._key_file.with_suffix(".tmp")
-            tmp.write_text(new_key.hex(), encoding="utf-8")
+            fd = os.open(str(tmp), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(new_key.hex())
             self.harden_file_permissions(tmp)
-            tmp.replace(self._key_file)
+            os.replace(tmp, self._key_file)
             self._key_acl = self.harden_file_permissions(self._key_file)
             self._source = "local_key_file"
             return new_key

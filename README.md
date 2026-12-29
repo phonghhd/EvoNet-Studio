@@ -123,6 +123,9 @@ python3 app.py --host 0.0.0.0 --port 7860 --auth admin:matkhau_manh
 ### Các lệnh kiểm thử & vận hành nhanh
 
 ```bash
+# Chạy Kịch bản Demo 60s Offline (Rà soát Hợp đồng + Che PII Ảnh NĐ 13 + .vaidb AES-256-GCM + Báo cáo HTML)
+python3 scripts/demo_60s_decree13_offline.py --output-dir outputs/demo_60s --verify
+
 # Chạy bộ kiểm thử công khai OSS + Multi-Accelerator HAL (CI)
 pytest tests/ --ignore=tests/test_oss_e2e_browser.py -v
 

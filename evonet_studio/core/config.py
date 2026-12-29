@@ -229,12 +229,39 @@ class StudioConfig:
             raise ValueError("Output path must target a file or subdirectory, not the root directory.")
         return resolved
 
+    _RESTRICTED_OUTPUT_DIRS = frozenset({"legal_reports", "rag_docs"})
+    _RESTRICTED_OUTPUT_FILES = frozenset(
+        {
+            "production_logs.jsonl",
+            "arena_dpo_dataset.jsonl",
+            "desktop_dpo_training.jsonl",
+        }
+    )
+
+    def _is_restricted_download_path(self, resolved: Path) -> bool:
+        """Block internal audit/DPO/legal/RAG artifacts from generic `/api/files/*` access."""
+        out_root = self.outputs_dir.resolve()
+        if resolved == out_root or out_root in resolved.parents:
+            try:
+                rel_parts = [p.lower() for p in resolved.relative_to(out_root).parts]
+            except ValueError:
+                rel_parts = []
+            if rel_parts and rel_parts[0] in self._RESTRICTED_OUTPUT_DIRS:
+                return True
+            if resolved.name.lower() in self._RESTRICTED_OUTPUT_FILES:
+                return True
+        if resolved.name.lower() in self._RESTRICTED_OUTPUT_FILES:
+            return True
+        return False
+
     def resolve_download_path(self, raw_path: str) -> Path:
-        """Strictly resolve a downloadable artifact inside safe user artifact roots only (excludes data/auth, data/tenants, data/audit)."""
+        """Strictly resolve a downloadable artifact inside safe user artifact roots only (excludes data/auth, data/tenants, data/audit, outputs/legal_reports, outputs/rag_docs & DPO/production logs)."""
         resolved = self.resolve_safe_path(
             raw_path,
             allowed_roots=self.safe_read_roots,
         )
+        if self._is_restricted_download_path(resolved):
+            raise ValueError(f"Access denied: '{raw_path}' is a restricted internal artifact.")
         if not resolved.exists() or not resolved.is_file():
             raise FileNotFoundError(f"Artifact not found: '{raw_path}'")
         return resolved
@@ -254,12 +281,15 @@ class StudioConfig:
             except ValueError:
                 return path.as_posix()
 
+        out_root_resolved = self.outputs_dir.resolve()
         for scan_root in (self.outputs_dir, self.datalake_dir, self.data_dir / "uploads"):
             if not scan_root.exists():
                 continue
             scan_root_resolved = scan_root.resolve()
-            for root_dir, _dirs, files in os.walk(scan_root_resolved, followlinks=False):
+            for root_dir, dirs, files in os.walk(scan_root_resolved, followlinks=False):
                 root_p = Path(root_dir)
+                if root_p == out_root_resolved:
+                    dirs[:] = [d for d in dirs if d.lower() not in self._RESTRICTED_OUTPUT_DIRS]
                 if "adapter_config.json" in files or "config.json" in files:
                     local_models.append(_rel(root_p))
                 for fname in sorted(files):
@@ -271,6 +301,8 @@ class StudioConfig:
                         if scan_root_resolved not in fp_res.parents:
                             continue
                     except OSError:
+                        continue
+                    if self._is_restricted_download_path(fp_res):
                         continue
                     ext = fp.suffix.lower()
                     size_kb = round(fp.stat().st_size / 1024.0, 2)

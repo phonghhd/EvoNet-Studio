@@ -393,8 +393,12 @@ def build_system_router(rctx: StudioRouteContext) -> APIRouter:
         job = studio_engine.jobs.get(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
-        if _is_non_admin_enterprise(request) and job.job_type in _ADMIN_ONLY_JOB_TYPES:
-            raise HTTPException(status_code=403, detail="Admin role required to cancel this job.")
+        if _is_non_admin_enterprise(request):
+            ent_user = getattr(request.state, "user", None)
+            caller = str(ent_user.get("username") or "").strip().lower() if isinstance(ent_user, dict) else ""
+            job_owner = str(getattr(job, "owner", None) or "").strip().lower()
+            if job.job_type in _ADMIN_ONLY_JOB_TYPES or not job_owner or job_owner != caller:
+                raise HTTPException(status_code=403, detail="Admin role or job ownership required to cancel this job.")
         ok = studio_engine.jobs.cancel(job_id)
         if not ok:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")

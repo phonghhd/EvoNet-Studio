@@ -760,3 +760,399 @@ def resolve_http_remote_embedder(env: Optional[Dict[str, str]] = None) -> Option
         api_key=api_key,
         dim=dim,
     )
+
+
+def get_vaidb_meta(store: Any, key: str) -> Optional[str]:
+    """Read a metadata key from `.vaidb` `vai_meta` table."""
+    try:
+        with store._lock:
+            row = store._conn.execute("SELECT gia_tri FROM vai_meta WHERE khoa = ?", (key,)).fetchone()
+            return str(row["gia_tri"]) if row is not None else None
+    except Exception:
+        return None
+
+
+def set_vaidb_meta(store: Any, key: str, value: str) -> None:
+    """Upsert a metadata key into `.vaidb` `vai_meta` table."""
+    try:
+        with store._lock:
+            store._conn.execute(
+                "INSERT OR REPLACE INTO vai_meta(khoa, gia_tri) VALUES (?, ?)",
+                (key, str(value)),
+            )
+            store._conn.commit()
+    except Exception:
+        pass
+
+
+def active_embedding_fingerprint(onnx_embedder: Optional[Any], rag_pipeline: Any) -> str:
+    """Compute a deterministic fingerprint identifying the active dense/hash embedding model & dimension."""
+    if onnx_embedder is not None:
+        return onnx_embedder.fingerprint
+    embedder = getattr(rag_pipeline, "ham_embed", None) or getattr(rag_pipeline, "bo_nhung", None)
+    if embedder is not None:
+        mode_attr = str(getattr(embedder, "_che_do", "") or "").lower()
+        dim = int(getattr(embedder, "kich_thuoc", 0) or 0)
+        if mode_attr == "sentence_transformers":
+            model_name = str(getattr(embedder, "ten_model", "sentence_transformers"))
+            return f"st:{model_name}:{dim}"
+        if mode_attr:
+            return f"{mode_attr}:{dim or 384}"
+    return "hash_fallback:384"
+
+
+def embed_texts_np(
+    texts: Sequence[str],
+    *,
+    onnx_embedder: Optional[Any],
+    rag_pipeline: Any,
+    tokenize_fn: Any,
+    mode: str = "query",
+) -> np.ndarray:
+    """Embed texts into a contiguous `(N, dim)` float32 numpy array using active embedder (ONNX / ST / hash)."""
+    import hashlib
+
+    items = [str(t or "") for t in texts]
+    if not items:
+        dim = int(getattr(rag_pipeline.csdl_vector, "kich_thuoc", 384) or 384)
+        return np.zeros((0, dim), dtype=np.float32)
+
+    if onnx_embedder is not None:
+        if mode == "passage":
+            return onnx_embedder.embed_passages(items)
+        return onnx_embedder.embed_queries(items)
+
+    embedder = getattr(rag_pipeline, "ham_embed", None) or getattr(rag_pipeline, "bo_nhung", None)
+    if embedder is not None:
+        nhung_fn = getattr(embedder, "nhung", None)
+        if callable(nhung_fn):
+            try:
+                arr = nhung_fn(items)
+                out = np.asarray(arr, dtype=np.float32)
+                if out.ndim == 1:
+                    out = out.reshape(1, -1)
+                if out.shape[0] == len(items):
+                    return out
+            except Exception:
+                pass
+        rows: List[np.ndarray] = []
+        for txt in items:
+            vec = None
+            for meth in ("nhung", "nhung_van_ban", "embed"):
+                fn = getattr(embedder, meth, None)
+                if callable(fn):
+                    try:
+                        vec = np.asarray(fn(txt), dtype=np.float32).flatten()
+                        break
+                    except Exception:
+                        continue
+            if vec is None and callable(embedder):
+                try:
+                    vec = np.asarray(embedder(txt), dtype=np.float32).flatten()
+                except Exception:
+                    vec = None
+            if vec is None:
+                break
+            rows.append(vec)
+        if len(rows) == len(items):
+            return np.vstack(rows).astype(np.float32, copy=False)
+
+    # Deterministic signed-hash projection fallback
+    dim = int(getattr(rag_pipeline.csdl_vector, "kich_thuoc", 128) or 128)
+    mat = np.zeros((len(items), dim), dtype=np.float32)
+    for row_i, clean in enumerate(items):
+        for tok in tokenize_fn(clean) or [clean]:
+            h = hashlib.sha256(tok.encode("utf-8")).digest()
+            for i in range(0, 32, 2):
+                idx = h[i] % dim
+                sign = 1.0 if (h[i + 1] & 1) == 0 else -1.0
+                mat[row_i, idx] += sign
+        norm = float(np.linalg.norm(mat[row_i]))
+        if norm > 1e-10:
+            mat[row_i] /= norm
+    return mat
+
+
+def build_embedding_status(
+    *,
+    rag_pipeline: Any,
+    onnx_embedder: Optional[Any],
+    embeddings_dir: Path,
+    strict_production: bool,
+) -> Dict[str, Any]:
+    """Inspect active embedding backend (ONNX CPU / SentenceTransformers / hash fallback), FTS5 sync, and reindex status."""
+    from vietnamese_ai.rag.vaidb_store import KhoTriThucVAIDB
+
+    store = rag_pipeline.csdl_vector
+    index_dim: Optional[int] = None
+    index_fp: Optional[str] = None
+    chunk_count = 0
+    fts5_enabled = False
+    fts5_chunk_count = 0
+    if isinstance(store, KhoTriThucVAIDB):
+        index_dim = int(store.kich_thuoc)
+        index_fp = get_vaidb_meta(store, "embedding_fingerprint")
+        chunk_count = len(store._ids)
+        fts5_enabled = bool(getattr(store, "_co_fts5", False))
+        if fts5_enabled:
+            try:
+                with store._lock:
+                    fts5_chunk_count = int(store._conn.execute("SELECT COUNT(*) FROM vai_chunks_fts").fetchone()[0])
+            except Exception:
+                fts5_chunk_count = 0
+
+    ort_info = check_onnx_runtime_support()
+    local_bundles = discover_local_onnx_bundles(embeddings_dir)
+    catalog = list(ONNX_EMBEDDING_CATALOG.values())
+    fp_now = active_embedding_fingerprint(onnx_embedder, rag_pipeline)
+
+    base: Dict[str, Any]
+    if onnx_embedder is not None:
+        base = onnx_embedder.status_dict()
+    else:
+        embedder = getattr(rag_pipeline, "ham_embed", None) or getattr(rag_pipeline, "bo_nhung", None)
+        base = {
+            "mode": "hash_fallback",
+            "provider": "hash_fallback",
+            "backend": "deterministic_hash_projection",
+            "model_id": None,
+            "dim": int(getattr(embedder, "kich_thuoc", index_dim or 384) or 384),
+            "fingerprint": fp_now,
+            "warning": (
+                "RAG đang dùng bộ nhúng hash/từ khóa (chưa bật ONNX CPU Embedding). "
+                "Bấm 'Tải & Kích hoạt ONNX CPU' (multilingual-e5-small-int8 ~129MB, không cần GPU/PyTorch) "
+                "hoặc chạy `evonet rag-embed --setup multilingual-e5-small-int8` để tìm kiếm ngữ nghĩa sâu tiếng Việt."
+            ),
+        }
+        if embedder is not None:
+            mode_attr = str(getattr(embedder, "_che_do", "") or "").lower()
+            if mode_attr == "sentence_transformers" or (
+                getattr(embedder, "_model", None) is not None and "hash" not in mode_attr
+            ):
+                base = {
+                    "mode": "dense",
+                    "provider": "sentence_transformers",
+                    "backend": str(getattr(embedder, "ten_model", None) or type(embedder).__name__),
+                    "model_id": str(getattr(embedder, "ten_model", None) or type(embedder).__name__),
+                    "dim": int(getattr(embedder, "kich_thuoc", index_dim or 384) or 384),
+                    "fingerprint": fp_now,
+                    "warning": None,
+                }
+            elif mode_attr and "hash" in mode_attr:
+                base["backend"] = mode_attr
+            else:
+                fn_name = getattr(embedder, "__name__", type(embedder).__name__)
+                if callable(embedder) and "hash" not in str(fn_name).lower() and not hasattr(embedder, "_che_do"):
+                    base = {
+                        "mode": "dense",
+                        "provider": "custom_callable",
+                        "backend": str(fn_name),
+                        "model_id": str(fn_name),
+                        "dim": int(getattr(embedder, "kich_thuoc", index_dim or 384) or 384),
+                        "fingerprint": fp_now,
+                        "warning": None,
+                    }
+
+    active_dim = int(base.get("dim") or 384)
+    active_fp = str(base.get("fingerprint") or fp_now)
+    reindex_required = False
+    if chunk_count > 0:
+        if index_dim is not None and index_dim != active_dim:
+            reindex_required = True
+        elif index_fp and index_fp != active_fp:
+            reindex_required = True
+        elif index_fp is None and base.get("mode") == "dense":
+            reindex_required = True
+
+    if reindex_required and not base.get("warning"):
+        base["warning"] = (
+            f"Kho .vaidb hiện có {chunk_count} chunks được nhúng bởi '{index_fp or f'legacy:{index_dim}d'}', "
+            f"khác với mô hình đang hoạt động '{active_fp}'. Hãy chạy Re-index (`POST /api/rag/reindex`) "
+            "để cập nhật toàn bộ vector sang không gian ngữ nghĩa mới."
+        )
+
+    is_semantic_real = bool(base.get("mode") == "dense" and base.get("provider") != "hash_fallback")
+    base.update(
+        {
+            "is_semantic_real": is_semantic_real,
+            "production_ready": bool(is_semantic_real and not reindex_required),
+            "strict_production": bool(strict_production),
+            "index_dim": index_dim,
+            "index_fingerprint": index_fp,
+            "chunk_count": chunk_count,
+            "reindex_required": reindex_required,
+            "fts5_enabled": fts5_enabled,
+            "fts5_chunk_count": fts5_chunk_count,
+            "chunking_engine": "table_aware",
+            "lexical_engine": "sqlite_fts5_bm25" if fts5_enabled else "in_memory_bm25_fallback",
+            "onnx_runtime": ort_info,
+            "embeddings_dir": str(embeddings_dir),
+            "local_bundles": local_bundles,
+            "catalog": catalog,
+        }
+    )
+    return base
+
+
+def reindex_vaidb_embeddings(
+    *,
+    store: Any,
+    tenant_id: str,
+    active_fp: str,
+    onnx_embedder: Optional[Any],
+    rag_pipeline: Any,
+    embed_passages_fn: Any,
+) -> Dict[str, Any]:
+    """Atomically re-embed all chunks in `.vaidb`, refresh FTS5, and clear stale HNSW/quantization artifacts."""
+    from evonet_studio.services.rag_chunking import fold_vietnamese
+
+    has_tenant_col = hasattr(store, "tenant_id")
+    eff_tenant_id = getattr(store, "tenant_id", tenant_id)
+    dec_text = getattr(store, "_dec_text", lambda s, _aad: s)
+    enc_text = getattr(store, "_enc_text", lambda s, _aad: s)
+    enc_vec = getattr(store, "_enc_vec", lambda v, _aad: np.ascontiguousarray(v, dtype=np.float32).tobytes())
+    is_encrypted = getattr(store, "_aesgcm", None) is not None
+    with store._lock:
+        if has_tenant_col:
+            rows = store._conn.execute(
+                "SELECT ma_chunk, ma_tai_lieu, noi_dung, metadata_json FROM vai_chunks WHERE tenant_id = ? ORDER BY rowid ASC",
+                (eff_tenant_id,),
+            ).fetchall()
+        else:
+            rows = store._conn.execute(
+                "SELECT ma_chunk, ma_tai_lieu, noi_dung, metadata_json FROM vai_chunks ORDER BY rowid ASC"
+            ).fetchall()
+
+    if not rows:
+        probe_dim = int(onnx_embedder.kich_thuoc) if onnx_embedder is not None else int(
+            getattr(getattr(rag_pipeline, "ham_embed", None), "kich_thuoc", store.kich_thuoc) or store.kich_thuoc
+        )
+        with store._lock:
+            if store.kich_thuoc != probe_dim:
+                store._cap_nhat_kich_thuoc_meta(probe_dim)
+            store._conn.execute(
+                "INSERT OR REPLACE INTO vai_meta(khoa, gia_tri) VALUES (?, ?)",
+                ("embedding_fingerprint", active_fp),
+            )
+            store._conn.commit()
+        return {
+            "status": "ok",
+            "reindexed_chunks": 0,
+            "dim": probe_dim,
+            "fingerprint": active_fp,
+        }
+
+    chunk_texts = [
+        dec_text(str(r["noi_dung"] or ""), f"vaidb-txt:{eff_tenant_id}:{r['ma_chunk']}")
+        for r in rows
+    ]
+    vecs = embed_passages_fn(chunk_texts)
+    new_dim = int(vecs.shape[1])
+
+    with store._lock:
+        store._conn.execute("BEGIN IMMEDIATE")
+        try:
+            for row, nd, vec in zip(rows, chunk_texts, vecs):
+                stored_pk = str(row["ma_chunk"])
+                v32 = np.asarray(vec, dtype=np.float32).flatten()
+                v_norm = float(np.linalg.norm(v32))
+                kd = fold_vietnamese(nd).lower()
+                stored_vec = enc_vec(v32, f"vaidb-vec:{eff_tenant_id}:{stored_pk}")
+                stored_kd = enc_text(kd, f"vaidb-kd:{eff_tenant_id}:{stored_pk}")
+                if has_tenant_col:
+                    store._conn.execute(
+                        "UPDATE vai_chunks SET vector_blob = ?, vector_norm = ?, noi_dung_khong_dau = ? WHERE ma_chunk = ? AND tenant_id = ?",
+                        (stored_vec, v_norm, stored_kd, stored_pk, eff_tenant_id),
+                    )
+                else:
+                    store._conn.execute(
+                        "UPDATE vai_chunks SET vector_blob = ?, vector_norm = ?, noi_dung_khong_dau = ? WHERE ma_chunk = ?",
+                        (stored_vec, v_norm, stored_kd, stored_pk),
+                    )
+            if getattr(store, "_co_fts5", False):
+                if is_encrypted:
+                    store._conn.execute("DELETE FROM vai_chunks_fts")
+                else:
+                    store._conn.executemany(
+                        "DELETE FROM vai_chunks_fts WHERE ma_chunk = ?",
+                        [(str(r["ma_chunk"]),) for r in rows],
+                    )
+                    store._conn.executemany(
+                        "INSERT INTO vai_chunks_fts (ma_chunk, ma_tai_lieu, noi_dung, noi_dung_khong_dau) VALUES (?, ?, ?, ?)",
+                        [
+                            (
+                                str(r["ma_chunk"]),
+                                str(r["ma_tai_lieu"]),
+                                nd,
+                                fold_vietnamese(nd).lower(),
+                            )
+                            for r, nd in zip(rows, chunk_texts)
+                        ],
+                    )
+            store._conn.execute("DELETE FROM vai_hnsw_meta")
+            store._conn.execute("DELETE FROM vai_hnsw_nodes")
+            store._conn.execute("DELETE FROM vai_quant_index")
+            store._conn.execute(
+                "INSERT OR REPLACE INTO vai_meta(khoa, gia_tri) VALUES (?, ?)",
+                ("kich_thuoc", str(new_dim)),
+            )
+            store._conn.execute(
+                "INSERT OR REPLACE INTO vai_meta(khoa, gia_tri) VALUES (?, ?)",
+                ("embedding_fingerprint", active_fp),
+            )
+            store._conn.commit()
+        except Exception:
+            store._conn.rollback()
+            raise
+
+        store.kich_thuoc = new_dim
+        store._nap_bo_nho_dem_vector()
+
+    return {
+        "status": "ok",
+        "reindexed_chunks": len(rows),
+        "dim": new_dim,
+        "fingerprint": active_fp,
+    }
+
+
+def resolve_onnx_bundle_target(
+    target: str,
+    embeddings_dir: Path,
+    *,
+    offline_mode: bool = False,
+    hf_token: str = "",
+) -> Tuple[Path, str, Dict[str, Any]]:
+    """Provision a curated ONNX preset or validate a local air-gapped bundle directory."""
+    if target in ONNX_EMBEDDING_CATALOG:
+        provision_info = download_onnx_embedding_model(
+            target,
+            embeddings_dir,
+            offline_mode=offline_mode,
+            hf_token=hf_token,
+        )
+        return Path(provision_info["bundle_dir"]), target, provision_info
+
+    cand_direct = Path(target)
+    cand_in_emb = embeddings_dir / target
+    if cand_in_emb.exists():
+        bundle_path = cand_in_emb.resolve()
+    elif cand_direct.exists():
+        bundle_path = cand_direct.resolve()
+    else:
+        raise FileNotFoundError(
+            f"ONNX embedding preset or local bundle not found: '{target}'. "
+            f"Valid presets: {', '.join(ONNX_EMBEDDING_CATALOG.keys())}"
+        )
+    bundle_dir = bundle_path.parent if bundle_path.is_file() else bundle_path
+    model_id = bundle_dir.name
+    return (
+        bundle_dir,
+        model_id,
+        {
+            "status": "local_activated",
+            "preset_id": model_id,
+            "bundle_dir": str(bundle_dir),
+        },
+    )
+

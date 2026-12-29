@@ -4,6 +4,7 @@ import {
   bindSubtabs,
   closeAllEventStreams,
   copyText,
+  createFocusTrap,
   enhanceFormAccessibility,
   esc,
   getEntToken,
@@ -72,9 +73,30 @@ function updateCurrentViewHeader() {
   if (subEl) subEl.textContent = subtitle;
 }
 
+let entLoginFocusTrap = null;
+let accountModalFocusTrap = null;
+
+function ensureEntLoginFocusTrap() {
+  if (entLoginFocusTrap) return entLoginFocusTrap;
+  const modal = document.getElementById("ent-login-modal");
+  if (!modal) return null;
+  entLoginFocusTrap = createFocusTrap(modal, {
+    initialFocus: () => document.getElementById("modal-ent-user"),
+  });
+  return entLoginFocusTrap;
+}
+
 function showLoginModal(show) {
   const modal = document.getElementById("ent-login-modal");
-  if (modal) modal.style.display = show ? "flex" : "none";
+  if (!modal) return;
+  const trap = ensureEntLoginFocusTrap();
+  if (show) {
+    modal.style.display = "flex";
+    if (trap) trap.activate();
+  } else {
+    modal.style.display = "none";
+    if (trap) trap.deactivate({ restoreFocus: true });
+  }
 }
 
 async function syncEnterpriseSession() {
@@ -249,6 +271,7 @@ window.evoApp = {
   requireLogin: () => showLoginModal(true),
   syncSession: syncEnterpriseSession,
   openAccountModal: (tab = "acc-upload") => openAccountModal(tab),
+  getEntToken: () => getEntToken(),
 };
 
 function switchAccountModalTab(subKey) {
@@ -316,17 +339,31 @@ async function refreshAccountModalStatus() {
   }
 }
 
+function ensureAccountModalFocusTrap() {
+  if (accountModalFocusTrap) return accountModalFocusTrap;
+  const modal = document.getElementById("account-modal");
+  if (!modal) return null;
+  accountModalFocusTrap = createFocusTrap(modal, {
+    onEscape: () => closeAccountModal(),
+    initialFocus: () => document.getElementById("btn-close-acc-modal") || document.getElementById("acc-lic-file"),
+  });
+  return accountModalFocusTrap;
+}
+
 async function openAccountModal(initialSub = "acc-upload") {
   const modal = document.getElementById("account-modal");
   if (!modal) return;
   modal.style.display = "flex";
   switchAccountModalTab(initialSub);
+  const trap = ensureAccountModalFocusTrap();
+  if (trap) trap.activate();
   await refreshAccountModalStatus();
 }
 
 function closeAccountModal() {
   const modal = document.getElementById("account-modal");
   if (modal) modal.style.display = "none";
+  if (accountModalFocusTrap) accountModalFocusTrap.deactivate({ restoreFocus: true });
 }
 
 async function handleActivationResult(res) {
@@ -769,8 +806,14 @@ function initCommandPalette() {
     });
   };
 
-  const closeCmdk = () => {
+  const cmdkTrap = createFocusTrap(modal, {
+    onEscape: () => closeCmdk(true),
+    initialFocus: input,
+  });
+
+  const closeCmdk = (restoreFocus = true) => {
     modal.style.display = "none";
+    cmdkTrap.deactivate({ restoreFocus });
   };
 
   const openCmdk = () => {
@@ -779,12 +822,13 @@ function initCommandPalette() {
     input.value = "";
     activeIdx = 0;
     renderList();
+    cmdkTrap.activate(input);
     setTimeout(() => input.focus(), 10);
   };
 
   const executeItem = async (idx) => {
     const it = filtered[idx];
-    closeCmdk();
+    closeCmdk(false);
     if (it && it.run) {
       try {
         await it.run();

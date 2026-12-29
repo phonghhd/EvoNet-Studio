@@ -45,7 +45,7 @@ function w(e, t) {
 function T(e) {
 	if (e.__P && e.__d) {
 		var n = e.__v, r = n.__e, i = [], a = [], o = v({}, n);
-		o.__v = n.__v + 1, t.vnode && t.vnode(o), P(e.__P, o, n, e.__n, e.__P.namespaceURI, 32 & n.__u ? [r] : null, i, r ?? w(n), !!(32 & n.__u), a), o.__v = n.__v, o.__.__k[o.__i] = o, re(i, o, a), n.__e = n.__ = null, o.__e != r && E(o);
+		o.__v = n.__v + 1, t.vnode && t.vnode(o), F(e.__P, o, n, e.__n, e.__P.namespaceURI, 32 & n.__u ? [r] : null, i, r ?? w(n), !!(32 & n.__u), a), o.__v = n.__v, o.__.__k[o.__i] = o, ne(i, o, a), n.__e = n.__ = null, o.__e != r && E(o);
 	}
 }
 function E(e) {
@@ -65,12 +65,12 @@ function O() {
 }
 function ee(e, t, n, r, i, a, o, s, c, l, u) {
 	var d, f, p, g, _, v, y = r && r.__k || h, b = t.length;
-	for (c = k(n, t, y, c, b), d = 0; d < b; d++) (p = n.__k[d]) != null && (f = p.__i != -1 && y[p.__i] || m, p.__i = d, v = P(e, p, f, i, a, o, s, c, l, u), g = p.__e, p.ref && f.ref != p.ref && (f.ref && ae(f.ref, null, p), u.push(p.ref, p.__c || g, p)), _ == null && g != null && (_ = g), 4 & p.__u ? (c = A(p, c, e), f.__e && (f.__e = null)) : typeof p.type == "function" && v !== void 0 ? c = v : g && (c = g.nextSibling), p.__u &= -7);
+	for (c = k(n, t, y, c, b), d = 0; d < b; d++) (p = n.__k[d]) != null && (f = p.__i != -1 && y[p.__i] || m, p.__i = d, v = F(e, p, f, i, a, o, s, c, l, u), g = p.__e, p.ref && f.ref != p.ref && (f.ref && ae(f.ref, null, p), u.push(p.ref, p.__c || g, p)), _ == null && g != null && (_ = g), 4 & p.__u ? (c = A(p, c, e), f.__e && (f.__e = null)) : typeof p.type == "function" && v !== void 0 ? c = v : g && (c = g.nextSibling), p.__u &= -7);
 	return n.__e = _, c;
 }
 function k(e, t, n, r, i) {
 	var a, o, s, c, l, u = n.length, d = u, f = 0;
-	for (e.__k = Array(i), a = 0; a < i; a++) (o = t[a]) != null && typeof o != "boolean" && typeof o != "function" ? (typeof o == "string" || typeof o == "number" || typeof o == "bigint" || o.constructor == String ? o = e.__k[a] = x(null, o, null, null, null) : _(o) ? o = e.__k[a] = x(S, { children: o }, null, null, null) : o.constructor === void 0 && o.__b > 0 ? o = e.__k[a] = x(o.type, o.props, o.key, o.ref ? o.ref : null, o.__v) : e.__k[a] = o, c = a + f, o.__ = e, o.__b = e.__b + 1, s = null, (l = o.__i = te(o, n, c, d)) != -1 && (d--, (s = n[l]) && (s.__u |= 2)), s == null || s.__v == null ? (l == -1 && (i > u ? f-- : i < u && f++), typeof o.type != "function" && (o.__u |= 4)) : l != c && (l == c - 1 ? f-- : l == c + 1 ? f++ : (l > c ? f-- : f++, o.__u |= 4))) : e.__k[a] = null;
+	for (e.__k = Array(i), a = 0; a < i; a++) (o = t[a]) != null && typeof o != "boolean" && typeof o != "function" ? (typeof o == "string" || typeof o == "number" || typeof o == "bigint" || o.constructor == String ? o = e.__k[a] = x(null, o, null, null, null) : _(o) ? o = e.__k[a] = x(S, { children: o }, null, null, null) : o.constructor === void 0 && o.__b > 0 ? o = e.__k[a] = x(o.type, o.props, o.key, o.ref ? o.ref : null, o.__v) : e.__k[a] = o, c = a + f, o.__ = e, o.__b = e.__b + 1, s = null, (l = o.__i = j(o, n, c, d)) != -1 && (d--, (s = n[l]) && (s.__u |= 2)), s == null || s.__v == null ? (l == -1 && (i > u ? f-- : i < u && f++), typeof o.type != "function" && (o.__u |= 4)) : l != c && (l == c - 1 ? f-- : l == c + 1 ? f++ : (l > c ? f-- : f++, o.__u |= 4))) : e.__k[a] = null;
 	if (d) for (a = 0; a < u; a++) (s = n[a]) != null && !(2 & s.__u) && (s.__e == r && (r = w(s)), I(s, s));
 	return r;
 }
@@ -86,7 +86,7 @@ function A(e, t, n) {
 	while (t != null && t.nodeType == 8);
 	return t;
 }
-function te(e, t, n, r) {
+function j(e, t, n, r) {
 	var i, a, o, s = e.key, c = e.type, l = t[n], u = l != null && !(2 & l.__u);
 	if (l === null && s == null || u && s == l.key && c == l.type) return n;
 	if (r > +!!u) {
@@ -94,16 +94,16 @@ function te(e, t, n, r) {
 	}
 	return -1;
 }
-function j(e, t, n) {
+function M(e, t, n) {
 	t[0] == "-" ? e.setProperty(t, n ?? "") : e[t] = n == null ? "" : typeof n != "number" || g.test(t) ? n : n + "px";
 }
-function M(e, t, n, r, i) {
+function N(e, t, n, r, i) {
 	var a, o;
 	e: if (t == "style") {
 		if (typeof n == "string") e.style.cssText = n;
 		else {
-			if (typeof r == "string" && (e.style.cssText = r = ""), r) for (t in r) n && t in n || j(e.style, t, "");
-			if (n) for (t in n) r && n[t] == r[t] || j(e.style, t, n[t]);
+			if (typeof r == "string" && (e.style.cssText = r = ""), r) for (t in r) n && t in n || M(e.style, t, "");
+			if (n) for (t in n) r && n[t] == r[t] || M(e.style, t, n[t]);
 		}
 	} else if (t[0] == "o" && t[1] == "n") a = t != (t = t.replace(u, "$1")), o = t.toLowerCase(), t = o in e || t == "onFocusOut" || t == "onFocusIn" ? o.slice(2) : t.slice(2), e.l || (e.l = {}), e.l[t + a] = n, n ? r ? n[l] = r[l] : (n[l] = d, e.addEventListener(t, a ? p : f, a)) : e.removeEventListener(t, a ? p : f, a);
 	else {
@@ -115,7 +115,7 @@ function M(e, t, n, r, i) {
 		typeof n == "function" || (n == null || !1 === n && t[4] != "-" ? e.removeAttribute(t) : e.setAttribute(t, t == "popover" && n == 1 ? "" : n));
 	}
 }
-function N(e) {
+function P(e) {
 	return function(n) {
 		if (this.l) {
 			var r = this.l[n.type + e];
@@ -125,16 +125,16 @@ function N(e) {
 		}
 	};
 }
-function P(e, n, r, i, a, o, s, c, l, u) {
-	var d, f, p, m, g, b, x, T, E, D, O, k, A, te, j, M, N = n.type;
+function F(e, n, r, i, a, o, s, c, l, u) {
+	var d, f, p, m, g, b, x, T, E, D, O, k, A, j, M, N, P = n.type;
 	if (n.constructor !== void 0) return null;
 	128 & r.__u && (l = !!(32 & r.__u), o = [c = n.__e = r.__e]), (d = t.__b) && d(n);
-	e: if (typeof N == "function") {
+	e: if (typeof P == "function") {
 		f = s.length;
 		try {
-			if (E = n.props, D = N.prototype && N.prototype.render, O = (d = N.contextType) && i[d.__c], k = d ? O ? O.props.value : d.__ : i, r.__c ? T = (p = n.__c = r.__c).__ = p.__E : (D ? n.__c = p = new N(E, k) : (n.__c = p = new C(E, k), p.constructor = N, p.render = oe), O && O.sub(p), p.state || (p.state = {}), p.__n = i, m = p.__d = !0, p.__h = [], p._sb = []), D && p.__s == null && (p.__s = p.state), D && N.getDerivedStateFromProps != null && (p.__s == p.state && (p.__s = v({}, p.__s)), v(p.__s, N.getDerivedStateFromProps(E, p.__s))), g = p.props, b = p.state, p.__v = n, m) D && N.getDerivedStateFromProps == null && p.componentWillMount != null && p.componentWillMount(), D && p.componentDidMount != null && p.__h.push(p.componentDidMount);
+			if (E = n.props, D = P.prototype && P.prototype.render, O = (d = P.contextType) && i[d.__c], k = d ? O ? O.props.value : d.__ : i, r.__c ? T = (p = n.__c = r.__c).__ = p.__E : (D ? n.__c = p = new P(E, k) : (n.__c = p = new C(E, k), p.constructor = P, p.render = oe), O && O.sub(p), p.state || (p.state = {}), p.__n = i, m = p.__d = !0, p.__h = [], p._sb = []), D && p.__s == null && (p.__s = p.state), D && P.getDerivedStateFromProps != null && (p.__s == p.state && (p.__s = v({}, p.__s)), v(p.__s, P.getDerivedStateFromProps(E, p.__s))), g = p.props, b = p.state, p.__v = n, m) D && P.getDerivedStateFromProps == null && p.componentWillMount != null && p.componentWillMount(), D && p.componentDidMount != null && p.__h.push(p.componentDidMount);
 			else {
-				if (D && N.getDerivedStateFromProps == null && E !== g && p.componentWillReceiveProps != null && p.componentWillReceiveProps(E, k), n.__v == r.__v || !p.__e && p.shouldComponentUpdate != null && !1 === p.shouldComponentUpdate(E, p.__s, k)) {
+				if (D && P.getDerivedStateFromProps == null && E !== g && p.componentWillReceiveProps != null && p.componentWillReceiveProps(E, k), n.__v == r.__v || !p.__e && p.shouldComponentUpdate != null && !1 === p.shouldComponentUpdate(E, p.__s, k)) {
 					n.__v != r.__v && (p.props = E, p.state = p.__s, p.__d = !1), n.__e = r.__e, n.__k = r.__k, n.__k.some(function(e) {
 						e && (e.__ = n);
 					}), h.push.apply(p.__h, p._sb), p._sb = [], p.__h.length && s.push(p), c = w(r);
@@ -144,27 +144,27 @@ function P(e, n, r, i, a, o, s, c, l, u) {
 					p.componentDidUpdate(g, b, x);
 				});
 			}
-			if (p.context = k, p.props = E, p.__P = e, p.__e = !1, A = t.__r, te = 0, D) p.state = p.__s, p.__d = !1, A && A(n), d = p.render(p.props, p.state, p.context), h.push.apply(p.__h, p._sb), p._sb = [];
+			if (p.context = k, p.props = E, p.__P = e, p.__e = !1, A = t.__r, j = 0, D) p.state = p.__s, p.__d = !1, A && A(n), d = p.render(p.props, p.state, p.context), h.push.apply(p.__h, p._sb), p._sb = [];
 			else do
 				p.__d = !1, A && A(n), d = p.render(p.props, p.state, p.context), p.state = p.__s;
-			while (p.__d && ++te < 25);
-			p.state = p.__s, p.getChildContext != null && (i = v(v({}, i), p.getChildContext())), D && !m && p.getSnapshotBeforeUpdate != null && (x = p.getSnapshotBeforeUpdate(g, b)), j = d != null && d.type === S && d.key == null ? F(d.props.children) : d, c = ee(e, _(j) ? j : [j], n, r, i, a, o, s, c, l, u), p.base = n.__e, n.__u &= -161, p.__h.length && s.push(p), T && (p.__E = p.__ = null);
+			while (p.__d && ++j < 25);
+			p.state = p.__s, p.getChildContext != null && (i = v(v({}, i), p.getChildContext())), D && !m && p.getSnapshotBeforeUpdate != null && (x = p.getSnapshotBeforeUpdate(g, b)), M = d != null && d.type === S && d.key == null ? re(d.props.children) : d, c = ee(e, _(M) ? M : [M], n, r, i, a, o, s, c, l, u), p.base = n.__e, n.__u &= -161, p.__h.length && s.push(p), T && (p.__E = p.__ = null);
 		} catch (e) {
 			if (s.length = f, n.__v = null, l || o != null) {
 				if (e.then) {
 					for (n.__u |= l ? 160 : 128; c && c.nodeType == 8 && c.nextSibling;) c = c.nextSibling;
 					o != null && (o[o.indexOf(c)] = null), n.__e = c;
-				} else if (o != null) for (M = o.length; M--;) y(o[M]);
+				} else if (o != null) for (N = o.length; N--;) y(o[N]);
 			} else n.__e = r.__e;
-			n.__k ?? (n.__k = r.__k || []), e.then || ne(n), t.__e(e, n, r);
+			n.__k ?? (n.__k = r.__k || []), e.then || te(n), t.__e(e, n, r);
 		}
 	} else o == null && n.__v == r.__v ? (n.__k = r.__k, n.__e = r.__e) : c = n.__e = ie(r.__e, n, r, i, a, o, s, l, u);
 	return (d = t.diffed) && d(n), 128 & n.__u ? void 0 : c;
 }
-function ne(e) {
-	e && (e.__c && (e.__c.__e = !0), e.__k && e.__k.some(ne));
+function te(e) {
+	e && (e.__c && (e.__c.__e = !0), e.__k && e.__k.some(te));
 }
-function re(e, n, r) {
+function ne(e, n, r) {
 	for (var i = 0; i < r.length; i++) ae(r[i], r[++i], r[++i]);
 	t.__c && t.__c(n, e), e.some(function(n) {
 		try {
@@ -176,8 +176,8 @@ function re(e, n, r) {
 		}
 	});
 }
-function F(e) {
-	return typeof e != "object" || !e || e.__b > 0 ? e : _(e) ? e.map(F) : e.constructor === void 0 ? v({}, e) : null;
+function re(e) {
+	return typeof e != "object" || !e || e.__b > 0 ? e : _(e) ? e.map(re) : e.constructor === void 0 ? v({}, e) : null;
 }
 function ie(n, r, i, a, o, s, c, l, u) {
 	var d, f, p, h, g, v, b, x = i.props || m, S = r.props, C = r.type;
@@ -194,11 +194,11 @@ function ie(n, r, i, a, o, s, c, l, u) {
 	if (C == null) x === S || l && n.data == S || (n.data = S);
 	else {
 		if (s = C == "textarea" && S.defaultValue != null ? null : s && e.call(n.childNodes), !l && s != null) for (x = {}, d = 0; d < n.attributes.length; d++) x[(g = n.attributes[d]).name] = g.value;
-		for (d in x) g = x[d], d == "dangerouslySetInnerHTML" ? p = g : d == "children" || d in S || d == "value" && "defaultValue" in S || d == "checked" && "defaultChecked" in S || M(n, d, null, g, o);
-		for (d in S) g = S[d], d == "children" ? h = g : d == "dangerouslySetInnerHTML" ? f = g : d == "value" ? v = g : d == "checked" ? b = g : l && typeof g != "function" || x[d] === g || M(n, d, g, x[d], o);
+		for (d in x) g = x[d], d == "dangerouslySetInnerHTML" ? p = g : d == "children" || d in S || d == "value" && "defaultValue" in S || d == "checked" && "defaultChecked" in S || N(n, d, null, g, o);
+		for (d in S) g = S[d], d == "children" ? h = g : d == "dangerouslySetInnerHTML" ? f = g : d == "value" ? v = g : d == "checked" ? b = g : l && typeof g != "function" || x[d] === g || N(n, d, g, x[d], o);
 		if (f) l || p && (f.__html == p.__html || f.__html == n.innerHTML) || (n.innerHTML = f.__html), r.__k = [];
 		else if (p && (n.innerHTML = ""), ee(r.type == "template" ? n.content : n, _(h) ? h : [h], r, i, a, C == "foreignObject" ? "http://www.w3.org/1999/xhtml" : o, s, c, s ? s[0] : i.__k && w(i, 0), l, u), s != null) for (d = s.length; d--;) y(s[d]);
-		l && C != "textarea" || (d = "value", C == "progress" && v == null ? n.removeAttribute("value") : v != null && (v !== n[d] || C == "progress" && !v || C == "option" && v != x[d]) && M(n, d, v, x[d], o), d = "checked", b != null && b != n[d] && M(n, d, b, x[d], o));
+		l && C != "textarea" || (d = "value", C == "progress" && v == null ? n.removeAttribute("value") : v != null && (v !== n[d] || C == "progress" && !v || C == "option" && v != x[d]) && N(n, d, v, x[d], o), d = "checked", b != null && b != n[d] && N(n, d, b, x[d], o));
 	}
 	return n;
 }
@@ -230,7 +230,7 @@ function oe(e, t, n) {
 }
 function L(n, r, i) {
 	var a, o, s, c;
-	r == document && (r = document.documentElement), t.__ && t.__(n, r), o = (a = typeof i == "function") ? null : i && i.__k || r.__k, s = [], c = [], P(r, n = (!a && i || r).__k = b(S, null, [n]), o || m, m, r.namespaceURI, !a && i ? [i] : o ? null : r.firstChild ? e.call(r.childNodes) : null, s, !a && i ? i : o ? o.__e : r.firstChild, a, c), re(s, n, c), n.props.children = null;
+	r == document && (r = document.documentElement), t.__ && t.__(n, r), o = (a = typeof i == "function") ? null : i && i.__k || r.__k, s = [], c = [], F(r, n = (!a && i || r).__k = b(S, null, [n]), o || m, m, r.namespaceURI, !a && i ? [i] : o ? null : r.firstChild ? e.call(r.childNodes) : null, s, !a && i ? i : o ? o.__e : r.firstChild, a, c), ne(s, n, c), n.props.children = null;
 }
 e = h.slice, t = { __e: function(e, t, n, r) {
 	for (var i, a, o; t = t.__;) if ((i = t.__c) && !i.__) try {
@@ -246,23 +246,23 @@ e = h.slice, t = { __e: function(e, t, n, r) {
 	this.__v && (this.__e = !0, e && this.__h.push(e), D(this));
 }, C.prototype.render = S, r = [], a = typeof Promise == "function" ? Promise.prototype.then.bind(Promise.resolve()) : setTimeout, o = function(e, t) {
 	return e.__v.__b - t.__v.__b;
-}, O.__r = 0, s = Math.random().toString(8), c = "__d" + s, l = "__a" + s, u = /(PointerCapture)$|Capture$/i, d = 0, f = N(!1), p = N(!0);
+}, O.__r = 0, s = Math.random().toString(8), c = "__d" + s, l = "__a" + s, u = /(PointerCapture)$|Capture$/i, d = 0, f = P(!1), p = P(!0);
 // node_modules/preact/hooks/dist/hooks.module.js
-var se, R, ce, le, ue = 0, z = [], B = t, de = B.__b, fe = B.__r, pe = B.diffed, V = B.__c, H = B.unmount, me = B.__;
-function he(e, t) {
-	B.__h && B.__h(R, e, ue || t), ue = 0;
+var se, R, ce, le, z = 0, ue = [], B = t, de = B.__b, V = B.__r, fe = B.diffed, H = B.__c, U = B.unmount, W = B.__;
+function pe(e, t) {
+	B.__h && B.__h(R, e, z || t), z = 0;
 	var n = R.__H || (R.__H = {
 		__: [],
 		__h: []
 	});
 	return e >= n.__.length && n.__.push({}), n.__[e];
 }
-function U(e) {
-	return ue = 1, W(Te, e);
+function G(e) {
+	return z = 1, K(Se, e);
 }
-function W(e, t, n) {
-	var r = he(se++, 2);
-	if (r.t = e, !r.__c && (r.__ = [n ? n(t) : Te(void 0, t), function(e) {
+function K(e, t, n) {
+	var r = pe(se++, 2);
+	if (r.t = e, !r.__c && (r.__ = [n ? n(t) : Se(void 0, t), function(e) {
 		var t = r.__N ? r.__N[0] : r.__[0], n = r.t(t, e);
 		t !== n && (r.__N = [n, r.__[1]], r.__c.setState({}));
 	}], r.__c = R, !R.__f)) {
@@ -293,29 +293,29 @@ function W(e, t, n) {
 	}
 	return r.__N || r.__;
 }
-function ge(e, t) {
-	var n = he(se++, 3);
-	!B.__s && we(n.__H, t) && (n.__ = e, n.u = t, R.__H.__h.push(n));
+function me(e, t) {
+	var n = pe(se++, 3);
+	!B.__s && xe(n.__H, t) && (n.__ = e, n.u = t, R.__H.__h.push(n));
 }
-function G(e) {
-	return ue = 5, _e(function() {
+function q(e) {
+	return z = 5, he(function() {
 		return { current: e };
 	}, []);
 }
-function _e(e, t) {
-	var n = he(se++, 7);
-	return we(n.__H, t) && (n.__ = e(), n.__H = t, n.__h = e), n.__;
+function he(e, t) {
+	var n = pe(se++, 7);
+	return xe(n.__H, t) && (n.__ = e(), n.__H = t, n.__h = e), n.__;
 }
-function ve(e, t) {
-	return ue = 8, _e(function() {
+function J(e, t) {
+	return z = 8, he(function() {
 		return e;
 	}, t);
 }
-function ye() {
-	for (var e; e = z.shift();) {
+function ge() {
+	for (var e; e = ue.shift();) {
 		var t = e.__H;
 		if (e.__P && t) try {
-			t.__h.some(Se), t.__h.some(Ce), t.__h = [];
+			t.__h.some(ye), t.__h.some(be), t.__h = [];
 		} catch (n) {
 			t.__h = [], B.__e(n, e.__v);
 		}
@@ -324,418 +324,66 @@ function ye() {
 B.__b = function(e) {
 	R = null, de && de(e);
 }, B.__ = function(e, t) {
-	e && t.__k && t.__k.__m && (e.__m = t.__k.__m), me && me(e, t);
+	e && t.__k && t.__k.__m && (e.__m = t.__k.__m), W && W(e, t);
 }, B.__r = function(e) {
-	fe && fe(e), se = 0;
+	V && V(e), se = 0;
 	var t = (R = e.__c).__H;
 	t && (ce === R ? (t.__h = [], R.__h = [], t.__.some(function(e) {
 		e.__N && (e.__ = e.__N), e.u = e.__N = void 0;
-	})) : (t.__h.some(Se), t.__h.some(Ce), t.__h = [], se = 0)), ce = R;
+	})) : (t.__h.some(ye), t.__h.some(be), t.__h = [], se = 0)), ce = R;
 }, B.diffed = function(e) {
-	pe && pe(e);
+	fe && fe(e);
 	var t = e.__c;
-	t && t.__H && (t.__H.__h.length && (z.push(t) !== 1 && le === B.requestAnimationFrame || ((le = B.requestAnimationFrame) || xe)(ye)), t.__H.__.some(function(e) {
+	t && t.__H && (t.__H.__h.length && (ue.push(t) !== 1 && le === B.requestAnimationFrame || ((le = B.requestAnimationFrame) || ve)(ge)), t.__H.__.some(function(e) {
 		e.u && (e.__H = e.u, e.u = void 0);
 	})), ce = R = null;
 }, B.__c = function(e, t) {
 	t.some(function(e) {
 		try {
-			e.__h.some(Se), e.__h = e.__h.filter(function(e) {
-				return !e.__ || Ce(e);
+			e.__h.some(ye), e.__h = e.__h.filter(function(e) {
+				return !e.__ || be(e);
 			});
 		} catch (n) {
 			t.some(function(e) {
 				e.__h && (e.__h = []);
 			}), t = [], B.__e(n, e.__v);
 		}
-	}), V && V(e, t);
+	}), H && H(e, t);
 }, B.unmount = function(e) {
-	H && H(e);
+	U && U(e);
 	var t, n = e.__c;
 	n && n.__H && (n.__H.__.some(function(e) {
 		try {
-			Se(e);
+			ye(e);
 		} catch (e) {
 			t = e;
 		}
 	}), n.__H = void 0, t && B.__e(t, n.__v));
 };
-var be = typeof requestAnimationFrame == "function";
-function xe(e) {
+var _e = typeof requestAnimationFrame == "function";
+function ve(e) {
 	var t, n = function() {
-		clearTimeout(r), be && cancelAnimationFrame(t), setTimeout(e);
+		clearTimeout(r), _e && cancelAnimationFrame(t), setTimeout(e);
 	}, r = setTimeout(n, 35);
-	be && (t = requestAnimationFrame(n));
+	_e && (t = requestAnimationFrame(n));
 }
-function Se(e) {
+function ye(e) {
 	var t = R, n = e.__c;
 	typeof n == "function" && (e.__c = void 0, n()), R = t;
 }
-function Ce(e) {
+function be(e) {
 	var t = R;
 	e.__c = e.__(), R = t;
 }
-function we(e, t) {
+function xe(e, t) {
 	return !e || e.length !== t.length || t.some(function(t, n) {
 		return t !== e[n];
 	});
 }
-function Te(e, t) {
+function Se(e, t) {
 	return typeof t == "function" ? t(e) : t;
 }
-// src/lib/api.ts
-function K(e = {}) {
-	return {
-		"X-Requested-With": "XMLHttpRequest",
-		...e
-	};
-}
-function Ee(e) {
-	e === 401 && window.evoEdition === "Enterprise" && window.evoApp?.requireLogin && window.evoApp.requireLogin();
-}
-async function q(e) {
-	let t = "";
-	try {
-		let n = await e.text();
-		if (n) try {
-			let e = JSON.parse(n);
-			t = typeof e.detail == "string" ? e.detail : Array.isArray(e.detail) ? e.detail.map((e) => typeof e == "object" && e && "msg" in e ? String(e.msg) : String(e)).join("; ") : typeof e.error == "string" ? e.error : typeof e.message == "string" ? e.message : n;
-		} catch {
-			t = n;
-		}
-	} catch {}
-	let n = Error(t || `HTTP ${e.status}`);
-	return n.status = e.status, n;
-}
-async function J(e, t) {
-	let n = await fetch(e, {
-		credentials: "same-origin",
-		headers: K(),
-		signal: t
-	});
-	if (!n.ok) throw Ee(n.status), await q(n);
-	return await n.json();
-}
-async function Y(e, t = {}, n) {
-	let r = await fetch(e, {
-		method: "POST",
-		credentials: "same-origin",
-		headers: K({ "Content-Type": "application/json" }),
-		body: JSON.stringify(t),
-		signal: n
-	});
-	if (!r.ok) throw Ee(r.status), await q(r);
-	return await r.json();
-}
-async function De(e) {
-	let t = await fetch(e, {
-		method: "DELETE",
-		credentials: "same-origin",
-		headers: K()
-	});
-	if (!t.ok) throw Ee(t.status), await q(t);
-	return await t.json();
-}
-async function Oe(e, t) {
-	let n = await fetch(e, {
-		method: "POST",
-		credentials: "same-origin",
-		headers: K(),
-		body: t
-	});
-	if (!n.ok) throw Ee(n.status), await q(n);
-	return await n.json();
-}
-function X(e, t) {
-	let n = "message", r = [];
-	for (let t of e.split("\n")) t.startsWith("event:") ? n = t.slice(6).trim() : t.startsWith("data:") && r.push(t.slice(5).trim());
-	let i = r.join("\n");
-	if (i) try {
-		t(n, JSON.parse(i));
-	} catch {
-		t(n, { raw: i });
-	}
-}
-async function ke(e, t, n, r) {
-	let i = await fetch(e, {
-		method: "POST",
-		credentials: "same-origin",
-		headers: K({ "Content-Type": "application/json" }),
-		body: JSON.stringify(t),
-		signal: r
-	});
-	if (!i.ok || !i.body) throw Ee(i.status), await q(i);
-	let a = i.body.getReader(), o = new TextDecoder("utf-8"), s = "";
-	for (;;) {
-		let { value: e, done: t } = await a.read();
-		if (t) break;
-		s += o.decode(e, { stream: !0 }).replace(/\r\n/g, "\n");
-		let r = s.split("\n\n");
-		s = r.pop() || "";
-		for (let e of r) e.trim() && X(e, n);
-	}
-	s.trim() && X(s, n);
-}
-function Ae(e, t = "info") {
-	let n = document.getElementById("toast-container");
-	if (!n) return;
-	let r = {
-		ok: "✅",
-		warn: "⚠️",
-		error: "❌",
-		info: "ℹ️"
-	}, i = String(e || ""), a = /^[✅⚠️❌ℹ️🎉🔒🔓🔍🧹💾🚀⚡📋🤖🛡️📚]/.test(i.trim()), o = document.createElement("div");
-	o.className = `toast ${t}`, o.textContent = a ? i : `${r[t]} ${i}`, o.onclick = () => o.remove(), n.appendChild(o), window.setTimeout(() => o.remove(), 4500);
-}
-async function je(e, t = "Nội dung") {
-	try {
-		await navigator.clipboard.writeText(e), Ae(`Đã sao chép ${t}!`, "ok");
-	} catch {
-		let n = document.createElement("textarea");
-		n.value = e, document.body.appendChild(n), n.select(), document.execCommand("copy"), n.remove(), Ae(`Đã sao chép ${t}!`, "ok");
-	}
-}
-// node_modules/preact/jsx-runtime/dist/jsxRuntime.module.js
-var Me = 0;
-Array.isArray;
-function Z(e, n, r, i, a, o) {
-	n || (n = {});
-	var s, c, l = n;
-	if ("ref" in l) for (c in l = {}, n) c == "ref" ? s = n[c] : l[c] = n[c];
-	var u = {
-		type: e,
-		props: l,
-		key: r,
-		ref: s,
-		__k: null,
-		__: null,
-		__b: 0,
-		__e: null,
-		__c: null,
-		constructor: void 0,
-		__v: --Me,
-		__i: -1,
-		__u: 0,
-		__source: a,
-		__self: o
-	};
-	if (typeof e == "function" && (s = e.defaultProps)) for (c in s) l[c] === void 0 && (l[c] = s[c]);
-	return t.vnode && t.vnode(u), u;
-}
-// src/components/ui.tsx
-function Q({ tone: e = "info", compact: t = !1, children: n }) {
-	return /* @__PURE__ */ Z("span", {
-		class: `chip chip-${e === "accent" ? "info u-chip-accent" : e}${t ? " chip-compact" : ""}`,
-		children: n
-	});
-}
-function Ne({ label: e, value: t, maxVal: n = 1, suffix: r = "" }) {
-	let i = Number(t), a = Number.isFinite(i), o = a ? Math.max(0, Math.min(100, i / n * 100)) : 0, s = o >= 75 ? "ok" : o >= 50 ? "warn" : "danger", c = a ? n === 1 ? `${(i * 100).toFixed(1)}%` : `${i.toFixed(2)}${r}` : "N/A", l = Math.round(o / 5) * 5;
-	return /* @__PURE__ */ Z("div", {
-		class: "metric-card",
-		children: [
-			/* @__PURE__ */ Z("div", {
-				class: "metric-label",
-				children: e
-			}),
-			/* @__PURE__ */ Z("div", {
-				class: "metric-val",
-				children: c
-			}),
-			/* @__PURE__ */ Z("div", {
-				class: "bar-track",
-				children: /* @__PURE__ */ Z("div", { class: `bar-fill ${s} u-pct-${l}` })
-			})
-		]
-	});
-}
-function Pe({ icon: e = "✨", title: t, subtitle: n, action: r }) {
-	return /* @__PURE__ */ Z("div", {
-		class: "u-empty-state",
-		children: [
-			/* @__PURE__ */ Z("div", {
-				class: "u-empty-icon",
-				"aria-hidden": "true",
-				children: e
-			}),
-			/* @__PURE__ */ Z("div", {
-				class: "u-empty-title",
-				children: t
-			}),
-			n && /* @__PURE__ */ Z("p", {
-				class: "u-empty-sub",
-				children: n
-			}),
-			r && /* @__PURE__ */ Z("div", {
-				class: "u-empty-actions",
-				children: r
-			})
-		]
-	});
-}
-function Fe(e) {
-	let t = [], n = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*|\[\d{1,2}\])/g, r = 0, i, a = 0;
-	for (; (i = n.exec(e)) !== null;) {
-		i.index > r && t.push(e.slice(r, i.index));
-		let n = i[0];
-		n.startsWith("`") && n.endsWith("`") ? t.push(/* @__PURE__ */ Z("code", {
-			class: "md-inline-code",
-			children: n.slice(1, -1)
-		}, a++)) : n.startsWith("**") && n.endsWith("**") ? t.push(/* @__PURE__ */ Z("strong", { children: n.slice(2, -2) }, a++)) : n.startsWith("*") && n.endsWith("*") ? t.push(/* @__PURE__ */ Z("em", { children: n.slice(1, -1) }, a++)) : n.startsWith("[") && n.endsWith("]") ? t.push(/* @__PURE__ */ Z("span", {
-			class: "cite-inline",
-			children: n
-		}, a++)) : t.push(n), r = i.index + n.length;
-	}
-	return r < e.length && t.push(e.slice(r)), t;
-}
-function Ie(e) {
-	let t = e.replace(/\r\n/g, "\n").split("\n"), n = [], r = 0, i = 0;
-	for (; r < t.length;) {
-		let e = t[r], a = e.trim();
-		if (!a) {
-			r += 1;
-			continue;
-		}
-		if (a.startsWith("```")) {
-			let e = a.slice(3).trim() || "text", o = [];
-			for (r += 1; r < t.length && !t[r].trim().startsWith("```");) o.push(t[r]), r += 1;
-			r < t.length && (r += 1);
-			let s = o.join("\n");
-			n.push(/* @__PURE__ */ Z("div", {
-				class: "md-code-wrap",
-				children: [/* @__PURE__ */ Z("div", {
-					class: "md-code-head",
-					children: [/* @__PURE__ */ Z("span", {
-						class: "md-code-lang",
-						children: e
-					}), /* @__PURE__ */ Z("button", {
-						type: "button",
-						class: "btn-md-copy",
-						onClick: () => {
-							je(s, "Code");
-						},
-						children: "📋 Copy"
-					})]
-				}), /* @__PURE__ */ Z("pre", {
-					class: "md-pre",
-					children: /* @__PURE__ */ Z("code", { children: s })
-				})]
-			}, i++));
-			continue;
-		}
-		if (a.startsWith("|") && a.endsWith("|") && r + 1 < t.length && /^\|[\s:|-]+\|$/.test(t[r + 1].trim())) {
-			let e = a.slice(1, -1).split("|").map((e) => e.trim());
-			r += 2;
-			let o = [];
-			for (; r < t.length && t[r].trim().startsWith("|") && t[r].trim().endsWith("|");) o.push(t[r].trim().slice(1, -1).split("|").map((e) => e.trim())), r += 1;
-			n.push(/* @__PURE__ */ Z("div", {
-				class: "md-table-wrap",
-				children: /* @__PURE__ */ Z("table", { children: [/* @__PURE__ */ Z("thead", { children: /* @__PURE__ */ Z("tr", { children: e.map((e, t) => /* @__PURE__ */ Z("th", { children: Fe(e) }, t)) }) }), /* @__PURE__ */ Z("tbody", { children: o.map((e, t) => /* @__PURE__ */ Z("tr", { children: e.map((e, t) => /* @__PURE__ */ Z("td", { children: Fe(e) }, t)) }, t)) })] })
-			}, i++));
-			continue;
-		}
-		let o = a.match(/^(#{1,4})\s+(.+)$/);
-		if (o) {
-			let e = o[1].length, t = Fe(o[2]);
-			e === 1 ? n.push(/* @__PURE__ */ Z("h2", {
-				class: "md-h",
-				children: t
-			}, i++)) : e === 2 ? n.push(/* @__PURE__ */ Z("h3", {
-				class: "md-h",
-				children: t
-			}, i++)) : e === 3 ? n.push(/* @__PURE__ */ Z("h4", {
-				class: "md-h",
-				children: t
-			}, i++)) : n.push(/* @__PURE__ */ Z("h5", {
-				class: "md-h",
-				children: t
-			}, i++)), r += 1;
-		} else if (a.startsWith("> ")) n.push(/* @__PURE__ */ Z("blockquote", {
-			class: "md-quote",
-			children: Fe(a.slice(2))
-		}, i++)), r += 1;
-		else if (/^[-*•]\s+/.test(a)) {
-			let e = [];
-			for (; r < t.length && /^[-*•]\s+/.test(t[r].trim());) e.push(t[r].trim().replace(/^[-*•]\s+/, "")), r += 1;
-			n.push(/* @__PURE__ */ Z("ul", {
-				class: "md-list",
-				children: e.map((e, t) => /* @__PURE__ */ Z("li", { children: Fe(e) }, t))
-			}, i++));
-		} else if (/^\d+\.\s+/.test(a)) {
-			let e = [];
-			for (; r < t.length && /^\d+\.\s+/.test(t[r].trim());) e.push(t[r].trim().replace(/^\d+\.\s+/, "")), r += 1;
-			n.push(/* @__PURE__ */ Z("ol", {
-				class: "md-list",
-				children: e.map((e, t) => /* @__PURE__ */ Z("li", { children: Fe(e) }, t))
-			}, i++));
-		} else n.push(/* @__PURE__ */ Z("p", {
-			class: "md-p",
-			children: Fe(e)
-		}, i++)), r += 1;
-	}
-	return n;
-}
-function Le({ text: e, thinkingLabel: t = "🧠 Quá trình suy luận (<think>)" }) {
-	let n = String(e || ""), r = n.match(/<think>([\s\S]*?)(?:<\/think>|$)/i);
-	if (!r) return /* @__PURE__ */ Z("div", {
-		class: "md-body",
-		"data-no-i18n": "1",
-		children: Ie(n)
-	});
-	let i = r[1].trim(), a = n.replace(r[0], "").trim();
-	return /* @__PURE__ */ Z("div", {
-		class: "md-body",
-		"data-no-i18n": "1",
-		children: [/* @__PURE__ */ Z("details", {
-			class: "pg-think-box",
-			open: !0,
-			children: [/* @__PURE__ */ Z("summary", { children: t }), /* @__PURE__ */ Z("div", {
-				class: "pg-think-body",
-				children: Ie(i)
-			})]
-		}), a && Ie(a)]
-	});
-}
-function Re({ citations: e, headerLabel: t = "📚 Nguồn trích dẫn" }) {
-	return !Array.isArray(e) || e.length === 0 ? null : /* @__PURE__ */ Z("div", {
-		class: "citations-wrap",
-		"data-no-i18n": "1",
-		children: [/* @__PURE__ */ Z("div", {
-			class: "citations-title",
-			children: [
-				t,
-				" (",
-				e.length,
-				")"
-			]
-		}), e.map((e, t) => {
-			let n = e.index ?? t + 1, r = e.doc_id || "document", i = [];
-			return e.page && i.push(`Trang ${e.page}`), e.has_table && i.push("📊 Bảng"), e.section_path && i.push(e.section_path), e.score != null && Number.isFinite(Number(e.score)) && i.push(`score ${Number(e.score).toFixed(3)}`), /* @__PURE__ */ Z("details", {
-				class: "citation-card",
-				children: [/* @__PURE__ */ Z("summary", { children: [
-					/* @__PURE__ */ Z("span", {
-						class: "cite-badge",
-						children: [
-							"[",
-							n,
-							"]"
-						]
-					}),
-					/* @__PURE__ */ Z("strong", { children: r }),
-					i.length > 0 && /* @__PURE__ */ Z("span", {
-						class: "u-cite-meta",
-						children: i.join(" • ")
-					})
-				] }), /* @__PURE__ */ Z("div", {
-					class: "citation-body",
-					children: e.text || e.snippet || ""
-				})]
-			}, t);
-		})]
-	});
-}
-// src/i18n/translations.ts
-var ze = /* @__PURE__ */ new Set([
+var Ce = /* @__PURE__ */ new Set([
 	"vi",
 	"en",
 	"fr",
@@ -744,7 +392,7 @@ var ze = /* @__PURE__ */ new Set([
 	"zh",
 	"ja",
 	"ko"
-]), Be = {
+]), we = {
 	"ws.tab.workspace": {
 		vi: "💬 AI Workspace Hợp nhất",
 		en: "💬 Unified AI Workspace",
@@ -1214,97 +862,1011 @@ var ze = /* @__PURE__ */ new Set([
 		zh: "🧠 思考过程 (<think>)",
 		ja: "🧠 思考プロセス (<think>)",
 		ko: "🧠 추론 과정 (<think>)"
+	},
+	"err.boundary.title_prefix": {
+		vi: "⚠️ Không thể hiển thị",
+		en: "⚠️ Unable to render",
+		fr: "⚠️ Impossible d'afficher",
+		de: "⚠️ Darstellung fehlgeschlagen:",
+		ru: "⚠️ Не удалось отобразить",
+		zh: "⚠️ 无法渲染组件",
+		ja: "⚠️ 表示できません:",
+		ko: "⚠️ 표시할 수 없음:"
+	},
+	"err.boundary.default_name": {
+		vi: "giao diện",
+		en: "component",
+		fr: "le composant",
+		de: "Komponente",
+		ru: "компонент",
+		zh: "界面",
+		ja: "コンポーネント",
+		ko: "화면 구성 요소"
+	},
+	"err.boundary.subtitle": {
+		vi: "Đã xảy ra lỗi ngoài ý muốn trong thành phần giao diện. Dữ liệu phiên làm việc của bạn vẫn an toàn.",
+		en: "An unexpected UI error occurred in this panel. Your session data remains safe.",
+		fr: "Une erreur d'interface inattendue s'est produite. Vos données de session restent intactes.",
+		de: "In dieser Komponente ist ein unerwarteter UI-Fehler aufgetreten. Ihre Sitzungsdaten bleiben sicher.",
+		ru: "Произошла непредвиденная ошибка интерфейса. Данные вашей сессии в безопасности.",
+		zh: "界面组件发生意外错误，您的会话数据仍然安全。",
+		ja: "UI コンポーネントで予期しないエラーが発生しました。セッションデータは安全です。",
+		ko: "UI 구성 요소에서 예기치 않은 오류가 발생했습니다. 세션 데이터는 안전합니다."
+	},
+	"err.boundary.unknown": {
+		vi: "Lỗi hiển thị không xác định.",
+		en: "Unknown rendering error.",
+		fr: "Erreur d'affichage inconnue.",
+		de: "Unbekannter Darstellungsfehler.",
+		ru: "Неизвестная ошибка отображения.",
+		zh: "未知渲染错误。",
+		ja: "不明なレンダリングエラー。",
+		ko: "알 수 없는 렌더링 오류입니다."
+	},
+	"err.boundary.retry": {
+		vi: "🔄 Thử tải lại thành phần",
+		en: "🔄 Reload component",
+		fr: "🔄 Recharger le composant",
+		de: "🔄 Komponente neu laden",
+		ru: "🔄 Перезагрузить компонент",
+		zh: "🔄 重新加载组件",
+		ja: "🔄 コンポーネントを再読み込み",
+		ko: "🔄 구성 요소 다시 불러오기"
+	},
+	"ws.preset.general": {
+		vi: "🤖 Trợ lý đa năng",
+		en: "🤖 General Assistant",
+		fr: "🤖 Assistant général",
+		de: "🤖 Allround-Assistent",
+		ru: "🤖 Универсальный",
+		zh: "🤖 全能助手",
+		ja: "🤖 汎用アシスタント",
+		ko: "🤖 범용 어시스턴트"
+	},
+	"ws.preset.coder": {
+		vi: "💻 Lập trình viên",
+		en: "💻 Software Engineer",
+		fr: "💻 Développeur",
+		de: "💻 Entwickler",
+		ru: "💻 Программист",
+		zh: "💻 编程专家",
+		ja: "💻 エンジニア",
+		ko: "💻 개발자"
+	},
+	"ws.preset.reasoning": {
+		vi: "🧠 Suy luận sâu",
+		en: "🧠 Deep Reasoning",
+		fr: "🧠 Raisonnement",
+		de: "🧠 Tiefes Denken",
+		ru: "🧠 Глубокая логика",
+		zh: "🧠 深度推理",
+		ja: "🧠 深い推論",
+		ko: "🧠 심층 추론"
+	},
+	"ws.preset.translate": {
+		vi: "🌐 Dịch thuật",
+		en: "🌐 Translator",
+		fr: "🌐 Traducteur",
+		de: "🌐 Übersetzer",
+		ru: "🌐 Переводчик",
+		zh: "🌐 专业翻译",
+		ja: "🌐 翻訳",
+		ko: "🌐 번역가"
+	},
+	"ws.preset.summarize": {
+		vi: "📄 Tóm tắt",
+		en: "📄 Summarizer",
+		fr: "📄 Résumé",
+		de: "📄 Zusammenfassung",
+		ru: "📄 Резюме",
+		zh: "📄 内容摘要",
+		ja: "📄 要約",
+		ko: "📄 요약"
+	},
+	"ws.preset.rag": {
+		vi: "📚 Hỏi đáp RAG",
+		en: "📚 RAG Q&A",
+		fr: "📚 Questions RAG",
+		de: "📚 RAG-Fragen",
+		ru: "📚 Вопросы RAG",
+		zh: "📚 RAG 知识问答",
+		ja: "📚 RAG 質問応答",
+		ko: "📚 RAG 질의응답"
+	},
+	"ws.schema.summary": {
+		vi: "📋 Tóm tắt",
+		en: "📋 Summary",
+		fr: "📋 Résumé",
+		de: "📋 Zusammenfassung",
+		ru: "📋 Резюме",
+		zh: "📋 文档摘要",
+		ja: "📋 要約",
+		ko: "📋 요약"
+	},
+	"ws.schema.contract": {
+		vi: "📄 Hợp đồng",
+		en: "📄 Contract",
+		fr: "📄 Contrat",
+		de: "📄 Vertrag",
+		ru: "📄 Договор",
+		zh: "📄 合同抽取",
+		ja: "📄 契約書",
+		ko: "📄 계약서"
+	},
+	"ws.schema.nd13": {
+		vi: "🛡️ Rủi ro NĐ13",
+		en: "🛡️ Decree 13 PII",
+		fr: "🛡️ Risque PII",
+		de: "🛡️ PII-Compliance",
+		ru: "🛡️ Аудит PII",
+		zh: "🛡️ 隐私合规",
+		ja: "🛡️ 個人情報監査",
+		ko: "🛡️ 개인정보 점검"
+	},
+	"ws.schema.heading": {
+		vi: "📐 Structured Output JSON Schema",
+		en: "📐 Structured Output JSON Schema",
+		fr: "📐 Schéma JSON structuré",
+		de: "📐 Strukturiertes JSON-Schema",
+		ru: "📐 Структурированная JSON-схема",
+		zh: "📐 结构化输出 JSON Schema",
+		ja: "📐 構造化出力 JSON Schema",
+		ko: "📐 구조화 출력 JSON 스키마"
+	},
+	"ws.starter.rag.title": {
+		vi: "📚 Hỏi đáp Tài liệu .vaidb",
+		en: "📚 Query .vaidb Documents",
+		fr: "📚 Interroger .vaidb",
+		de: "📚 .vaidb-Dokumente abfragen",
+		ru: "📚 Поиск по .vaidb",
+		zh: "📚 检索 .vaidb 知识库",
+		ja: "📚 .vaidb 文書を検索",
+		ko: "📚 .vaidb 문서 질의응답"
+	},
+	"ws.starter.rag.sub": {
+		vi: "Tìm kiếm lai ONNX + FTS5 kèm trích dẫn [1]",
+		en: "Hybrid ONNX + FTS5 retrieval with citations [1]",
+		fr: "Recherche hybride ONNX + FTS5 avec citations [1]",
+		de: "Hybride ONNX + FTS5 Suche mit Quellen [1]",
+		ru: "Гибридный поиск ONNX + FTS5 с цитатами [1]",
+		zh: "ONNX + FTS5 混合检索并附来源引用 [1]",
+		ja: "ONNX + FTS5 ハイブリッド検索・出典引用 [1]",
+		ko: "ONNX + FTS5 하이브리드 검색 및 출처 인용 [1]"
+	},
+	"ws.starter.ft.title": {
+		vi: "🚀 Kiến trúc Fine-Tuning",
+		en: "🚀 Fine-Tuning Architecture",
+		fr: "🚀 Architecture Fine-Tuning",
+		de: "🚀 Fine-Tuning-Architektur",
+		ru: "🚀 Архитектура Fine-Tuning",
+		zh: "🚀 微调架构对比",
+		ja: "🚀 ファインチューニング設計",
+		ko: "🚀 파인튜닝 아키텍처"
+	},
+	"ws.starter.ft.sub": {
+		vi: "So sánh QLoRA, DoRA, GRPO & VRAM",
+		en: "Compare QLoRA, DoRA, GRPO & VRAM budgets",
+		fr: "Comparer QLoRA, DoRA, GRPO & VRAM",
+		de: "QLoRA, DoRA, GRPO & VRAM vergleichen",
+		ru: "Сравнение QLoRA, DoRA, GRPO и VRAM",
+		zh: "对比 QLoRA、DoRA、GRPO 与显存需求",
+		ja: "QLoRA / DoRA / GRPO・VRAM 比較",
+		ko: "QLoRA, DoRA, GRPO 및 VRAM 비교"
+	},
+	"ws.starter.nd13.title": {
+		vi: "🛡️ Tuân thủ NĐ13 / DLP",
+		en: "🛡️ Privacy & DLP Compliance",
+		fr: "🛡️ Conformité RGPD / DLP",
+		de: "🛡️ Datenschutz & DLP",
+		ru: "🛡️ Комплаенс и DLP",
+		zh: "🛡️ 隐私合规与 DLP",
+		ja: "🛡️ プライバシー / DLP 準拠",
+		ko: "🛡️ 개인정보 보호 / DLP"
+	},
+	"ws.starter.nd13.sub": {
+		vi: "Thiết kế AI Privacy Gateway nội bộ",
+		en: "Design an internal AI Privacy Gateway",
+		fr: "Concevoir une passerelle de confidentialité IA",
+		de: "Internes KI-Privacy-Gateway entwerfen",
+		ru: "Архитектура корпоративного AI Privacy Gateway",
+		zh: "设计企业内部 AI 隐私防护网关",
+		ja: "社内向け AI プライバシーゲートウェイ設計",
+		ko: "사내 AI 프라이버시 게이트웨이 설계"
+	},
+	"ws.starter.models.title": {
+		vi: "⚡ Chọn Model HF / LoRA / Ollama",
+		en: "⚡ Pick HF / LoRA / Ollama Model",
+		fr: "⚡ Choisir Modèle HF / LoRA / Ollama",
+		de: "⚡ HF / LoRA / Ollama Modell wählen",
+		ru: "⚡ Выбрать модель HF / LoRA / Ollama",
+		zh: "⚡ 选择 HF / LoRA / Ollama 模型",
+		ja: "⚡ HF / LoRA / Ollama モデル選択",
+		ko: "⚡ HF / LoRA / Ollama 모델 선택"
+	},
+	"ws.starter.models.sub": {
+		vi: "Mở danh mục Qwen3, Gemma 3, Llama 4 & LoRA",
+		en: "Browse Qwen3, Gemma 3, Llama 4 & LoRA catalog",
+		fr: "Ouvrir le catalogue Qwen3, Gemma 3, Llama 4 & LoRA",
+		de: "Katalog für Qwen3, Gemma 3, Llama 4 & LoRA öffnen",
+		ru: "Каталог Qwen3, Gemma 3, Llama 4 и LoRA",
+		zh: "打开 Qwen3、Gemma 3、Llama 4 与 LoRA 目录",
+		ja: "Qwen3 / Gemma 3 / Llama 4・LoRA カタログを開く",
+		ko: "Qwen3, Gemma 3, Llama 4 및 LoRA 카탈로그 열기"
+	},
+	"ws.thinking_status": {
+		vi: "⏳ Đang suy luận...",
+		en: "⏳ Generating response...",
+		fr: "⏳ Génération en cours...",
+		de: "⏳ Antwort wird generiert...",
+		ru: "⏳ Генерация ответа...",
+		zh: "⏳ 正在推理生成...",
+		ja: "⏳ 推論中...",
+		ko: "⏳ 응답 생성 중..."
+	},
+	"ws.uploading": {
+		vi: "⏳ Đang nạp...",
+		en: "⏳ Uploading...",
+		fr: "⏳ Envoi...",
+		de: "⏳ Hochladen...",
+		ru: "⏳ Загрузка...",
+		zh: "⏳ 上传中...",
+		ja: "⏳ 取込中...",
+		ko: "⏳ 업로드 중..."
+	},
+	"ws.delete": {
+		vi: "Xóa",
+		en: "Delete",
+		fr: "Supprimer",
+		de: "Löschen",
+		ru: "Удалить",
+		zh: "删除",
+		ja: "削除",
+		ko: "삭제"
+	},
+	"ws.download_dpo": {
+		vi: "⬇️ Tải DPO (.jsonl)",
+		en: "⬇️ Download DPO (.jsonl)",
+		fr: "⬇️ Télécharger DPO (.jsonl)",
+		de: "⬇️ DPO laden (.jsonl)",
+		ru: "⬇️ Скачать DPO (.jsonl)",
+		zh: "⬇️ 下载 DPO (.jsonl)",
+		ja: "⬇️ DPO ダウンロード (.jsonl)",
+		ko: "⬇️ DPO 다운로드 (.jsonl)"
+	},
+	"ws.prompts.heading": {
+		vi: "📚 Thư viện Prompt Phòng ban",
+		en: "📚 Department Prompt Library",
+		fr: "📚 Bibliothèque de Prompts",
+		de: "📚 Prompt-Bibliothek",
+		ru: "📚 Библиотека промптов",
+		zh: "📚 部门提示词库",
+		ja: "📚 部署プロンプト集",
+		ko: "📚 부서별 프롬프트 라이브러리"
+	},
+	"ws.prompts.empty": {
+		vi: "Chưa có mẫu Prompt. Tạo tại mục Agents & DAG → Thư viện Prompt.",
+		en: "No prompt templates yet. Create them in Agents & DAG → Prompt Library.",
+		fr: "Aucun modèle de prompt. Créez-en dans Agents & DAG.",
+		de: "Noch keine Vorlagen. Erstellen Sie diese unter Agents & DAG.",
+		ru: "Шаблонов пока нет. Создайте их в Agents & DAG.",
+		zh: "暂无提示词模板，请在 Agents & DAG → 提示词库中创建。",
+		ja: "テンプレートがありません。Agents & DAG から作成できます。",
+		ko: "프롬프트 템플릿이 없습니다. Agents & DAG에서 생성하세요."
+	},
+	"ws.prompts.default_dept": {
+		vi: "Chung",
+		en: "General",
+		fr: "Général",
+		de: "Allgemein",
+		ru: "Общий",
+		zh: "通用",
+		ja: "共通",
+		ko: "공통"
+	},
+	"ws.dpo.placeholder": {
+		vi: "Nhập câu trả lời chuẩn (Chosen) để nạp cặp DPO vào Flywheel...",
+		en: "Enter the ideal (Chosen) response to save a DPO pair to Flywheel...",
+		fr: "Saisissez la réponse idéale (Chosen) pour le jeu DPO...",
+		de: "Geben Sie die gewünschte (Chosen) Antwort für das DPO-Paar ein...",
+		ru: "Введите эталонный ответ (Chosen) для сохранения пары DPO...",
+		zh: "输入理想回答（Chosen）以将 DPO 偏好对写入数据飞轮...",
+		ja: "理想的な回答（Chosen）を入力して DPO ペアを保存...",
+		ko: "Flywheel DPO 쌍으로 저장할 모범 답변(Chosen)을 입력하세요..."
+	},
+	"ws.hitl.waiting": {
+		vi: "⏸️ Chờ phê duyệt HITL:",
+		en: "⏸️ Awaiting HITL approval:",
+		fr: "⏸️ En attente d'approbation HITL :",
+		de: "⏸️ Wartet auf HITL-Freigabe:",
+		ru: "⏸️ Ожидает одобрения HITL:",
+		zh: "⏸️ 等待人工审批 (HITL)：",
+		ja: "⏸️ HITL 承認待ち:",
+		ko: "⏸️ HITL 승인 대기:"
+	},
+	"ws.hitl.open_queue": {
+		vi: "🔐 Mở Hàng đợi Phê duyệt HITL",
+		en: "🔐 Open HITL Approval Queue",
+		fr: "🔐 Ouvrir la file HITL",
+		de: "🔐 HITL-Warteschlange öffnen",
+		ru: "🔐 Открыть очередь HITL",
+		zh: "🔐 打开 HITL 审批队列",
+		ja: "🔐 HITL 承認キューを開く",
+		ko: "🔐 HITL 승인 대기열 열기"
+	},
+	"ws.drawer.backend": {
+		vi: "Backend",
+		en: "Backend",
+		fr: "Moteur",
+		de: "Backend",
+		ru: "Бэкенд",
+		zh: "推理后端",
+		ja: "バックエンド",
+		ko: "백엔드"
+	},
+	"ws.drawer.model_path": {
+		vi: "Model Path / ID",
+		en: "Model Path / ID",
+		fr: "Modèle / Chemin",
+		de: "Modellpfad / ID",
+		ru: "Путь / ID модели",
+		zh: "模型路径 / ID",
+		ja: "モデルパス / ID",
+		ko: "모델 경로 / ID"
+	},
+	"ws.drawer.base_url": {
+		vi: "Base URL (tùy chọn)",
+		en: "Base URL (optional)",
+		fr: "URL de base (optionnel)",
+		de: "Base-URL (optional)",
+		ru: "Base URL (опционально)",
+		zh: "Base URL（可选）",
+		ja: "Base URL（任意）",
+		ko: "Base URL (선택)"
+	},
+	"ws.drawer.api_key": {
+		vi: "API Key (lưu an toàn)",
+		en: "API Key (stored securely)",
+		fr: "Clé API (stockée en sécurité)",
+		de: "API-Schlüssel (sicher gespeichert)",
+		ru: "API-ключ (хранится безопасно)",
+		zh: "API Key（加密保存）",
+		ja: "API キー（安全に保存）",
+		ko: "API 키 (안전 저장)"
+	},
+	"ws.drawer.api_key_placeholder": {
+		vi: "Để trống nếu đã lưu...",
+		en: "Leave blank if already saved...",
+		fr: "Laisser vide si déjà enregistré...",
+		de: "Leer lassen, falls bereits gespeichert...",
+		ru: "Оставьте пустым, если уже сохранён...",
+		zh: "如已保存请留空...",
+		ja: "保存済みの場合は空欄...",
+		ko: "이미 저장된 경우 비워두세요..."
+	},
+	"ws.drawer.system_prompt": {
+		vi: "System Prompt",
+		en: "System Prompt",
+		fr: "System Prompt",
+		de: "System-Prompt",
+		ru: "Системный промпт",
+		zh: "系统提示词",
+		ja: "システムプロンプト",
+		ko: "시스템 프롬프트"
+	},
+	"ws.drawer.hf_lab": {
+		vi: "⚡ HF Catalog & LoRA Lab",
+		en: "⚡ HF Catalog & LoRA Lab",
+		fr: "⚡ Catalogue HF & LoRA Lab",
+		de: "⚡ HF-Katalog & LoRA-Lab",
+		ru: "⚡ Каталог HF и LoRA Lab",
+		zh: "⚡ HF 模型目录与 LoRA 实验室",
+		ja: "⚡ HF カタログ・LoRA ラボ",
+		ko: "⚡ HF 카탈로그 & LoRA 랩"
+	},
+	"ws.tenant.global": {
+		vi: "🏢 Global RAG",
+		en: "🏢 Global RAG",
+		fr: "🏢 RAG Global",
+		de: "🏢 Globales RAG",
+		ru: "🏢 Глобальный RAG",
+		zh: "🏢 全局 RAG",
+		ja: "🏢 グローバル RAG",
+		ko: "🏢 글로벌 RAG"
+	},
+	"ws.schema.valid": {
+		vi: "✅ JSON Schema Valid",
+		en: "✅ JSON Schema Valid",
+		fr: "✅ Schéma JSON valide",
+		de: "✅ JSON-Schema gültig",
+		ru: "✅ JSON-схема валидна",
+		zh: "✅ JSON Schema 校验通过",
+		ja: "✅ JSON Schema 検証 OK",
+		ko: "✅ JSON 스키마 유효"
+	},
+	"ws.schema.errors": {
+		vi: "lỗi",
+		en: "errors",
+		fr: "erreurs",
+		de: "Fehler",
+		ru: "ошибок",
+		zh: "项错误",
+		ja: "件のエラー",
+		ko: "개 오류"
+	},
+	"ws.toggle_rail": {
+		vi: "Ẩn / Hiện lịch sử",
+		en: "Toggle history rail",
+		fr: "Afficher / masquer l'historique",
+		de: "Verlaufsleiste umschalten",
+		ru: "Показать / скрыть историю",
+		zh: "展开 / 收起历史栏",
+		ja: "履歴パネル切替",
+		ko: "기록 패널 전환"
 	}
 };
-function Ve() {
+function Te() {
 	try {
-		let e = document.documentElement.lang?.toLowerCase();
-		if (e && ze.has(e)) return e;
-		let t = localStorage.getItem("evonet_lang")?.toLowerCase();
-		if (t && ze.has(t)) return t;
+		if (typeof window < "u") {
+			let e = window.evoI18n?.getLang?.()?.toLowerCase();
+			if (e && Ce.has(e)) return e;
+		}
+		if (typeof document < "u") {
+			let e = document.documentElement?.lang?.toLowerCase();
+			if (e && Ce.has(e)) return e;
+		}
+		if (typeof localStorage < "u") {
+			let e = localStorage.getItem("evonet_lang")?.toLowerCase();
+			if (e && Ce.has(e)) return e;
+		}
 	} catch {}
 	return "vi";
 }
-function He(e, t = Ve()) {
-	let n = Be[e];
+function Y(e, t = Te()) {
+	if (typeof window < "u" && window.evoI18n) {
+		let n = window.evoI18n.DICT?.[e];
+		if (n) {
+			if (window.evoI18n.getLang?.()?.toLowerCase() === t && typeof window.evoI18n.t == "function") {
+				let t = window.evoI18n.t(e);
+				if (t && t !== e) return t;
+			}
+			let r = n[t] || n.en || n.vi;
+			if (r) return r;
+		}
+	}
+	let n = we[e];
 	return n && (n[t] || n.en || n.vi) || e;
 }
-function Ue() {
-	let [e, t] = U(() => Ve());
-	return ge(() => {
+function Ee() {
+	let [e, t] = G(() => Te());
+	return me(() => {
 		let e = (e) => {
-			let n = e.detail?.lang?.toLowerCase() || Ve();
-			ze.has(n) && t(n);
+			let n = e.detail?.lang?.toLowerCase() || Te();
+			Ce.has(n) && t(n);
 		};
 		return window.addEventListener("evonet:lang-changed", e), () => window.removeEventListener("evonet:lang-changed", e);
 	}, []), {
 		lang: e,
-		t: (t) => He(t, e)
+		t: (t) => Y(t, e)
 	};
 }
+// node_modules/preact/jsx-runtime/dist/jsxRuntime.module.js
+var De = 0;
+Array.isArray;
+function X(e, n, r, i, a, o) {
+	n || (n = {});
+	var s, c, l = n;
+	if ("ref" in l) for (c in l = {}, n) c == "ref" ? s = n[c] : l[c] = n[c];
+	var u = {
+		type: e,
+		props: l,
+		key: r,
+		ref: s,
+		__k: null,
+		__: null,
+		__b: 0,
+		__e: null,
+		__c: null,
+		constructor: void 0,
+		__v: --De,
+		__i: -1,
+		__u: 0,
+		__source: a,
+		__self: o
+	};
+	if (typeof e == "function" && (s = e.defaultProps)) for (c in s) l[c] === void 0 && (l[c] = s[c]);
+	return t.vnode && t.vnode(u), u;
+}
+// \0@oxc-project+runtime@0.161.0/helpers/esm/typeof.js
+function Oe(e) {
+	"@babel/helpers - typeof";
+	return Oe = typeof Symbol == "function" && typeof Symbol.iterator == "symbol" ? function(e) {
+		return typeof e;
+	} : function(e) {
+		return e && typeof Symbol == "function" && e.constructor === Symbol && e !== Symbol.prototype ? "symbol" : typeof e;
+	}, Oe(e);
+}
+// \0@oxc-project+runtime@0.161.0/helpers/esm/toPrimitive.js
+function ke(e, t) {
+	if (Oe(e) != "object" || !e) return e;
+	var n;
+	if (typeof Symbol < "u" && (n = e[Symbol.toPrimitive]) !== void 0) {
+		var r = n.call(e, t || "default");
+		if (Oe(r) != "object") return r;
+		throw TypeError("@@toPrimitive must return a primitive value.");
+	}
+	return (t === "string" ? String : Number)(e);
+}
+// \0@oxc-project+runtime@0.161.0/helpers/esm/toPropertyKey.js
+function Ae(e) {
+	var t = ke(e, "string");
+	return Oe(t) == "symbol" ? t : t + "";
+}
+// \0@oxc-project+runtime@0.161.0/helpers/esm/defineProperty.js
+function je(e, t, n) {
+	return (t = Ae(t)) in e ? Object.defineProperty(e, t, {
+		value: n,
+		enumerable: !0,
+		configurable: !0,
+		writable: !0
+	}) : e[t] = n, e;
+}
+// src/components/ErrorBoundary.tsx
+var Me = class extends C {
+	constructor(...e) {
+		super(...e), je(this, "state", {
+			hasError: !1,
+			errorMessage: ""
+		}), je(this, "handleReset", () => {
+			this.setState({
+				hasError: !1,
+				errorMessage: ""
+			});
+		});
+	}
+	static getDerivedStateFromError(e) {
+		return {
+			hasError: !0,
+			errorMessage: e instanceof Error ? e.message : String(e || "Unknown UI error")
+		};
+	}
+	componentDidCatch(e) {
+		let t = this.props.name || "StudioView";
+		typeof console < "u" && typeof console.error == "function" && console.error(`[EvoNet-Studio ErrorBoundary:${t}]`, e);
+	}
+	render() {
+		if (this.state.hasError) {
+			let e = this.props.name || Y("err.boundary.default_name");
+			return /* @__PURE__ */ X("div", {
+				class: "card error-boundary-card",
+				role: "alert",
+				children: [
+					/* @__PURE__ */ X("h3", {
+						class: "card-title",
+						children: [
+							Y("err.boundary.title_prefix"),
+							" ",
+							e
+						]
+					}),
+					/* @__PURE__ */ X("p", {
+						class: "subtitle",
+						children: Y("err.boundary.subtitle")
+					}),
+					/* @__PURE__ */ X("pre", {
+						class: "console",
+						children: this.state.errorMessage || Y("err.boundary.unknown")
+					}),
+					/* @__PURE__ */ X("div", {
+						class: "btn-row",
+						children: /* @__PURE__ */ X("button", {
+							type: "button",
+							class: "btn btn-outline",
+							onClick: this.handleReset,
+							children: Y("err.boundary.retry")
+						})
+					})
+				]
+			});
+		}
+		return this.props.children;
+	}
+};
+// src/lib/api.ts
+function Ne(e, t) {
+	let n = t.toLowerCase();
+	return Object.keys(e).some((e) => e.toLowerCase() === n);
+}
+function Pe(e = {}) {
+	let t = {
+		"X-Requested-With": "XMLHttpRequest",
+		...e
+	}, n = typeof window < "u" ? String(window.evoApp?.getEntToken?.() || "").trim() : "";
+	return n && !Ne(t, "authorization") && !Ne(t, "x-api-key") && (t.Authorization = `Bearer ${n}`), t;
+}
+function Fe(e, t = {}) {
+	Ne(t, "x-api-key") || e === 401 && window.evoEdition === "Enterprise" && window.evoApp?.requireLogin && window.evoApp.requireLogin();
+}
+function Ie(e, t) {
+	let n = String(e || "").trim(), r = n.toLowerCase();
+	return r.includes("admin role required") ? "Chức năng này chỉ dành cho Quản trị viên (Admin)." : r.includes("is read-only and cannot invoke") ? "Tài khoản vai trò Viewer chỉ có quyền xem, không thể thực hiện thao tác thay đổi dữ liệu." : r.includes("enterprise sso bearer token required") ? "Vui lòng đăng nhập Enterprise SSO để tiếp tục." : r.includes("license user limit reached") ? n.replace("License user limit reached", "Đã đạt giới hạn tài khoản của gói bản quyền") : r.includes("license tenant limit reached") ? n.replace("License tenant limit reached", "Đã đạt giới hạn Tenant của gói bản quyền") : n || (t === 401 ? "Phiên đăng nhập đã hết hạn hoặc thiếu xác thực (HTTP 401)." : t === 403 ? "Bạn không có quyền thực hiện thao tác này (HTTP 403)." : t === 429 ? "Quá nhiều yêu cầu trong thời gian ngắn, vui lòng thử lại sau (HTTP 429)." : t >= 500 ? `Lỗi máy chủ nội bộ (HTTP ${t}). Vui lòng thử lại.` : `Lỗi yêu cầu (HTTP ${t})`);
+}
+async function Le(e) {
+	let t = "";
+	try {
+		let n = await e.text();
+		if (n) try {
+			let e = JSON.parse(n);
+			t = typeof e.detail == "string" ? e.detail : Array.isArray(e.detail) ? e.detail.map((e) => typeof e == "object" && e && "msg" in e ? String(e.msg) : String(e)).join("; ") : typeof e.error == "string" ? e.error : typeof e.message == "string" ? e.message : n;
+		} catch {
+			t = n;
+		}
+	} catch {}
+	let n = Error(Ie(t, e.status));
+	return n.status = e.status, n;
+}
+async function Z(e, t) {
+	let n = await fetch(e, {
+		credentials: "same-origin",
+		headers: Pe(),
+		signal: t
+	});
+	if (!n.ok) throw Fe(n.status), await Le(n);
+	return await n.json();
+}
+async function Q(e, t = {}, n) {
+	let r = await fetch(e, {
+		method: "POST",
+		credentials: "same-origin",
+		headers: Pe({ "Content-Type": "application/json" }),
+		body: JSON.stringify(t),
+		signal: n
+	});
+	if (!r.ok) throw Fe(r.status), await Le(r);
+	return await r.json();
+}
+async function Re(e) {
+	let t = await fetch(e, {
+		method: "DELETE",
+		credentials: "same-origin",
+		headers: Pe()
+	});
+	if (!t.ok) throw Fe(t.status), await Le(t);
+	return await t.json();
+}
+async function ze(e, t) {
+	let n = await fetch(e, {
+		method: "POST",
+		credentials: "same-origin",
+		headers: Pe(),
+		body: t
+	});
+	if (!n.ok) throw Fe(n.status), await Le(n);
+	return await n.json();
+}
+function Be(e, t) {
+	let n = "message", r = [];
+	for (let t of e.split("\n")) t.startsWith("event:") ? n = t.slice(6).trim() : t.startsWith("data:") && r.push(t.slice(5).trim());
+	let i = r.join("\n");
+	if (i) try {
+		t(n, JSON.parse(i));
+	} catch {
+		t(n, { raw: i });
+	}
+}
+async function Ve(e, t, n, r) {
+	let i = await fetch(e, {
+		method: "POST",
+		credentials: "same-origin",
+		headers: Pe({ "Content-Type": "application/json" }),
+		body: JSON.stringify(t),
+		signal: r
+	});
+	if (!i.ok || !i.body) throw Fe(i.status), await Le(i);
+	let a = i.body.getReader(), o = new TextDecoder("utf-8"), s = "";
+	for (;;) {
+		let { value: e, done: t } = await a.read();
+		if (t) break;
+		s += o.decode(e, { stream: !0 }).replace(/\r\n/g, "\n");
+		let r = s.split("\n\n");
+		s = r.pop() || "";
+		for (let e of r) e.trim() && Be(e, n);
+	}
+	s.trim() && Be(s, n);
+}
+function He(e, t = "info") {
+	let n = document.getElementById("toast-container");
+	if (!n) return;
+	let r = {
+		ok: "✅",
+		warn: "⚠️",
+		error: "❌",
+		info: "ℹ️"
+	}, i = String(e || ""), a = /^[✅⚠️❌ℹ️🎉🔒🔓🔍🧹💾🚀⚡📋🤖🛡️📚]/.test(i.trim()), o = document.createElement("div");
+	o.className = `toast ${t}`, o.textContent = a ? i : `${r[t]} ${i}`, o.onclick = () => o.remove(), n.appendChild(o), window.setTimeout(() => o.remove(), 4500);
+}
+async function Ue(e, t = "Nội dung") {
+	try {
+		await navigator.clipboard.writeText(e), He(`Đã sao chép ${t}!`, "ok");
+	} catch {
+		let n = document.createElement("textarea");
+		n.value = e, document.body.appendChild(n), n.select(), document.execCommand("copy"), n.remove(), He(`Đã sao chép ${t}!`, "ok");
+	}
+}
+// src/components/ui.tsx
+function $({ tone: e = "info", compact: t = !1, children: n }) {
+	return /* @__PURE__ */ X("span", {
+		class: `chip chip-${e === "accent" ? "info u-chip-accent" : e}${t ? " chip-compact" : ""}`,
+		children: n
+	});
+}
+function We({ label: e, value: t, maxVal: n = 1, suffix: r = "" }) {
+	let i = Number(t), a = Number.isFinite(i), o = a ? Math.max(0, Math.min(100, i / n * 100)) : 0, s = o >= 75 ? "ok" : o >= 50 ? "warn" : "danger", c = a ? n === 1 ? `${(i * 100).toFixed(1)}%` : `${i.toFixed(2)}${r}` : "N/A", l = Math.round(o / 5) * 5;
+	return /* @__PURE__ */ X("div", {
+		class: "metric-card",
+		children: [
+			/* @__PURE__ */ X("div", {
+				class: "metric-label",
+				children: e
+			}),
+			/* @__PURE__ */ X("div", {
+				class: "metric-val",
+				children: c
+			}),
+			/* @__PURE__ */ X("div", {
+				class: "bar-track",
+				children: /* @__PURE__ */ X("div", { class: `bar-fill ${s} u-pct-${l}` })
+			})
+		]
+	});
+}
+function Ge({ icon: e = "✨", title: t, subtitle: n, action: r }) {
+	return /* @__PURE__ */ X("div", {
+		class: "u-empty-state",
+		children: [
+			/* @__PURE__ */ X("div", {
+				class: "u-empty-icon",
+				"aria-hidden": "true",
+				children: e
+			}),
+			/* @__PURE__ */ X("div", {
+				class: "u-empty-title",
+				children: t
+			}),
+			n && /* @__PURE__ */ X("p", {
+				class: "u-empty-sub",
+				children: n
+			}),
+			r && /* @__PURE__ */ X("div", {
+				class: "u-empty-actions",
+				children: r
+			})
+		]
+	});
+}
+function Ke(e) {
+	let t = [], n = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*|\[\d{1,2}\])/g, r = 0, i, a = 0;
+	for (; (i = n.exec(e)) !== null;) {
+		i.index > r && t.push(e.slice(r, i.index));
+		let n = i[0];
+		n.startsWith("`") && n.endsWith("`") ? t.push(/* @__PURE__ */ X("code", {
+			class: "md-inline-code",
+			children: n.slice(1, -1)
+		}, a++)) : n.startsWith("**") && n.endsWith("**") ? t.push(/* @__PURE__ */ X("strong", { children: n.slice(2, -2) }, a++)) : n.startsWith("*") && n.endsWith("*") ? t.push(/* @__PURE__ */ X("em", { children: n.slice(1, -1) }, a++)) : n.startsWith("[") && n.endsWith("]") ? t.push(/* @__PURE__ */ X("span", {
+			class: "cite-inline",
+			children: n
+		}, a++)) : t.push(n), r = i.index + n.length;
+	}
+	return r < e.length && t.push(e.slice(r)), t;
+}
+function qe(e) {
+	let t = e.replace(/\r\n/g, "\n").split("\n"), n = [], r = 0, i = 0;
+	for (; r < t.length;) {
+		let e = t[r], a = e.trim();
+		if (!a) {
+			r += 1;
+			continue;
+		}
+		if (a.startsWith("```")) {
+			let e = a.slice(3).trim() || "text", o = [];
+			for (r += 1; r < t.length && !t[r].trim().startsWith("```");) o.push(t[r]), r += 1;
+			r < t.length && (r += 1);
+			let s = o.join("\n");
+			n.push(/* @__PURE__ */ X("div", {
+				class: "md-code-wrap",
+				children: [/* @__PURE__ */ X("div", {
+					class: "md-code-head",
+					children: [/* @__PURE__ */ X("span", {
+						class: "md-code-lang",
+						children: e
+					}), /* @__PURE__ */ X("button", {
+						type: "button",
+						class: "btn-md-copy",
+						onClick: () => {
+							Ue(s, "Code");
+						},
+						children: "📋 Copy"
+					})]
+				}), /* @__PURE__ */ X("pre", {
+					class: "md-pre",
+					children: /* @__PURE__ */ X("code", { children: s })
+				})]
+			}, i++));
+			continue;
+		}
+		if (a.startsWith("|") && a.endsWith("|") && r + 1 < t.length && /^\|[\s:|-]+\|$/.test(t[r + 1].trim())) {
+			let e = a.slice(1, -1).split("|").map((e) => e.trim());
+			r += 2;
+			let o = [];
+			for (; r < t.length && t[r].trim().startsWith("|") && t[r].trim().endsWith("|");) o.push(t[r].trim().slice(1, -1).split("|").map((e) => e.trim())), r += 1;
+			n.push(/* @__PURE__ */ X("div", {
+				class: "md-table-wrap",
+				children: /* @__PURE__ */ X("table", { children: [/* @__PURE__ */ X("thead", { children: /* @__PURE__ */ X("tr", { children: e.map((e, t) => /* @__PURE__ */ X("th", { children: Ke(e) }, t)) }) }), /* @__PURE__ */ X("tbody", { children: o.map((e, t) => /* @__PURE__ */ X("tr", { children: e.map((e, t) => /* @__PURE__ */ X("td", { children: Ke(e) }, t)) }, t)) })] })
+			}, i++));
+			continue;
+		}
+		let o = a.match(/^(#{1,4})\s+(.+)$/);
+		if (o) {
+			let e = o[1].length, t = Ke(o[2]);
+			e === 1 ? n.push(/* @__PURE__ */ X("h2", {
+				class: "md-h",
+				children: t
+			}, i++)) : e === 2 ? n.push(/* @__PURE__ */ X("h3", {
+				class: "md-h",
+				children: t
+			}, i++)) : e === 3 ? n.push(/* @__PURE__ */ X("h4", {
+				class: "md-h",
+				children: t
+			}, i++)) : n.push(/* @__PURE__ */ X("h5", {
+				class: "md-h",
+				children: t
+			}, i++)), r += 1;
+		} else if (a.startsWith("> ")) n.push(/* @__PURE__ */ X("blockquote", {
+			class: "md-quote",
+			children: Ke(a.slice(2))
+		}, i++)), r += 1;
+		else if (/^[-*•]\s+/.test(a)) {
+			let e = [];
+			for (; r < t.length && /^[-*•]\s+/.test(t[r].trim());) e.push(t[r].trim().replace(/^[-*•]\s+/, "")), r += 1;
+			n.push(/* @__PURE__ */ X("ul", {
+				class: "md-list",
+				children: e.map((e, t) => /* @__PURE__ */ X("li", { children: Ke(e) }, t))
+			}, i++));
+		} else if (/^\d+\.\s+/.test(a)) {
+			let e = [];
+			for (; r < t.length && /^\d+\.\s+/.test(t[r].trim());) e.push(t[r].trim().replace(/^\d+\.\s+/, "")), r += 1;
+			n.push(/* @__PURE__ */ X("ol", {
+				class: "md-list",
+				children: e.map((e, t) => /* @__PURE__ */ X("li", { children: Ke(e) }, t))
+			}, i++));
+		} else n.push(/* @__PURE__ */ X("p", {
+			class: "md-p",
+			children: Ke(e)
+		}, i++)), r += 1;
+	}
+	return n;
+}
+function Je({ text: e, thinkingLabel: t = "🧠 Quá trình suy luận (<think>)" }) {
+	let n = String(e || ""), r = n.match(/<think>([\s\S]*?)(?:<\/think>|$)/i);
+	if (!r) return /* @__PURE__ */ X("div", {
+		class: "md-body",
+		"data-no-i18n": "1",
+		children: qe(n)
+	});
+	let i = r[1].trim(), a = n.replace(r[0], "").trim();
+	return /* @__PURE__ */ X("div", {
+		class: "md-body",
+		"data-no-i18n": "1",
+		children: [/* @__PURE__ */ X("details", {
+			class: "pg-think-box",
+			open: !0,
+			children: [/* @__PURE__ */ X("summary", { children: t }), /* @__PURE__ */ X("div", {
+				class: "pg-think-body",
+				children: qe(i)
+			})]
+		}), a && qe(a)]
+	});
+}
+function Ye({ citations: e, headerLabel: t = "📚 Nguồn trích dẫn" }) {
+	return !Array.isArray(e) || e.length === 0 ? null : /* @__PURE__ */ X("div", {
+		class: "citations-wrap",
+		"data-no-i18n": "1",
+		children: [/* @__PURE__ */ X("div", {
+			class: "citations-title",
+			children: [
+				t,
+				" (",
+				e.length,
+				")"
+			]
+		}), e.map((e, t) => {
+			let n = e.index ?? t + 1, r = e.doc_id || "document", i = [];
+			return e.page && i.push(`Trang ${e.page}`), e.has_table && i.push("📊 Bảng"), e.section_path && i.push(e.section_path), e.score != null && Number.isFinite(Number(e.score)) && i.push(`score ${Number(e.score).toFixed(3)}`), /* @__PURE__ */ X("details", {
+				class: "citation-card",
+				children: [/* @__PURE__ */ X("summary", { children: [
+					/* @__PURE__ */ X("span", {
+						class: "cite-badge",
+						children: [
+							"[",
+							n,
+							"]"
+						]
+					}),
+					/* @__PURE__ */ X("strong", { children: r }),
+					i.length > 0 && /* @__PURE__ */ X("span", {
+						class: "u-cite-meta",
+						children: i.join(" • ")
+					})
+				] }), /* @__PURE__ */ X("div", {
+					class: "citation-body",
+					children: e.text || e.snippet || ""
+				})]
+			}, t);
+		})]
+	});
+}
 // src/views/RagStudioView.tsx
-function We({ bridge: e = {} }) {
-	let { t } = Ue(), [n, r] = U("vaidb"), [i, a] = U(null), [o, s] = U("multilingual-e5-small-int8"), [c, l] = U(!1), [u, d] = U(!1), [f, p] = U("evonet_guide"), [m, h] = U(300), [g, _] = U("EvoNet-Studio là nền tảng LLMOps được phát triển trên framework vietnamese-ai v31.3.0. Hệ thống sử dụng KhoTriThucVAIDB hỗ trợ tìm kiếm lai HNSW và đánh giá RAGAS."), [v, y] = U("Sẵn sàng..."), [b, x] = U(!1), [C, w] = U(!1), T = G(null), [E, D] = U([]), [O, ee] = U(""), [k, A] = U(""), [te, j] = U([]), [M, N] = U(!1), [P, ne] = U("EvoNet-Studio sử dụng kho tri thức nào?"), [re, F] = U(3), [ie, ae] = U(!1), [I, oe] = U(null), [L, se] = U(null), [R, ce] = U([]), [le, ue] = U("mac_dinh"), [z, B] = U("Sẵn sàng xuất dữ liệu DPO từ các đánh giá 👍/👎 trong AI Workspace..."), [de, fe] = U("outputs/workspace_dpo_dataset.jsonl"), pe = G(null), V = ve((t, n = "info") => {
-		e.toast ? e.toast(t, n) : Ae(t, n);
-	}, [e]), H = ve(async () => {
+function Xe({ bridge: e = {} }) {
+	let { t } = Ee(), [n, r] = G("vaidb"), [i, a] = G(null), [o, s] = G("multilingual-e5-small-int8"), [c, l] = G(!1), [u, d] = G(!1), [f, p] = G("evonet_guide"), [m, h] = G(300), [g, _] = G("EvoNet-Studio là nền tảng LLMOps được phát triển trên framework vietnamese-ai v31.3.0. Hệ thống sử dụng KhoTriThucVAIDB hỗ trợ tìm kiếm lai HNSW và đánh giá RAGAS."), [v, y] = G("Sẵn sàng..."), [b, x] = G(!1), [C, w] = G(!1), T = q(null), [E, D] = G([]), [O, ee] = G(""), [k, A] = G(""), [j, M] = G([]), [N, P] = G(!1), [F, te] = G("EvoNet-Studio sử dụng kho tri thức nào?"), [ne, re] = G(3), [ie, ae] = G(!1), [I, oe] = G(null), [L, se] = G(null), [R, ce] = G([]), [le, z] = G("mac_dinh"), [ue, B] = G("Sẵn sàng xuất dữ liệu DPO từ các đánh giá 👍/👎 trong AI Workspace..."), [de, V] = G("outputs/workspace_dpo_dataset.jsonl"), fe = q(null), H = J((t, n = "info") => {
+		e.toast ? e.toast(t, n) : He(t, n);
+	}, [e]), U = J(async () => {
 		try {
 			let [e, t, n, r] = await Promise.all([
-				J("/api/rag/stats"),
-				J("/api/rag/documents"),
-				J("/api/rag/graph"),
-				J("/api/workspaces")
+				Z("/api/rag/stats"),
+				Z("/api/rag/documents"),
+				Z("/api/rag/graph"),
+				Z("/api/workspaces")
 			]);
 			y(JSON.stringify(e, null, 2)), e?.embedding_status && a(e.embedding_status), D(t.documents || []), se(n);
 			let i = r.workspaces || [];
-			ce(i), i.length > 0 && !i.some((e) => (e.ma_workspace || e.id) === le) && ue(i[0].ma_workspace || i[0].id || "mac_dinh");
+			ce(i), i.length > 0 && !i.some((e) => (e.ma_workspace || e.id) === le) && z(i[0].ma_workspace || i[0].id || "mac_dinh");
 		} catch (e) {
-			V(e instanceof Error ? e.message : String(e), "error");
+			H(e instanceof Error ? e.message : String(e), "error");
 		}
-	}, [V, le]);
-	ge(() => {
-		H();
-	}, [H]), ge(() => {
-		n === "graph-dpo" && L && pe.current && e.drawKnowledgeGraph && e.drawKnowledgeGraph(pe.current, L);
+	}, [H, le]);
+	me(() => {
+		U();
+	}, [U]), me(() => {
+		n === "graph-dpo" && L && fe.current && e.drawKnowledgeGraph && e.drawKnowledgeGraph(fe.current, L);
 	}, [
 		n,
 		L,
 		e
 	]);
-	let me = async () => {
+	let W = async () => {
 		l(!0);
 		try {
-			let e = await Y("/api/rag/embedding/setup", {
+			let e = await Q("/api/rag/embedding/setup", {
 				preset_or_path: o,
 				auto_reindex: !0
 			});
-			y(JSON.stringify(e, null, 2)), e.embedding_status && a(e.embedding_status), V(`Đã kích hoạt ONNX CPU Embedding (${o})!`, "ok"), await H();
+			y(JSON.stringify(e, null, 2)), e.embedding_status && a(e.embedding_status), H(`Đã kích hoạt ONNX CPU Embedding (${o})!`, "ok"), await U();
 		} catch (e) {
-			V(e instanceof Error ? e.message : String(e), "error");
+			H(e instanceof Error ? e.message : String(e), "error");
 		} finally {
 			l(!1);
 		}
-	}, he = async () => {
+	}, pe = async () => {
 		d(!0);
 		try {
-			let e = await Y("/api/rag/reindex", {});
-			y(JSON.stringify(e, null, 2)), e.embedding_status && a(e.embedding_status), V(`Đã Re-index ${e.reindexed_chunks ?? 0} chunks (${e.dim ?? "?"}d) & đồng bộ FTS5!`, "ok"), await H();
+			let e = await Q("/api/rag/reindex", {});
+			y(JSON.stringify(e, null, 2)), e.embedding_status && a(e.embedding_status), H(`Đã Re-index ${e.reindexed_chunks ?? 0} chunks (${e.dim ?? "?"}d) & đồng bộ FTS5!`, "ok"), await U();
 		} catch (e) {
-			V(e instanceof Error ? e.message : String(e), "error");
+			H(e instanceof Error ? e.message : String(e), "error");
 		} finally {
 			d(!1);
 		}
-	}, W = async () => {
+	}, K = async () => {
 		try {
-			let e = await Y("/api/rag/ingest-text", {
+			let e = await Q("/api/rag/ingest-text", {
 				doc_id: f.trim() || "evonet_doc",
 				text: g,
 				max_chars: Number(m) || 300
 			});
-			y(JSON.stringify(e, null, 2)), V(`Đã nạp ${e.chunks ?? 0} chunks vào .vaidb!`, "ok"), await H();
+			y(JSON.stringify(e, null, 2)), H(`Đã nạp ${e.chunks ?? 0} chunks vào .vaidb!`, "ok"), await U();
 		} catch (e) {
-			V(e instanceof Error ? e.message : String(e), "error");
+			H(e instanceof Error ? e.message : String(e), "error");
 		}
-	}, ye = async (e) => {
+	}, ge = async (e) => {
 		let t = Array.from(e);
 		if (t.length) {
 			w(!0);
@@ -1312,83 +1874,83 @@ function We({ bridge: e = {} }) {
 				for (let e of t) {
 					let t = new FormData();
 					t.append("file", e), t.append("chunk_size", String(Number(m) || 300));
-					let n = await Oe("/api/rag/upload", t);
-					y(JSON.stringify(n, null, 2)), V(`Đã nạp tệp ${e.name} (${n.format || "file"}${n.ocr_used ? " • OCR" : ""}, ${n.chunks ?? 0} chunks)!`, "ok");
+					let n = await ze("/api/rag/upload", t);
+					y(JSON.stringify(n, null, 2)), H(`Đã nạp tệp ${e.name} (${n.format || "file"}${n.ocr_used ? " • OCR" : ""}, ${n.chunks ?? 0} chunks)!`, "ok");
 				}
-				await H();
+				await U();
 			} catch (e) {
-				V(e instanceof Error ? e.message : String(e), "error");
+				H(e instanceof Error ? e.message : String(e), "error");
 			} finally {
 				w(!1), T.current && (T.current.value = "");
 			}
 		}
-	}, be = async () => {
+	}, _e = async () => {
 		try {
-			let e = await Y("/api/rag/build-hnsw", {});
-			y(JSON.stringify(e, null, 2)), V("Đã xây dựng chỉ mục HNSW bền vững!", "ok");
+			let e = await Q("/api/rag/build-hnsw", {});
+			y(JSON.stringify(e, null, 2)), H("Đã xây dựng chỉ mục HNSW bền vững!", "ok");
 		} catch (e) {
-			V(e instanceof Error ? e.message : String(e), "error");
+			H(e instanceof Error ? e.message : String(e), "error");
 		}
-	}, xe = async (e) => {
-		A(e), N(!0);
+	}, ve = async (e) => {
+		A(e), P(!0);
 		try {
-			let t = await J(`/api/rag/documents/${encodeURIComponent(e)}/chunks?limit=50`);
-			j(t.chunks || []);
+			let t = await Z(`/api/rag/documents/${encodeURIComponent(e)}/chunks?limit=50`);
+			M(t.chunks || []);
 		} catch (e) {
-			V(e instanceof Error ? e.message : String(e), "error");
+			H(e instanceof Error ? e.message : String(e), "error");
 		} finally {
-			N(!1);
+			P(!1);
 		}
-	}, Se = async (t) => {
+	}, ye = async (t) => {
 		if (!e.uiConfirm || await e.uiConfirm(`Xác nhận xóa tài liệu '${t}' cùng toàn bộ vector chunks khỏi .vaidb?`, { danger: !0 })) try {
-			let e = await De(`/api/rag/documents/${encodeURIComponent(t)}`);
-			V(`Đã xóa '${t}' (${e.deleted_chunks ?? 0} chunks)!`, "ok"), k === t && (A(""), j([])), await H();
+			let e = await Re(`/api/rag/documents/${encodeURIComponent(t)}`);
+			H(`Đã xóa '${t}' (${e.deleted_chunks ?? 0} chunks)!`, "ok"), k === t && (A(""), M([])), await U();
 		} catch (e) {
-			V(e instanceof Error ? e.message : String(e), "error");
+			H(e instanceof Error ? e.message : String(e), "error");
 		}
-	}, Ce = async () => {
+	}, be = async () => {
 		ae(!0);
 		try {
-			let e = await Y("/api/rag/query", {
-				question: P,
-				top_k: Number(re) || 3,
+			let e = await Q("/api/rag/query", {
+				question: F,
+				top_k: Number(ne) || 3,
 				evaluate_ragas: !0
 			});
 			oe(e);
 		} catch (e) {
-			V(e instanceof Error ? e.message : String(e), "error");
+			H(e instanceof Error ? e.message : String(e), "error");
 		} finally {
 			ae(!1);
 		}
-	}, we = () => {
+	}, xe = () => {
 		window.evoUI?.setPendingWorkspaceIntent({ enableRag: !0 }), e.navigate ? e.navigate("playground") : window.evoApp?.navigate && window.evoApp.navigate("playground");
-	}, Te = async () => {
+	}, Se = async () => {
 		try {
-			let e = await Y("/api/workspaces/export-dpo", { workspace_id: le || null });
-			B(JSON.stringify(e, null, 2)), e.duong_dan && fe(e.duong_dan), V("Đã xuất DPO dataset từ Workspace!", "ok");
+			let e = await Q("/api/workspaces/export-dpo", { workspace_id: le || null });
+			B(JSON.stringify(e, null, 2)), e.duong_dan && V(e.duong_dan), H("Đã xuất DPO dataset từ Workspace!", "ok");
 		} catch (e) {
-			V(e instanceof Error ? e.message : String(e), "error");
+			H(e instanceof Error ? e.message : String(e), "error");
 		}
-	}, K = _e(() => {
+	}, Ce = he(() => {
 		let e = O.trim().toLowerCase();
 		return e ? E.filter((t) => t.doc_id.toLowerCase().includes(e) || String(t.format || "").toLowerCase().includes(e)) : E;
-	}, [E, O]), Ee = _e(() => I ? Array.isArray(I.citations) && I.citations.length > 0 ? I.citations : (I.sources || []).map((e, t) => ({
+	}, [E, O]), we = he(() => I ? Array.isArray(I.citations) && I.citations.length > 0 ? I.citations : (I.sources || []).map((e, t) => ({
 		index: t + 1,
 		doc_id: e.metadata?.ma_tai_lieu || e.metadata?.filename || e.ma || `chunk_${t + 1}`,
 		page: e.metadata?.page,
 		score: e.diem,
 		text: e.metadata?.noi_dung || e.noi_dung || e.text || ""
-	})) : [], [I]), q = i?.mode === "dense", X = I?.ragas || {};
-	return /* @__PURE__ */ Z("div", {
+	})) : [], [I]), Te = i?.mode === "dense", Y = I?.ragas || {};
+	return /* @__PURE__ */ X("div", {
 		class: "u-rag-root",
 		"data-preact-root": "1",
 		children: [
-			/* @__PURE__ */ Z("div", {
+			/* @__PURE__ */ X("div", {
 				class: "u-rag-toprow",
-				children: [/* @__PURE__ */ Z("div", {
+				children: [/* @__PURE__ */ X("div", {
 					class: "subtabs",
 					role: "tablist",
-					children: [/* @__PURE__ */ Z("button", {
+					children: [/* @__PURE__ */ X("button", {
 						type: "button",
 						role: "tab",
 						"aria-selected": n === "vaidb" ? "true" : "false",
@@ -1397,7 +1959,7 @@ function We({ bridge: e = {} }) {
 						"data-sub": "vaidb",
 						onClick: () => r("vaidb"),
 						children: t("rag.tab.kb")
-					}), /* @__PURE__ */ Z("button", {
+					}), /* @__PURE__ */ X("button", {
 						type: "button",
 						role: "tab",
 						"aria-selected": n === "graph-dpo" ? "true" : "false",
@@ -1407,119 +1969,119 @@ function We({ bridge: e = {} }) {
 						onClick: () => r("graph-dpo"),
 						children: t("rag.tab.graph")
 					})]
-				}), /* @__PURE__ */ Z("button", {
+				}), /* @__PURE__ */ X("button", {
 					type: "button",
 					class: "btn btn-sm btn-ok",
 					id: "btn-rag-open-workspace",
-					onClick: we,
+					onClick: xe,
 					children: t("rag.open_workspace")
 				})]
 			}),
-			/* @__PURE__ */ Z("div", {
+			/* @__PURE__ */ X("div", {
 				class: `subpanel${n === "vaidb" ? " active" : ""}`,
 				id: "sub-vaidb",
 				role: "tabpanel",
 				"aria-hidden": n === "vaidb" ? "false" : "true",
 				children: [
-					/* @__PURE__ */ Z("div", {
+					/* @__PURE__ */ X("div", {
 						class: "card u-rag-engine-card",
 						id: "rag-embed-card",
 						children: [
-							/* @__PURE__ */ Z("div", {
+							/* @__PURE__ */ X("div", {
 								class: "u-card-head",
-								children: [/* @__PURE__ */ Z("h3", { children: t("rag.engine_title") }), /* @__PURE__ */ Z("div", {
+								children: [/* @__PURE__ */ X("h3", { children: t("rag.engine_title") }), /* @__PURE__ */ X("div", {
 									class: "u-badge-row",
 									id: "rag-embed-badges",
-									children: i ? /* @__PURE__ */ Z(S, { children: [
-										/* @__PURE__ */ Z(Q, {
-											tone: q ? "ok" : "warn",
-											children: q ? `🧠 ${i.provider || "dense"}: ${i.model_id || i.backend || "dense"} (${i.dim ?? "?"}d)` : `⚠️ Hash Fallback (${i.dim ?? 384}d)`
+									children: i ? /* @__PURE__ */ X(S, { children: [
+										/* @__PURE__ */ X($, {
+											tone: Te ? "ok" : "warn",
+											children: Te ? `🧠 ${i.provider || "dense"}: ${i.model_id || i.backend || "dense"} (${i.dim ?? "?"}d)` : `⚠️ Hash Fallback (${i.dim ?? 384}d)`
 										}),
-										/* @__PURE__ */ Z(Q, {
+										/* @__PURE__ */ X($, {
 											tone: i.fts5_enabled ? "info" : "warn",
 											children: i.fts5_enabled ? `⚡ SQLite FTS5 BM25 (${i.fts5_chunk_count ?? 0} chunks)` : "BM25 Fallback"
 										}),
-										/* @__PURE__ */ Z(Q, {
+										/* @__PURE__ */ X($, {
 											tone: "info",
 											children: "📑 Table-Aware"
 										}),
-										i.reindex_required && /* @__PURE__ */ Z(Q, {
+										i.reindex_required && /* @__PURE__ */ X($, {
 											tone: "danger",
 											children: "🔄 Cần Re-index"
 										})
-									] }) : /* @__PURE__ */ Z(Q, {
+									] }) : /* @__PURE__ */ X($, {
 										tone: "info",
 										children: "⏳ Checking..."
 									})
 								})]
 							}),
-							/* @__PURE__ */ Z("p", {
+							/* @__PURE__ */ X("p", {
 								class: "subtitle u-rag-embed-msg",
 								id: "rag-embed-msg",
 								children: i?.warning ? i.warning : i ? `Đang chạy nhúng ngữ nghĩa thực (${i.backend || i.model_id}, ${i.dim} chiều) kết hợp SQLite FTS5 BM25 không giới hạn số chunk & Table-Aware Chunking.` : "Đang kiểm tra trạng thái bộ nhúng..."
 							}),
-							/* @__PURE__ */ Z("div", {
+							/* @__PURE__ */ X("div", {
 								class: "u-rag-engine-controls",
 								children: [
-									/* @__PURE__ */ Z("div", { children: [/* @__PURE__ */ Z("label", {
+									/* @__PURE__ */ X("div", { children: [/* @__PURE__ */ X("label", {
 										for: "rag-onnx-preset",
 										children: "Mô hình ONNX CPU INT8 (Không cần GPU/PyTorch)"
-									}), /* @__PURE__ */ Z("select", {
+									}), /* @__PURE__ */ X("select", {
 										id: "rag-onnx-preset",
 										value: o,
 										onChange: (e) => s(e.currentTarget.value),
 										children: [
-											/* @__PURE__ */ Z("option", {
+											/* @__PURE__ */ X("option", {
 												value: "multilingual-e5-small-int8",
 												children: "Multilingual E5-Small INT8 (384d • ~129MB • Khuyến nghị VN)"
 											}),
-											/* @__PURE__ */ Z("option", {
+											/* @__PURE__ */ X("option", {
 												value: "minilm-l12-v2-int8",
 												children: "Multilingual MiniLM-L12-v2 INT8 (384d • ~129MB)"
 											}),
-											/* @__PURE__ */ Z("option", {
+											/* @__PURE__ */ X("option", {
 												value: "bge-m3-int8",
 												children: "BAAI BGE-M3 INT8 (1024d • ~558MB • Chính xác cao)"
 											})
 										]
 									})] }),
-									/* @__PURE__ */ Z("button", {
+									/* @__PURE__ */ X("button", {
 										type: "button",
 										class: "btn btn-ok",
 										id: "btn-rag-onnx-setup",
 										disabled: c,
-										onClick: () => void me(),
+										onClick: () => void W(),
 										children: c ? "⏳ Đang tải & nạp ONNX CPU..." : t("rag.onnx_setup")
 									}),
-									/* @__PURE__ */ Z("button", {
+									/* @__PURE__ */ X("button", {
 										type: "button",
 										class: `btn ${i?.reindex_required ? "btn-ok" : "btn-outline"}`,
 										id: "btn-rag-reindex",
 										disabled: u,
-										onClick: () => void he(),
+										onClick: () => void pe(),
 										children: u ? "⏳ Đang Re-index..." : t("rag.reindex")
 									})
 								]
 							})
 						]
 					}),
-					/* @__PURE__ */ Z("div", {
+					/* @__PURE__ */ X("div", {
 						class: "grid-2 u-rag-main-grid",
-						children: [/* @__PURE__ */ Z("div", {
+						children: [/* @__PURE__ */ X("div", {
 							class: "card",
 							children: [
-								/* @__PURE__ */ Z("h3", { children: t("rag.ingest_title") }),
-								/* @__PURE__ */ Z("div", {
+								/* @__PURE__ */ X("h3", { children: t("rag.ingest_title") }),
+								/* @__PURE__ */ X("div", {
 									class: `u-dropzone${b ? " is-dragging" : ""}`,
 									onDragOver: (e) => {
 										e.preventDefault(), x(!0);
 									},
 									onDragLeave: () => x(!1),
 									onDrop: (e) => {
-										e.preventDefault(), x(!1), e.dataTransfer?.files?.length && ye(e.dataTransfer.files);
+										e.preventDefault(), x(!1), e.dataTransfer?.files?.length && ge(e.dataTransfer.files);
 									},
 									onClick: () => T.current?.click(),
-									children: [/* @__PURE__ */ Z("input", {
+									children: [/* @__PURE__ */ X("input", {
 										ref: T,
 										type: "file",
 										id: "rag-file",
@@ -1528,27 +2090,27 @@ function We({ bridge: e = {} }) {
 										accept: ".pdf,.docx,.xlsx,.pptx,.csv,.tsv,.txt,.md,.json,.jsonl,.png,.jpg,.jpeg,.webp",
 										onChange: (e) => {
 											let t = e.currentTarget.files;
-											t && t.length && ye(t);
+											t && t.length && ge(t);
 										}
-									}), /* @__PURE__ */ Z("div", {
+									}), /* @__PURE__ */ X("div", {
 										class: "u-dropzone-text",
 										children: C ? "⏳ Đang trích xuất & lập chỉ mục..." : t("rag.dropzone")
 									})]
 								}),
-								/* @__PURE__ */ Z("div", {
+								/* @__PURE__ */ X("div", {
 									class: "form-row u-mt-sm",
-									children: [/* @__PURE__ */ Z("div", { children: [/* @__PURE__ */ Z("label", {
+									children: [/* @__PURE__ */ X("div", { children: [/* @__PURE__ */ X("label", {
 										for: "rag-doc-id",
 										children: "Mã tài liệu"
-									}), /* @__PURE__ */ Z("input", {
+									}), /* @__PURE__ */ X("input", {
 										type: "text",
 										id: "rag-doc-id",
 										value: f,
 										onInput: (e) => p(e.currentTarget.value)
-									})] }), /* @__PURE__ */ Z("div", { children: [/* @__PURE__ */ Z("label", {
+									})] }), /* @__PURE__ */ X("div", { children: [/* @__PURE__ */ X("label", {
 										for: "rag-chunk",
 										children: "Chunk Size"
-									}), /* @__PURE__ */ Z("input", {
+									}), /* @__PURE__ */ X("input", {
 										type: "number",
 										id: "rag-chunk",
 										min: 50,
@@ -1557,77 +2119,77 @@ function We({ bridge: e = {} }) {
 										onInput: (e) => h(Number(e.currentTarget.value) || 300)
 									})] })]
 								}),
-								/* @__PURE__ */ Z("div", {
+								/* @__PURE__ */ X("div", {
 									class: "field",
-									children: [/* @__PURE__ */ Z("label", {
+									children: [/* @__PURE__ */ X("label", {
 										for: "rag-text",
 										children: "Hoặc dán văn bản trực tiếp"
-									}), /* @__PURE__ */ Z("textarea", {
+									}), /* @__PURE__ */ X("textarea", {
 										id: "rag-text",
 										rows: 3,
 										value: g,
 										onInput: (e) => _(e.currentTarget.value)
 									})]
 								}),
-								/* @__PURE__ */ Z("div", {
+								/* @__PURE__ */ X("div", {
 									class: "btn-row",
 									children: [
-										/* @__PURE__ */ Z("button", {
+										/* @__PURE__ */ X("button", {
 											type: "button",
 											class: "btn btn-ok",
 											id: "btn-rag-ingest",
-											onClick: () => void W(),
+											onClick: () => void K(),
 											children: t("rag.btn_ingest")
 										}),
-										/* @__PURE__ */ Z("button", {
+										/* @__PURE__ */ X("button", {
 											type: "button",
 											class: "btn btn-outline",
 											id: "btn-rag-hnsw",
-											onClick: () => void be(),
+											onClick: () => void _e(),
 											children: t("rag.btn_hnsw")
 										}),
-										/* @__PURE__ */ Z("button", {
+										/* @__PURE__ */ X("button", {
 											type: "button",
 											class: "btn btn-outline",
 											id: "btn-rag-stats",
-											onClick: () => void H(),
+											onClick: () => void U(),
 											children: "📊 Refresh"
 										})
 									]
 								}),
-								/* @__PURE__ */ Z("details", {
+								/* @__PURE__ */ X("details", {
 									class: "raw-json u-mt-sm",
-									children: [/* @__PURE__ */ Z("summary", { children: "Xem log trạng thái kho .vaidb" }), /* @__PURE__ */ Z("div", {
+									children: [/* @__PURE__ */ X("summary", { children: "Xem log trạng thái kho .vaidb" }), /* @__PURE__ */ X("div", {
 										class: "console u-console-sm",
 										id: "rag-status",
 										children: v
 									})]
 								})
 							]
-						}), /* @__PURE__ */ Z("div", {
+						}), /* @__PURE__ */ X("div", {
 							class: "card",
 							children: [
-								/* @__PURE__ */ Z("div", {
+								/* @__PURE__ */ X("div", {
 									class: "u-card-head",
-									children: [/* @__PURE__ */ Z("h3", { children: [
+									children: [/* @__PURE__ */ X("h3", { children: [
 										t("rag.docs_title"),
 										" ",
-										/* @__PURE__ */ Z(Q, {
+										/* @__PURE__ */ X($, {
 											tone: "info",
 											compact: !0,
 											children: E.length
 										})
-									] }), /* @__PURE__ */ Z("button", {
+									] }), /* @__PURE__ */ X("button", {
 										type: "button",
 										class: "btn btn-sm btn-outline",
 										id: "btn-rag-docs-refresh",
-										onClick: () => void H(),
+										onClick: () => void U(),
 										children: "🔄"
 									})]
 								}),
-								/* @__PURE__ */ Z("div", {
+								/* @__PURE__ */ X("div", {
 									class: "field u-mb-sm",
-									children: /* @__PURE__ */ Z("input", {
+									children: /* @__PURE__ */ X("input", {
 										type: "search",
 										id: "rag-docs-search",
 										placeholder: t("rag.docs_filter"),
@@ -1635,61 +2197,61 @@ function We({ bridge: e = {} }) {
 										onInput: (e) => ee(e.currentTarget.value)
 									})
 								}),
-								/* @__PURE__ */ Z("div", {
+								/* @__PURE__ */ X("div", {
 									class: "table-wrap u-table-scroll",
-									children: /* @__PURE__ */ Z("table", { children: [/* @__PURE__ */ Z("thead", { children: /* @__PURE__ */ Z("tr", { children: [
-										/* @__PURE__ */ Z("th", { children: "Mã tài liệu / Tệp" }),
-										/* @__PURE__ */ Z("th", { children: "Định dạng" }),
-										/* @__PURE__ */ Z("th", { children: "Chunks" }),
-										/* @__PURE__ */ Z("th", { children: "Size" }),
-										/* @__PURE__ */ Z("th", {
+									children: /* @__PURE__ */ X("table", { children: [/* @__PURE__ */ X("thead", { children: /* @__PURE__ */ X("tr", { children: [
+										/* @__PURE__ */ X("th", { children: "Mã tài liệu / Tệp" }),
+										/* @__PURE__ */ X("th", { children: "Định dạng" }),
+										/* @__PURE__ */ X("th", { children: "Chunks" }),
+										/* @__PURE__ */ X("th", { children: "Size" }),
+										/* @__PURE__ */ X("th", {
 											class: "u-ta-right",
 											children: "Thao tác"
 										})
-									] }) }), /* @__PURE__ */ Z("tbody", {
+									] }) }), /* @__PURE__ */ X("tbody", {
 										id: "rag-docs-tbody",
-										children: K.length === 0 ? /* @__PURE__ */ Z("tr", { children: /* @__PURE__ */ Z("td", {
+										children: Ce.length === 0 ? /* @__PURE__ */ X("tr", { children: /* @__PURE__ */ X("td", {
 											colSpan: 5,
 											class: "u-table-empty",
 											children: "Chưa có tài liệu nào khớp bộ lọc. Hãy kéo-thả tệp hoặc nạp văn bản ở bên trái."
-										}) }) : K.map((e) => {
+										}) }) : Ce.map((e) => {
 											let t = e.size_bytes ? `${Math.max(1, Math.round(e.size_bytes / 1024))} KB` : "-";
-											return /* @__PURE__ */ Z("tr", {
+											return /* @__PURE__ */ X("tr", {
 												class: k === e.doc_id ? "u-row-selected" : "",
 												children: [
-													/* @__PURE__ */ Z("td", { children: /* @__PURE__ */ Z("code", { children: e.doc_id }) }),
-													/* @__PURE__ */ Z("td", { children: [
-														/* @__PURE__ */ Z(Q, {
+													/* @__PURE__ */ X("td", { children: /* @__PURE__ */ X("code", { children: e.doc_id }) }),
+													/* @__PURE__ */ X("td", { children: [
+														/* @__PURE__ */ X($, {
 															tone: "info",
 															compact: !0,
 															children: String(e.format || "text").toUpperCase()
 														}),
 														" ",
-														e.ocr_used && /* @__PURE__ */ Z(Q, {
+														e.ocr_used && /* @__PURE__ */ X($, {
 															tone: "warn",
 															compact: !0,
 															children: "OCR"
 														})
 													] }),
-													/* @__PURE__ */ Z("td", { children: /* @__PURE__ */ Z("strong", { children: e.chunks }) }),
-													/* @__PURE__ */ Z("td", { children: /* @__PURE__ */ Z("small", {
+													/* @__PURE__ */ X("td", { children: /* @__PURE__ */ X("strong", { children: e.chunks }) }),
+													/* @__PURE__ */ X("td", { children: /* @__PURE__ */ X("small", {
 														class: "u-muted",
 														children: t
 													}) }),
-													/* @__PURE__ */ Z("td", {
+													/* @__PURE__ */ X("td", {
 														class: "u-ta-right u-nowrap",
 														children: [
-															/* @__PURE__ */ Z("button", {
+															/* @__PURE__ */ X("button", {
 																type: "button",
 																class: "btn btn-sm btn-outline",
-																onClick: () => void xe(e.doc_id),
+																onClick: () => void ve(e.doc_id),
 																children: "👁️ Chunks"
 															}),
 															" ",
-															/* @__PURE__ */ Z("button", {
+															/* @__PURE__ */ X("button", {
 																type: "button",
 																class: "btn btn-sm btn-danger",
-																onClick: () => void Se(e.doc_id),
+																onClick: () => void ye(e.doc_id),
 																children: "🗑️"
 															})
 														]
@@ -1699,70 +2261,70 @@ function We({ bridge: e = {} }) {
 										})
 									})] })
 								}),
-								k && /* @__PURE__ */ Z("div", {
+								k && /* @__PURE__ */ X("div", {
 									class: "u-chunk-inspector",
 									id: "rag-chunks-viewer",
-									children: [/* @__PURE__ */ Z("div", {
+									children: [/* @__PURE__ */ X("div", {
 										class: "u-card-head",
-										children: [/* @__PURE__ */ Z("strong", {
+										children: [/* @__PURE__ */ X("strong", {
 											id: "rag-chunks-title",
 											class: "u-accent-text",
 											children: [
 												"👁️ Chunks: ",
 												k,
 												" (",
-												te.length,
+												j.length,
 												")"
 											]
-										}), /* @__PURE__ */ Z("button", {
+										}), /* @__PURE__ */ X("button", {
 											type: "button",
 											class: "btn btn-sm btn-outline",
 											id: "btn-rag-chunks-close",
 											onClick: () => {
-												A(""), j([]);
+												A(""), M([]);
 											},
 											children: "✕"
 										})]
-									}), /* @__PURE__ */ Z("div", {
+									}), /* @__PURE__ */ X("div", {
 										class: "u-chunk-list",
 										id: "rag-chunks-body",
 										"data-no-i18n": "1",
-										children: M ? /* @__PURE__ */ Z("div", {
+										children: N ? /* @__PURE__ */ X("div", {
 											class: "subtitle",
 											children: "⏳ Đang tải chunks..."
-										}) : te.length === 0 ? /* @__PURE__ */ Z("div", {
+										}) : j.length === 0 ? /* @__PURE__ */ X("div", {
 											class: "subtitle",
 											children: "(Không có chunk)"
-										}) : te.map((e) => /* @__PURE__ */ Z("div", {
+										}) : j.map((e) => /* @__PURE__ */ X("div", {
 											class: "u-chunk-card",
-											children: [/* @__PURE__ */ Z("div", {
+											children: [/* @__PURE__ */ X("div", {
 												class: "u-chunk-meta",
 												children: [
-													/* @__PURE__ */ Z(Q, {
+													/* @__PURE__ */ X($, {
 														tone: "info",
 														compact: !0,
 														children: ["#", e.index]
 													}),
-													e.page && /* @__PURE__ */ Z(Q, {
+													e.page && /* @__PURE__ */ X($, {
 														tone: "ok",
 														compact: !0,
 														children: ["Trang ", e.page]
 													}),
-													e.has_table && /* @__PURE__ */ Z(Q, {
+													e.has_table && /* @__PURE__ */ X($, {
 														tone: "warn",
 														compact: !0,
 														children: "📊 Bảng"
 													}),
-													e.section_path && /* @__PURE__ */ Z("span", {
+													e.section_path && /* @__PURE__ */ X("span", {
 														class: "u-chunk-sec",
 														children: ["Mục: ", e.section_path]
 													}),
-													/* @__PURE__ */ Z("span", {
+													/* @__PURE__ */ X("span", {
 														class: "u-muted u-ml-auto",
 														children: [e.char_count, " ký tự"]
 													})
 												]
-											}), /* @__PURE__ */ Z("pre", {
+											}), /* @__PURE__ */ X("pre", {
 												class: "u-chunk-text",
 												children: e.text
 											})]
@@ -1772,64 +2334,64 @@ function We({ bridge: e = {} }) {
 							]
 						})]
 					}),
-					/* @__PURE__ */ Z("div", {
+					/* @__PURE__ */ X("div", {
 						class: "card",
 						children: [
-							/* @__PURE__ */ Z("h3", { children: t("rag.ask_title") }),
-							/* @__PURE__ */ Z("div", {
+							/* @__PURE__ */ X("h3", { children: t("rag.ask_title") }),
+							/* @__PURE__ */ X("div", {
 								class: "u-rag-ask-row",
 								children: [
-									/* @__PURE__ */ Z("div", { children: [/* @__PURE__ */ Z("label", {
+									/* @__PURE__ */ X("div", { children: [/* @__PURE__ */ X("label", {
 										for: "rag-q",
 										children: "Câu hỏi kiểm thử kho tài liệu"
-									}), /* @__PURE__ */ Z("input", {
+									}), /* @__PURE__ */ X("input", {
 										type: "text",
 										id: "rag-q",
-										value: P,
-										onInput: (e) => ne(e.currentTarget.value),
+										value: F,
+										onInput: (e) => te(e.currentTarget.value),
 										onKeyDown: (e) => {
-											e.key === "Enter" && Ce();
+											e.key === "Enter" && be();
 										}
 									})] }),
-									/* @__PURE__ */ Z("div", { children: [/* @__PURE__ */ Z("label", {
+									/* @__PURE__ */ X("div", { children: [/* @__PURE__ */ X("label", {
 										for: "rag-topk",
 										children: "Top-K"
-									}), /* @__PURE__ */ Z("input", {
+									}), /* @__PURE__ */ X("input", {
 										type: "number",
 										id: "rag-topk",
 										min: 1,
 										max: 10,
-										value: re,
-										onInput: (e) => F(Number(e.currentTarget.value) || 3)
+										value: ne,
+										onInput: (e) => re(Number(e.currentTarget.value) || 3)
 									})] }),
-									/* @__PURE__ */ Z("button", {
+									/* @__PURE__ */ X("button", {
 										type: "button",
 										class: "btn btn-ok",
 										id: "btn-rag-ask",
 										disabled: ie,
-										onClick: () => void Ce(),
+										onClick: () => void be(),
 										children: ie ? "⏳..." : t("rag.btn_ask")
 									})
 								]
 							}),
-							/* @__PURE__ */ Z("div", {
+							/* @__PURE__ */ X("div", {
 								id: "rag-visual",
 								class: "u-mt-md",
-								children: I && /* @__PURE__ */ Z(S, { children: [
-									/* @__PURE__ */ Z("div", {
+								children: I && /* @__PURE__ */ X(S, { children: [
+									/* @__PURE__ */ X("div", {
 										class: "surface-box u-mb-md",
-										children: [/* @__PURE__ */ Z("div", {
+										children: [/* @__PURE__ */ X("div", {
 											class: "u-badge-row u-mb-sm",
 											children: [
-												I.embedding_status?.mode === "dense" && /* @__PURE__ */ Z(Q, {
+												I.embedding_status?.mode === "dense" && /* @__PURE__ */ X($, {
 													tone: "ok",
 													children: ["🧠 ", I.embedding_status.model_id || I.embedding_status.backend]
 												}),
-												I.lexical_engine === "sqlite_fts5_bm25" && /* @__PURE__ */ Z(Q, {
+												I.lexical_engine === "sqlite_fts5_bm25" && /* @__PURE__ */ X($, {
 													tone: "info",
 													children: "⚡ Hybrid RRF + SQLite FTS5"
 												}),
-												I.citation_verification && /* @__PURE__ */ Z(Q, {
+												I.citation_verification && /* @__PURE__ */ X($, {
 													tone: I.citation_verification.citation_status === "verified" ? "ok" : I.citation_verification.citation_status === "partial" ? "warn" : "danger",
 													children: [
 														"🔍 Trích dẫn: ",
@@ -1839,7 +2401,7 @@ function We({ bridge: e = {} }) {
 														"%)"
 													]
 												}),
-												Array.isArray(I.graph_context) && I.graph_context.length > 0 && /* @__PURE__ */ Z(Q, {
+												Array.isArray(I.graph_context) && I.graph_context.length > 0 && /* @__PURE__ */ X($, {
 													tone: "info",
 													children: [
 														"🕸️ GraphRAG: ",
@@ -1848,45 +2410,45 @@ function We({ bridge: e = {} }) {
 													]
 												})
 											]
-										}), /* @__PURE__ */ Z(Le, {
+										}), /* @__PURE__ */ X(Je, {
 											text: I.answer || "Không có phản hồi.",
 											thinkingLabel: t("rag.thinking")
 										})]
 									}),
-									/* @__PURE__ */ Z("div", {
+									/* @__PURE__ */ X("div", {
 										class: "metric-grid",
 										children: [
-											/* @__PURE__ */ Z(Ne, {
+											/* @__PURE__ */ X(We, {
 												label: "Tổng điểm RAGAS",
-												value: X.diem_ragas ?? X.ragas_score
+												value: Y.diem_ragas ?? Y.ragas_score
 											}),
-											/* @__PURE__ */ Z(Ne, {
+											/* @__PURE__ */ X(We, {
 												label: "Faithfulness",
-												value: X.do_trung_thuc ?? X.faithfulness
+												value: Y.do_trung_thuc ?? Y.faithfulness
 											}),
-											/* @__PURE__ */ Z(Ne, {
+											/* @__PURE__ */ X(We, {
 												label: "Answer Relevancy",
-												value: X.do_lien_quan_tra_loi ?? X.answer_relevancy
+												value: Y.do_lien_quan_tra_loi ?? Y.answer_relevancy
 											}),
-											/* @__PURE__ */ Z(Ne, {
+											/* @__PURE__ */ X(We, {
 												label: "Context Precision",
-												value: X.do_chinh_xac_ngu_canh ?? X.context_precision
+												value: Y.do_chinh_xac_ngu_canh ?? Y.context_precision
 											}),
-											/* @__PURE__ */ Z(Ne, {
+											/* @__PURE__ */ X(We, {
 												label: "Context Recall",
-												value: X.do_phu_ngu_canh ?? X.context_recall
+												value: Y.do_phu_ngu_canh ?? Y.context_recall
 											})
 										]
 									}),
-									/* @__PURE__ */ Z(Re, {
-										citations: Ee,
+									/* @__PURE__ */ X(Ye, {
+										citations: we,
 										headerLabel: t("rag.citations_header")
 									})
 								] })
 							}),
-							/* @__PURE__ */ Z("details", {
+							/* @__PURE__ */ X("details", {
 								class: "raw-json u-mt-sm",
-								children: [/* @__PURE__ */ Z("summary", { children: "Xem Raw JSON phản hồi RAG & RAGAS" }), /* @__PURE__ */ Z("div", {
+								children: [/* @__PURE__ */ X("summary", { children: "Xem Raw JSON phản hồi RAG & RAGAS" }), /* @__PURE__ */ X("div", {
 									class: "console u-console-sm",
 									id: "rag-answer",
 									children: I ? JSON.stringify(I, null, 2) : "Kết quả trả lời, nguồn trích dẫn và điểm RAGAS sẽ xuất hiện tại đây..."
@@ -1896,66 +2458,66 @@ function We({ bridge: e = {} }) {
 					})
 				]
 			}),
-			/* @__PURE__ */ Z("div", {
+			/* @__PURE__ */ X("div", {
 				class: `subpanel${n === "graph-dpo" ? " active" : ""}`,
 				id: "sub-graph-dpo",
 				role: "tabpanel",
 				"aria-hidden": n === "graph-dpo" ? "false" : "true",
-				children: /* @__PURE__ */ Z("div", {
+				children: /* @__PURE__ */ X("div", {
 					class: "grid-2",
-					children: [/* @__PURE__ */ Z("div", {
+					children: [/* @__PURE__ */ X("div", {
 						class: "card",
-						children: [/* @__PURE__ */ Z("div", {
+						children: [/* @__PURE__ */ X("div", {
 							class: "u-card-head",
-							children: [/* @__PURE__ */ Z("h3", { children: "🕸️ Đồ thị Tri thức Thực (GraphExtractor + NetworkXStore)" }), /* @__PURE__ */ Z("button", {
+							children: [/* @__PURE__ */ X("h3", { children: "🕸️ Đồ thị Tri thức Thực (GraphExtractor + NetworkXStore)" }), /* @__PURE__ */ X("button", {
 								type: "button",
 								class: "btn btn-sm btn-outline",
 								id: "btn-reload-graph",
-								onClick: () => void H(),
+								onClick: () => void U(),
 								children: "🔄 Vẽ lại"
 							})]
-						}), /* @__PURE__ */ Z("canvas", {
-							ref: pe,
+						}), /* @__PURE__ */ X("canvas", {
+							ref: fe,
 							id: "rag-graph-canvas",
 							class: "chart-canvas",
 							width: 560,
 							height: 310
 						})]
-					}), /* @__PURE__ */ Z("div", {
+					}), /* @__PURE__ */ X("div", {
 						class: "card",
 						children: [
-							/* @__PURE__ */ Z("h3", { children: "📦 Xuất DPO Dataset từ AI Workspace (SQLite)" }),
-							/* @__PURE__ */ Z("p", {
+							/* @__PURE__ */ X("h3", { children: "📦 Xuất DPO Dataset từ AI Workspace (SQLite)" }),
+							/* @__PURE__ */ X("p", {
 								class: "subtitle u-mb-md",
 								children: [
 									"Toàn bộ cuộc trò chuyện Workspace & đánh giá 👍/👎/✏️ Sửa đã được hợp nhất về ",
-									/* @__PURE__ */ Z("strong", { children: "AI Workspace" }),
+									/* @__PURE__ */ X("strong", { children: "AI Workspace" }),
 									" để tránh trùng lặp giao diện. Bạn có thể xuất dữ liệu DPO trực tiếp tại đây hoặc ngay trong thanh bên của AI Workspace."
 								]
 							}),
-							R.length === 0 ? /* @__PURE__ */ Z(Pe, {
+							R.length === 0 ? /* @__PURE__ */ X(Ge, {
 								icon: "🗂️",
 								title: "Chưa có Workspace SQLite",
 								subtitle: "Mở AI Workspace → chế độ Workspace DPO để tạo phiên hỏi đáp có lưu đánh giá.",
-								action: /* @__PURE__ */ Z("button", {
+								action: /* @__PURE__ */ X("button", {
 									type: "button",
 									class: "btn btn-ok btn-sm",
-									onClick: we,
+									onClick: xe,
 									children: t("rag.open_workspace")
 								})
-							}) : /* @__PURE__ */ Z(S, { children: [
-								/* @__PURE__ */ Z("div", {
+							}) : /* @__PURE__ */ X(S, { children: [
+								/* @__PURE__ */ X("div", {
 									class: "field",
-									children: [/* @__PURE__ */ Z("label", {
+									children: [/* @__PURE__ */ X("label", {
 										for: "rag-dpo-ws",
 										children: "Chọn Workspace nguồn"
-									}), /* @__PURE__ */ Z("select", {
+									}), /* @__PURE__ */ X("select", {
 										id: "rag-dpo-ws",
 										value: le,
-										onChange: (e) => ue(e.currentTarget.value),
+										onChange: (e) => z(e.currentTarget.value),
 										children: R.map((e) => {
 											let t = e.ma_workspace || e.id || "mac_dinh";
-											return /* @__PURE__ */ Z("option", {
+											return /* @__PURE__ */ X("option", {
 												value: t,
 												children: [
 													e.ten || e.name || t,
@@ -1967,32 +2529,32 @@ function We({ bridge: e = {} }) {
 										})
 									})]
 								}),
-								/* @__PURE__ */ Z("div", {
+								/* @__PURE__ */ X("div", {
 									class: "btn-row",
 									children: [
-										/* @__PURE__ */ Z("button", {
+										/* @__PURE__ */ X("button", {
 											type: "button",
 											class: "btn btn-ok btn-sm",
-											onClick: () => void Te(),
+											onClick: () => void Se(),
 											children: "📦 Xuất DPO từ Feedback"
 										}),
-										/* @__PURE__ */ Z("button", {
+										/* @__PURE__ */ X("button", {
 											type: "button",
 											class: "btn btn-outline btn-sm",
 											onClick: () => e.downloadFile && void e.downloadFile(de),
 											children: "⬇️ Tải file DPO"
 										}),
-										/* @__PURE__ */ Z("button", {
+										/* @__PURE__ */ X("button", {
 											type: "button",
 											class: "btn btn-outline btn-sm",
-											onClick: we,
+											onClick: xe,
 											children: t("rag.open_workspace")
 										})
 									]
 								}),
-								/* @__PURE__ */ Z("div", {
+								/* @__PURE__ */ X("div", {
 									class: "console u-console-sm u-mt-sm",
-									children: z
+									children: ue
 								})
 							] })
 						]
@@ -2002,10 +2564,10 @@ function We({ bridge: e = {} }) {
 		]
 	});
 }
-// src/views/UnifiedWorkspaceView.tsx
-var Ge = {
+// src/components/workspace/WorkspaceHelpers.ts
+var Ze = {
 	summary: {
-		label: "📋 Tóm tắt",
+		labelKey: "ws.schema.summary",
 		name: "document_summary",
 		schema: JSON.stringify({
 			type: "object",
@@ -2029,7 +2591,7 @@ var Ge = {
 		}, null, 2)
 	},
 	contract: {
-		label: "📄 Hợp đồng",
+		labelKey: "ws.schema.contract",
 		name: "contract_extract",
 		schema: JSON.stringify({
 			type: "object",
@@ -2061,7 +2623,7 @@ var Ge = {
 		}, null, 2)
 	},
 	nd13: {
-		label: "🛡️ Rủi ro NĐ13",
+		labelKey: "ws.schema.nd13",
 		name: "nd13_compliance",
 		schema: JSON.stringify({
 			type: "object",
@@ -2083,98 +2645,1318 @@ var Ge = {
 			}
 		}, null, 2)
 	}
-}, Ke = {
+}, Qe = {
 	general: {
-		label: "🤖 Trợ lý đa năng",
+		labelKey: "ws.preset.general",
 		prompt: "Bạn là trợ lý AI chuyên nghiệp, trả lời chính xác, rõ ràng và súc tích bằng Markdown."
 	},
 	coder: {
-		label: "💻 Lập trình viên",
+		labelKey: "ws.preset.coder",
 		prompt: "Bạn là kỹ sư phần mềm cao cấp. Viết mã sạch, an toàn, có chú thích ngắn gọn và giải thích giải pháp rõ ràng."
 	},
 	reasoning: {
-		label: "🧠 Suy luận sâu",
+		labelKey: "ws.preset.reasoning",
 		prompt: "Hãy suy luận từng bước thật chặt chẽ, kiểm chứng logic và trình bày kết luận rõ ràng."
 	},
 	translate: {
-		label: "🌐 Dịch thuật",
+		labelKey: "ws.preset.translate",
 		prompt: "Bạn là biên dịch viên chuyên nghiệp. Dịch tự nhiên, chuẩn thuật ngữ chuyên ngành và giữ nguyên ngữ cảnh."
 	},
 	summarize: {
-		label: "📄 Tóm tắt",
+		labelKey: "ws.preset.summarize",
 		prompt: "Tóm tắt nội dung thành các gạch đầu dòng ngắn gọn, nổi bật các ý chính và con số quan trọng."
 	},
 	rag: {
-		label: "📚 Hỏi đáp RAG",
+		labelKey: "ws.preset.rag",
 		prompt: "Trả lời trung thực dựa trên tài liệu nội bộ RAG được cung cấp và nêu rõ nguồn trích dẫn [1], [2].",
 		enableRag: !0
 	}
-};
-function qe(e, t) {
-	let n = e.trim();
+}, $e = [
+	{
+		id: "rag",
+		titleKey: "ws.starter.rag.title",
+		subKey: "ws.starter.rag.sub",
+		enableRag: !0,
+		prompt: "Tóm tắt những điểm quan trọng nhất trong kho tài liệu .vaidb hiện tại và kèm trích dẫn nguồn."
+	},
+	{
+		id: "ft",
+		titleKey: "ws.starter.ft.title",
+		subKey: "ws.starter.ft.sub",
+		prompt: "So sánh ưu nhược điểm giữa QLoRA, DoRA và Full Fine-Tuning cho mô hình tiếng Việt 7B."
+	},
+	{
+		id: "nd13",
+		titleKey: "ws.starter.nd13.title",
+		subKey: "ws.starter.nd13.sub",
+		prompt: "Đề xuất checklist bảo vệ dữ liệu cá nhân theo Nghị định 13/2023/NĐ-CP khi triển khai AI nội bộ."
+	},
+	{
+		id: "models",
+		titleKey: "ws.starter.models.title",
+		subKey: "ws.starter.models.sub",
+		openRunner: !0
+	}
+];
+function et(e, t) {
+	let n = String(e ?? "").trim();
 	if (!n) return t;
 	let r = Number(n);
 	return Number.isFinite(r) ? r : t;
 }
-function Je({ bridge: e = {} }) {
-	let { t } = Ue(), n = typeof window < "u" && window.evoEdition === "Enterprise", [r, i] = U("unified-chat"), a = G(null), o = G(!1), [s, c] = U(!0), [l, u] = U("chat"), [d, f] = U(""), [p, m] = U([]), [h, g] = U(""), [_, v] = U([]), [y, b] = U("mac_dinh"), [x, C] = U([]), [w, T] = U(""), [E, D] = U(""), [O, ee] = U("outputs/workspace_dpo_dataset.jsonl"), [k, A] = U([]), [te, j] = U(() => e.initialPrompt?.starter_message || ""), [M, N] = U(!1), P = G(null), ne = G(null), [re, F] = U(null), [ie, ae] = U(""), [I, oe] = U(() => !!e.initialEnableRag), [L, se] = U(!1), [R, ce] = U(!1), [le, ue] = U([]), [z, B] = U(""), [de, fe] = U(null), [pe, V] = U(!1), [H, me] = U(!1), he = G(null), [W, ye] = U([]), be = G(null), [xe, Se] = U(!1), [Ce, we] = U("document_summary"), [Te, K] = U(Ge.summary.schema), [Ee, q] = U(!1), [X, Me] = U(!1), [Ne, Pe] = U([]), [Fe, Ie] = U("general"), [ze, Be] = U({
+function tt(e) {
+	try {
+		let t = JSON.parse(e);
+		return t && typeof t == "object" && !Array.isArray(t) ? {
+			ok: !0,
+			value: t
+		} : {
+			ok: !1,
+			error: "JSON Schema phải là một JSON object hợp lệ."
+		};
+	} catch (e) {
+		return {
+			ok: !1,
+			error: `JSON Schema lỗi cú pháp: ${e instanceof Error ? e.message : String(e)}`
+		};
+	}
+}
+function nt(e) {
+	return {
+		message: e.message,
+		history: e.history.slice(-12).map((e) => ({
+			role: e.role,
+			content: e.content
+		})),
+		chat_id: e.chatId || void 0,
+		tenant_id: e.tenantId || void 0,
+		enable_memgpt: e.enableMemgpt,
+		enable_rag: e.enableRag,
+		show_speed: !e.responseSchema,
+		system_prompt: e.form.systemPrompt.trim(),
+		temperature: et(e.form.temperature, .7),
+		top_p: et(e.form.topP, .9),
+		max_tokens: et(e.form.maxTokens, 1024),
+		repetition_penalty: et(e.form.repPenalty, 1.1),
+		images: e.images,
+		response_schema: e.responseSchema,
+		response_schema_name: e.responseSchemaName
+	};
+}
+function rt(e) {
+	return {
+		message: e.message,
+		tenant_id: e.tenantId || null,
+		max_steps: e.maxSteps ?? 4,
+		images: e.images,
+		response_schema: e.responseSchema,
+		response_schema_name: e.responseSchemaName
+	};
+}
+function it(e, t) {
+	let n = Math.max(.05, t / 1e3);
+	return `⚡ ${(Math.max(1, Math.round(e.split(/\s+/).filter(Boolean).length * 1.3)) / n).toFixed(1)} tok/s • ${n.toFixed(1)}s`;
+}
+async function at(e, t, n) {
+	let r = Array.from(e).filter((e) => e.type.startsWith("image/"));
+	if (!r.length) return n("Vui lòng chọn tệp ảnh PNG, JPEG, WEBP hoặc GIF.", "warn"), [];
+	let i = Math.max(0, 4 - t);
+	if (i <= 0) return n("Tối đa 4 ảnh Vision mỗi lượt gửi.", "warn"), [];
+	let a = [];
+	for (let e of r.slice(0, i)) {
+		if (e.size > 8388608) {
+			n(`Ảnh '${e.name}' vượt quá 8 MB.`, "warn");
+			continue;
+		}
+		let t = await new Promise((t, n) => {
+			let r = new FileReader();
+			r.onload = () => t(String(r.result || "")), r.onerror = () => n(/* @__PURE__ */ Error("Không thể đọc tệp ảnh.")), r.readAsDataURL(e);
+		});
+		a.push({
+			name: e.name,
+			mime_type: e.type || "image/png",
+			data_url: t,
+			size_bytes: e.size
+		});
+	}
+	return a;
+}
+function ot(e, t, n) {
+	if (t === "tool_call") e.tools.push({
+		tool: String(n.name || "tool"),
+		name: String(n.name || "tool"),
+		arguments: n.arguments || {},
+		status: "running"
+	});
+	else if (t === "tool_result") {
+		let t = e.tools.findIndex((e) => e.name === String(n.name || "") && e.status === "running"), r = typeof n.approval_id == "string" ? n.approval_id : void 0;
+		t >= 0 ? e.tools[t] = {
+			...e.tools[t],
+			status: String(n.status || "ok"),
+			approval_id: r
+		} : e.tools.push({
+			tool: String(n.name || "tool"),
+			status: String(n.status || "ok"),
+			approval_id: r
+		});
+	} else if (t === "hitl_pending") {
+		let t = String(n.approval_id || "");
+		t && !e.pending.includes(t) && e.pending.push(t);
+	} else if (t === "token") n.delta === void 0 ? n.text !== void 0 && (e.answer = String(n.text)) : e.answer += String(n.delta);
+	else if (t === "done") typeof n.answer == "string" && (e.answer = n.answer), Array.isArray(n.pending_approvals) && (e.pending = n.pending_approvals.map(String)), typeof n.structured_valid == "boolean" && (e.structValid = n.structured_valid), Array.isArray(n.schema_errors) && (e.schemaErrors = n.schema_errors.map(String));
+	else if (t === "error") throw Error(String(n.error || "MCP Stream Error"));
+	return {
+		role: "assistant",
+		content: e.answer || "🔧 Đang thực thi công cụ MCP...",
+		tool_calls: [...e.tools],
+		pending_approvals: [...e.pending],
+		structured_valid: e.structValid,
+		schema_errors: [...e.schemaErrors]
+	};
+}
+// src/components/workspace/ChatComposer.tsx
+function st({ t: e, draft: t, onDraftChange: n, streaming: r, uploadingDoc: i, enableRag: a, ragChunkCount: o, enableMemgpt: s, enableMcpTools: c, isEnterprise: l, tenants: u, selectedTenantId: d, visionImages: f, schemaConfig: p, fileInputRef: m, visionInputRef: h, onAttachFiles: g, onAttachVisionImages: _, onRemoveVisionImage: v, onToggleSchema: y, onSelectSchemaPreset: b, onSchemaTextChange: x, onToggleRag: S, onToggleMemgpt: C, onToggleMcp: w, onSelectTenant: T, onSend: E, onStop: D }) {
+	return /* @__PURE__ */ X("div", {
+		class: "uw-composer",
+		children: [
+			/* @__PURE__ */ X("div", {
+				class: "uw-composer-bar",
+				children: [
+					/* @__PURE__ */ X("input", {
+						ref: m,
+						type: "file",
+						class: "u-sr-file",
+						multiple: !0,
+						accept: ".pdf,.docx,.xlsx,.pptx,.csv,.tsv,.txt,.md,.json,.jsonl,.png,.jpg,.jpeg,.webp",
+						onChange: (e) => {
+							let t = e.currentTarget.files;
+							t && t.length && g(t);
+						}
+					}),
+					/* @__PURE__ */ X("button", {
+						type: "button",
+						class: "uw-tool-pill",
+						id: "btn-uw-attach",
+						disabled: i,
+						onClick: () => m.current?.click(),
+						children: e(i ? "ws.uploading" : "ws.attach_doc")
+					}),
+					/* @__PURE__ */ X("input", {
+						ref: h,
+						type: "file",
+						class: "u-sr-file",
+						multiple: !0,
+						accept: "image/png,image/jpeg,image/webp,image/gif",
+						onChange: (e) => {
+							let t = e.currentTarget.files;
+							t && t.length && _(t);
+						}
+					}),
+					/* @__PURE__ */ X("button", {
+						type: "button",
+						class: `uw-tool-pill${f.length > 0 ? " active" : ""}`,
+						id: "btn-uw-vision",
+						onClick: () => h.current?.click(),
+						children: [e("ws.attach_vision"), f.length > 0 && /* @__PURE__ */ X("span", {
+							class: "uw-pill-count",
+							children: f.length
+						})]
+					}),
+					/* @__PURE__ */ X("button", {
+						type: "button",
+						class: `uw-tool-pill${p.enabled ? " active" : ""}`,
+						id: "uw-toggle-schema",
+						"aria-pressed": p.enabled ? "true" : "false",
+						onClick: y,
+						children: e("ws.schema_toggle")
+					}),
+					/* @__PURE__ */ X("button", {
+						type: "button",
+						class: `uw-tool-pill${a ? " active" : ""}`,
+						id: "uw-toggle-rag",
+						"aria-pressed": a ? "true" : "false",
+						onClick: S,
+						children: [e("ws.rag_toggle"), o > 0 && /* @__PURE__ */ X("span", {
+							class: "uw-pill-count",
+							children: o
+						})]
+					}),
+					/* @__PURE__ */ X("button", {
+						type: "button",
+						class: `uw-tool-pill${s ? " active" : ""}`,
+						id: "uw-toggle-memgpt",
+						"aria-pressed": s ? "true" : "false",
+						onClick: C,
+						children: e("ws.memgpt_toggle")
+					}),
+					l && /* @__PURE__ */ X("button", {
+						type: "button",
+						class: `uw-tool-pill${c ? " active" : ""}`,
+						id: "uw-toggle-mcp",
+						"aria-pressed": c ? "true" : "false",
+						onClick: w,
+						children: e("ws.mcp_toggle")
+					}),
+					l && u.length > 0 && /* @__PURE__ */ X("select", {
+						class: "uw-tenant-select",
+						"aria-label": "Tenant RAG",
+						value: d,
+						onChange: (e) => T(e.currentTarget.value),
+						children: [/* @__PURE__ */ X("option", {
+							value: "",
+							children: e("ws.tenant.global")
+						}), u.map((e) => /* @__PURE__ */ X("option", {
+							value: e.tenant_id,
+							children: ["🏢 ", e.name || e.tenant_id]
+						}, e.tenant_id))]
+					})
+				]
+			}),
+			f.length > 0 && /* @__PURE__ */ X("div", {
+				class: "uw-vision-strip",
+				id: "uw-vision-strip",
+				children: f.map((t, n) => /* @__PURE__ */ X("div", {
+					class: "uw-vision-chip",
+					children: [
+						/* @__PURE__ */ X("img", {
+							src: t.data_url,
+							alt: t.name,
+							class: "uw-vision-thumb"
+						}),
+						/* @__PURE__ */ X("span", { children: t.name }),
+						/* @__PURE__ */ X("button", {
+							type: "button",
+							class: "btn-del-chat-sess",
+							"aria-label": e("ws.delete"),
+							onClick: () => v(n),
+							children: "✕"
+						})
+					]
+				}, n))
+			}),
+			p.enabled && /* @__PURE__ */ X("div", {
+				class: "uw-schema-panel",
+				id: "uw-schema-panel",
+				children: [/* @__PURE__ */ X("div", {
+					class: "uw-schema-head",
+					children: [/* @__PURE__ */ X("strong", { children: [
+						e("ws.schema.heading"),
+						" (",
+						p.name,
+						")"
+					] }), /* @__PURE__ */ X("div", {
+						class: "uw-schema-presets",
+						children: Object.entries(Ze).map(([t, n]) => /* @__PURE__ */ X("button", {
+							type: "button",
+							class: "pg-chip",
+							onClick: () => b(n.name, n.schema),
+							children: e(n.labelKey)
+						}, t))
+					})]
+				}), /* @__PURE__ */ X("textarea", {
+					id: "uw-schema-input",
+					class: "uw-schema-textarea",
+					rows: 4,
+					value: p.text,
+					onInput: (e) => x(e.currentTarget.value)
+				})]
+			}),
+			/* @__PURE__ */ X("div", {
+				class: "uw-input-row",
+				children: [/* @__PURE__ */ X("textarea", {
+					id: "uw-input",
+					rows: 2,
+					placeholder: e("ws.composer_placeholder"),
+					value: t,
+					onInput: (e) => n(e.currentTarget.value),
+					onPaste: (e) => {
+						let t = e.clipboardData?.items;
+						if (!t) return;
+						let n = [];
+						for (let e = 0; e < t.length; e += 1) if (t[e].type.startsWith("image/")) {
+							let r = t[e].getAsFile();
+							r && n.push(r);
+						}
+						n.length > 0 && (e.preventDefault(), _(n));
+					},
+					onKeyDown: (e) => {
+						e.key === "Enter" && !e.shiftKey && (e.preventDefault(), E());
+					}
+				}), r ? /* @__PURE__ */ X("button", {
+					type: "button",
+					class: "btn btn-danger uw-send-btn",
+					id: "btn-uw-stop",
+					onClick: D,
+					children: e("ws.stop")
+				}) : /* @__PURE__ */ X("button", {
+					type: "button",
+					class: "btn btn-ok uw-send-btn",
+					id: "btn-uw-send",
+					onClick: E,
+					children: e("ws.send")
+				})]
+			})
+		]
+	});
+}
+// src/components/workspace/ChatTranscript.tsx
+function ct({ t: e, messages: t, editingIdx: n, correctionText: r, rateButtonClass: i = "btn-ch-rate", feedEndRef: a, onSelectStarter: o, onRateMessage: s, onToggleEditDpo: c, onCorrectionTextChange: l, onSaveCorrection: u, onCancelEditDpo: d, onOpenHitlQueue: f }) {
+	return /* @__PURE__ */ X("div", {
+		class: "chat-box uw-feed",
+		id: "uw-chat-box",
+		"data-no-i18n": "1",
+		children: [t.length === 0 ? /* @__PURE__ */ X("div", {
+			class: "uw-welcome",
+			children: [
+				/* @__PURE__ */ X("div", {
+					class: "uw-welcome-badge",
+					children: "✨ EvoNet-Studio v3.0"
+				}),
+				/* @__PURE__ */ X("h3", { children: e("ws.welcome_title") }),
+				/* @__PURE__ */ X("p", {
+					class: "subtitle",
+					children: e("ws.welcome_sub")
+				}),
+				/* @__PURE__ */ X("div", {
+					class: "uw-starters",
+					children: $e.map((t) => /* @__PURE__ */ X("button", {
+						type: "button",
+						class: "uw-starter-card",
+						onClick: () => o(t),
+						children: [/* @__PURE__ */ X("strong", { children: e(t.titleKey) }), /* @__PURE__ */ X("span", { children: e(t.subKey) })]
+					}, t.id))
+				})
+			]
+		}) : t.map((t, a) => t.role === "user" ? /* @__PURE__ */ X("div", {
+			class: "msg msg-user uw-msg-user",
+			children: [t.images && t.images.length > 0 && /* @__PURE__ */ X("div", {
+				class: "uw-vision-msg-thumbs",
+				children: t.images.map((e, t) => /* @__PURE__ */ X("img", {
+					src: e.data_url,
+					alt: e.name,
+					class: "uw-vision-msg-img"
+				}, t))
+			}), /* @__PURE__ */ X("div", { children: t.content })]
+		}, a) : /* @__PURE__ */ X("div", {
+			class: "msg msg-bot uw-msg-bot",
+			children: [
+				t.content ? /* @__PURE__ */ X(Je, {
+					text: t.content,
+					thinkingLabel: e("rag.thinking")
+				}) : /* @__PURE__ */ X("div", {
+					class: "subtitle",
+					children: e("ws.thinking_status")
+				}),
+				t.tool_calls && t.tool_calls.length > 0 && /* @__PURE__ */ X("div", {
+					class: "u-badge-row u-mt-sm",
+					children: t.tool_calls.map((e, t) => /* @__PURE__ */ X($, {
+						tone: e.status === "approval_required" ? "warn" : "info",
+						compact: !0,
+						children: [
+							"🔧 ",
+							e.tool,
+							" (",
+							e.status || "ok",
+							")"
+						]
+					}, t))
+				}),
+				t.pending_approvals && t.pending_approvals.length > 0 && /* @__PURE__ */ X("div", {
+					class: "uw-hitl-alert",
+					children: [/* @__PURE__ */ X("span", { children: [
+						e("ws.hitl.waiting"),
+						" ",
+						t.pending_approvals.join(", ")
+					] }), /* @__PURE__ */ X("button", {
+						type: "button",
+						class: "btn btn-sm btn-ok",
+						onClick: f,
+						children: e("ws.hitl.open_queue")
+					})]
+				}),
+				/* @__PURE__ */ X(Ye, {
+					citations: t.citations,
+					headerLabel: e("rag.citations_header")
+				}),
+				/* @__PURE__ */ X("div", {
+					class: "msg-actions uw-msg-actions",
+					children: [
+						/* @__PURE__ */ X("button", {
+							type: "button",
+							class: "btn btn-sm btn-outline",
+							onClick: () => void Ue(t.content, "AI"),
+							children: e("ws.copy")
+						}),
+						/* @__PURE__ */ X("button", {
+							type: "button",
+							class: `btn btn-sm btn-outline ${i}${t.rating === "up" ? " is-rated-ok" : ""}`,
+							onClick: () => s(a, "up"),
+							children: e("ws.rate_up")
+						}),
+						/* @__PURE__ */ X("button", {
+							type: "button",
+							class: `btn btn-sm btn-outline ${i}${t.rating === "down" ? " is-rated-bad" : ""}`,
+							onClick: () => c(a),
+							children: e("ws.rate_down")
+						}),
+						t.structured_valid === !0 && /* @__PURE__ */ X($, {
+							tone: "ok",
+							compact: !0,
+							children: e("ws.schema.valid")
+						}),
+						t.structured_valid === !1 && /* @__PURE__ */ X($, {
+							tone: "warn",
+							compact: !0,
+							children: [
+								"⚠️ Schema (",
+								(t.schema_errors || []).length,
+								" ",
+								e("ws.schema.errors"),
+								")"
+							]
+						}),
+						t.dlp_action && t.dlp_action !== "allow" && /* @__PURE__ */ X($, {
+							tone: "warn",
+							compact: !0,
+							children: ["🛡️ DLP: ", t.dlp_action.toUpperCase()]
+						}),
+						t.trace_id && /* @__PURE__ */ X($, {
+							tone: "info",
+							compact: !0,
+							children: ["🔎 ", t.trace_id.slice(0, 12)]
+						}),
+						t.speed_label && /* @__PURE__ */ X("span", {
+							class: "subtitle uw-speed-meta",
+							children: t.speed_label
+						})
+					]
+				}),
+				n === a && /* @__PURE__ */ X("div", {
+					class: "uw-dpo-box",
+					children: [/* @__PURE__ */ X("textarea", {
+						rows: 2,
+						placeholder: e("ws.dpo.placeholder"),
+						value: r,
+						onInput: (e) => l(e.currentTarget.value)
+					}), /* @__PURE__ */ X("div", {
+						class: "btn-row",
+						children: [/* @__PURE__ */ X("button", {
+							type: "button",
+							class: "btn btn-sm btn-ok",
+							onClick: () => u(a),
+							children: e("ws.save_dpo")
+						}), /* @__PURE__ */ X("button", {
+							type: "button",
+							class: "btn btn-sm btn-outline",
+							onClick: d,
+							children: "✕"
+						})]
+					})]
+				})
+			]
+		}, a)), /* @__PURE__ */ X("div", { ref: a })]
+	});
+}
+// src/components/workspace/ModelSettingsDrawer.tsx
+function lt({ t: e, open: t, activePreset: n, form: r, connecting: i, onClose: a, onSelectPreset: o, onUpdateForm: s, onConnect: c, onOpenModelRunner: l }) {
+	let u = q(null);
+	return me(() => {
+		if (!t) return;
+		let e = document.activeElement;
+		u.current?.focus();
+		let n = (e) => {
+			e.key === "Escape" && (e.preventDefault(), a());
+		};
+		return document.addEventListener("keydown", n), () => {
+			if (document.removeEventListener("keydown", n), e && typeof e.focus == "function" && e.isConnected) try {
+				e.focus();
+			} catch {}
+		};
+	}, [t, a]), t ? /* @__PURE__ */ X("div", {
+		class: "uw-drawer-backdrop",
+		onClick: a,
+		children: /* @__PURE__ */ X("aside", {
+			class: "uw-drawer card",
+			role: "dialog",
+			"aria-modal": "true",
+			"aria-label": e("ws.drawer_title"),
+			onClick: (e) => e.stopPropagation(),
+			children: [
+				/* @__PURE__ */ X("div", {
+					class: "u-card-head",
+					children: [/* @__PURE__ */ X("h3", { children: e("ws.drawer_title") }), /* @__PURE__ */ X("button", {
+						ref: u,
+						type: "button",
+						class: "btn btn-sm btn-outline",
+						onClick: a,
+						children: "✕"
+					})]
+				}),
+				/* @__PURE__ */ X("div", {
+					class: "pg-filter-chips u-mb-md",
+					children: Object.entries(Qe).map(([t, r]) => /* @__PURE__ */ X("button", {
+						type: "button",
+						class: `pg-chip${n === t ? " active" : ""}`,
+						onClick: () => o(t, r.prompt, r.enableRag),
+						children: e(r.labelKey)
+					}, t))
+				}),
+				/* @__PURE__ */ X("div", {
+					class: "field",
+					children: [/* @__PURE__ */ X("label", {
+						for: "uw-backend",
+						children: e("ws.drawer.backend")
+					}), /* @__PURE__ */ X("select", {
+						id: "uw-backend",
+						value: r.backend,
+						onChange: (e) => s({ backend: e.currentTarget.value }),
+						children: [
+							/* @__PURE__ */ X("option", {
+								value: "edge",
+								children: "vietnamese-ai Edge Zero-GPU"
+							}),
+							/* @__PURE__ */ X("option", {
+								value: "ollama",
+								children: "Local Ollama (Stream)"
+							}),
+							/* @__PURE__ */ X("option", {
+								value: "vllm",
+								children: "Local vLLM (OpenAI Stream)"
+							}),
+							/* @__PURE__ */ X("option", {
+								value: "gemini",
+								children: "Google Gemini (Stream)"
+							}),
+							/* @__PURE__ */ X("option", {
+								value: "openai",
+								children: "OpenAI (Stream)"
+							}),
+							/* @__PURE__ */ X("option", {
+								value: "transformers",
+								children: "HuggingFace Transformers + LoRA"
+							})
+						]
+					})]
+				}),
+				/* @__PURE__ */ X("div", {
+					class: "field",
+					children: [/* @__PURE__ */ X("label", {
+						for: "uw-model",
+						children: e("ws.drawer.model_path")
+					}), /* @__PURE__ */ X("input", {
+						type: "text",
+						id: "uw-model",
+						value: r.modelPath,
+						onInput: (e) => s({ modelPath: e.currentTarget.value })
+					})]
+				}),
+				/* @__PURE__ */ X("div", {
+					class: "form-row",
+					children: [/* @__PURE__ */ X("div", { children: [/* @__PURE__ */ X("label", {
+						for: "uw-baseurl",
+						children: e("ws.drawer.base_url")
+					}), /* @__PURE__ */ X("input", {
+						type: "text",
+						id: "uw-baseurl",
+						placeholder: "http://127.0.0.1:11434",
+						value: r.baseUrl,
+						onInput: (e) => s({ baseUrl: e.currentTarget.value })
+					})] }), /* @__PURE__ */ X("div", { children: [/* @__PURE__ */ X("label", {
+						for: "uw-apikey",
+						children: e("ws.drawer.api_key")
+					}), /* @__PURE__ */ X("input", {
+						type: "password",
+						id: "uw-apikey",
+						placeholder: e("ws.drawer.api_key_placeholder"),
+						value: r.apiKey,
+						onInput: (e) => s({ apiKey: e.currentTarget.value })
+					})] })]
+				}),
+				/* @__PURE__ */ X("div", {
+					class: "field",
+					children: [/* @__PURE__ */ X("label", {
+						for: "uw-sysprompt",
+						children: e("ws.drawer.system_prompt")
+					}), /* @__PURE__ */ X("textarea", {
+						id: "uw-sysprompt",
+						rows: 3,
+						value: r.systemPrompt,
+						onInput: (e) => s({ systemPrompt: e.currentTarget.value })
+					})]
+				}),
+				/* @__PURE__ */ X("div", {
+					class: "form-row",
+					children: [
+						/* @__PURE__ */ X("div", { children: [/* @__PURE__ */ X("label", {
+							for: "uw-temp",
+							children: "Temperature"
+						}), /* @__PURE__ */ X("input", {
+							type: "number",
+							id: "uw-temp",
+							min: 0,
+							max: 2,
+							step: .1,
+							value: r.temperature,
+							onInput: (e) => s({ temperature: e.currentTarget.value })
+						})] }),
+						/* @__PURE__ */ X("div", { children: [/* @__PURE__ */ X("label", {
+							for: "uw-topp",
+							children: "Top-P"
+						}), /* @__PURE__ */ X("input", {
+							type: "number",
+							id: "uw-topp",
+							min: .05,
+							max: 1,
+							step: .05,
+							value: r.topP,
+							onInput: (e) => s({ topP: e.currentTarget.value })
+						})] }),
+						/* @__PURE__ */ X("div", { children: [/* @__PURE__ */ X("label", {
+							for: "uw-maxtok",
+							children: "Max Tokens"
+						}), /* @__PURE__ */ X("input", {
+							type: "number",
+							id: "uw-maxtok",
+							min: 32,
+							max: 8192,
+							step: 64,
+							value: r.maxTokens,
+							onInput: (e) => s({ maxTokens: e.currentTarget.value })
+						})] }),
+						/* @__PURE__ */ X("div", { children: [/* @__PURE__ */ X("label", {
+							for: "uw-rep",
+							children: "Rep. Penalty"
+						}), /* @__PURE__ */ X("input", {
+							type: "number",
+							id: "uw-rep",
+							min: 1,
+							max: 2,
+							step: .05,
+							value: r.repPenalty,
+							onInput: (e) => s({ repPenalty: e.currentTarget.value })
+						})] })
+					]
+				}),
+				/* @__PURE__ */ X("div", {
+					class: "btn-row",
+					children: [/* @__PURE__ */ X("button", {
+						type: "button",
+						class: "btn btn-ok",
+						id: "btn-uw-connect",
+						disabled: i,
+						onClick: c,
+						children: i ? "⏳..." : e("ws.connect_save")
+					}), /* @__PURE__ */ X("button", {
+						type: "button",
+						class: "btn btn-outline",
+						onClick: l,
+						children: e("ws.drawer.hf_lab")
+					})]
+				})
+			]
+		})
+	}) : null;
+}
+// src/components/workspace/useWorkspaceSessions.ts
+function ut({ selectedTenantId: e, systemPrompt: t, notify: n, downloadFile: r, onReplaceMessages: i, onSyncSessionMeta: a, onResetDpoEdit: o }) {
+	let [s, c] = G("chat"), [l, u] = G(""), [d, f] = G([]), [p, m] = G(""), [h, g] = G([]), [_, v] = G("mac_dinh"), [y, b] = G([]), [x, S] = G(""), [C, w] = G(""), [T, E] = G("outputs/workspace_dpo_dataset.jsonl"), D = J(async () => {
+		try {
+			let e = await Z("/api/chat/sessions");
+			f(e.sessions || []);
+		} catch {}
+	}, []), O = J(async () => {
+		try {
+			let e = (await Z("/api/workspaces")).workspaces || [];
+			g(e);
+			let t = e.find((e) => (e.ma_workspace || e.id) === _)?.ma_workspace || e[0]?.ma_workspace || e[0]?.id || "mac_dinh";
+			v(t);
+			let n = await Z(`/api/workspaces/sessions?workspace_id=${encodeURIComponent(t)}`);
+			b(n.sessions || []);
+		} catch {}
+	}, [_]), ee = J(async (e) => {
+		try {
+			let t = (await Z(`/api/chat/sessions/${encodeURIComponent(e)}`)).session;
+			if (!t) return;
+			c("chat"), m(e), i(t.messages || []), a({
+				systemPrompt: t.system_prompt,
+				tenantId: t.tenant_id === void 0 ? void 0 : t.tenant_id || ""
+			}), o();
+		} catch (e) {
+			n(e instanceof Error ? e.message : String(e), "error");
+		}
+	}, [
+		n,
+		i,
+		o,
+		a
+	]), k = J(async () => {
+		try {
+			let r = await Q("/api/chat/sessions", {
+				title: "Cuộc trò chuyện mới",
+				system_prompt: t.trim(),
+				tenant_id: e
+			});
+			c("chat"), m(r.session?.chat_id || ""), i([]), o(), await D(), n("Đã tạo cuộc trò chuyện mới!", "ok");
+		} catch (e) {
+			n(e instanceof Error ? e.message : String(e), "error");
+		}
+	}, [
+		D,
+		n,
+		i,
+		o,
+		e,
+		t
+	]), A = J(async (e) => {
+		try {
+			await Re(`/api/chat/sessions/${encodeURIComponent(e)}`), p === e && (m(""), i([])), await D();
+		} catch (e) {
+			n(e instanceof Error ? e.message : String(e), "error");
+		}
+	}, [
+		p,
+		D,
+		n,
+		i
+	]), j = J(async (e) => {
+		if (S(e), !e) i([]);
+		else try {
+			i(((await Z(`/api/workspaces/messages?session_id=${encodeURIComponent(e)}`)).messages || []).map((e) => ({
+				role: e.vai_tro === "user" || e.role === "user" ? "user" : "assistant",
+				content: e.noi_dung || e.content || "",
+				rating: e.danh_gia || e.rating || "",
+				workspace_msg_id: e.id || e.id_tin_nhan
+			}))), o();
+		} catch (e) {
+			n(e instanceof Error ? e.message : String(e), "error");
+		}
+	}, [
+		n,
+		i,
+		o
+	]), M = J(async (e) => {
+		v(e);
+		try {
+			let t = (await Z(`/api/workspaces/sessions?workspace_id=${encodeURIComponent(e)}`)).sessions || [];
+			b(t), await j(t[0]?.ma_phien || t[0]?.id || "");
+		} catch (e) {
+			n(e instanceof Error ? e.message : String(e), "error");
+		}
+	}, [j, n]), N = J(async () => {
+		let e = C.trim();
+		if (e) try {
+			await Q("/api/workspaces", { name: e }), w(""), n(`Đã tạo workspace '${e}'`, "ok"), await O();
+		} catch (e) {
+			n(e instanceof Error ? e.message : String(e), "error");
+		}
+	}, [
+		O,
+		C,
+		n
+	]), P = J(async () => {
+		try {
+			let e = await Q("/api/workspaces/sessions", {
+				workspace_id: _ || "mac_dinh",
+				title: `Phiên ${(/* @__PURE__ */ new Date()).toLocaleTimeString()}`
+			}), t = e.ma_phien || e.id || "";
+			await M(_ || "mac_dinh"), t && await j(t), n("Đã tạo phiên Workspace SQLite mới!", "ok");
+		} catch (e) {
+			n(e instanceof Error ? e.message : String(e), "error");
+		}
+	}, [
+		_,
+		j,
+		n,
+		M
+	]), F = J(async () => {
+		try {
+			let e = await Q("/api/workspaces/export-dpo", { workspace_id: _ || null });
+			e.duong_dan && E(e.duong_dan), n("Đã xuất DPO dataset từ Workspace!", "ok"), r && e.duong_dan && r(e.duong_dan);
+		} catch (e) {
+			n(e instanceof Error ? e.message : String(e), "error");
+		}
+	}, [
+		_,
+		r,
+		n
+	]);
+	return {
+		railMode: s,
+		setRailMode: c,
+		sessionFilter: l,
+		setSessionFilter: u,
+		filteredSessions: he(() => {
+			let e = l.trim().toLowerCase();
+			return e ? d.filter((t) => t.title.toLowerCase().includes(e)) : d;
+		}, [d, l]),
+		activeChatId: p,
+		setActiveChatId: m,
+		workspaces: h,
+		activeWorkspaceId: _,
+		wsSessions: y,
+		activeWsSessionId: x,
+		setActiveWsSessionId: S,
+		newWsName: C,
+		setNewWsName: w,
+		lastDpoPath: T,
+		loadChatSessions: D,
+		loadWorkspaces: O,
+		openChatSession: ee,
+		createNewChat: k,
+		deleteChatSession: A,
+		loadWorkspaceMessages: j,
+		selectWorkspace: M,
+		createWorkspace: N,
+		createWsSession: P,
+		exportWorkspaceDpo: F
+	};
+}
+// src/components/workspace/WorkspaceHeader.tsx
+function dt({ t: e, loadedModel: t, ragDocCount: n, ragChunkCount: r, ragIsDense: i, promptsOpen: a, promptTemplates: o, onToggleRail: s, onOpenSettings: c, onToggleSettings: l, onTogglePrompts: u, onClosePrompts: d, onApplyPromptTemplate: f, onClearChat: p }) {
+	return /* @__PURE__ */ X("header", {
+		class: "uw-header",
+		children: [/* @__PURE__ */ X("div", {
+			class: "uw-header-left",
+			children: [
+				/* @__PURE__ */ X("button", {
+					type: "button",
+					class: "btn btn-sm btn-outline",
+					title: e("ws.toggle_rail"),
+					"aria-label": e("ws.toggle_rail"),
+					onClick: s,
+					children: "☰"
+				}),
+				/* @__PURE__ */ X("button", {
+					type: "button",
+					class: "uw-model-pill",
+					id: "btn-uw-model-pill",
+					onClick: c,
+					children: [
+						/* @__PURE__ */ X("span", {
+							class: "uw-dot-ok",
+							"aria-hidden": "true"
+						}),
+						/* @__PURE__ */ X("strong", { children: t.model || "micro-core-edge" }),
+						/* @__PURE__ */ X("span", {
+							class: "uw-pill-sub",
+							children: [
+								"(",
+								t.backend || "edge",
+								")"
+							]
+						}),
+						t.lora_path && /* @__PURE__ */ X($, {
+							tone: "accent",
+							compact: !0,
+							children: "🧩 LoRA"
+						})
+					]
+				}),
+				r > 0 && /* @__PURE__ */ X($, {
+					tone: i ? "ok" : "info",
+					compact: !0,
+					children: [
+						"📚 ",
+						n,
+						" docs • ",
+						r,
+						" chunks"
+					]
+				})
+			]
+		}), /* @__PURE__ */ X("div", {
+			class: "uw-header-right",
+			children: [
+				/* @__PURE__ */ X("div", {
+					class: "uw-popover-wrap",
+					children: [/* @__PURE__ */ X("button", {
+						type: "button",
+						class: "btn btn-sm btn-outline",
+						id: "btn-uw-prompts",
+						onClick: u,
+						children: e("ws.prompt_lib")
+					}), a && /* @__PURE__ */ X("div", {
+						class: "uw-popover card",
+						children: [/* @__PURE__ */ X("div", {
+							class: "u-card-head",
+							children: [/* @__PURE__ */ X("strong", { children: e("ws.prompts.heading") }), /* @__PURE__ */ X("button", {
+								type: "button",
+								class: "btn btn-sm btn-outline",
+								onClick: d,
+								children: "✕"
+							})]
+						}), o.length === 0 ? /* @__PURE__ */ X("div", {
+							class: "subtitle",
+							children: e("ws.prompts.empty")
+						}) : /* @__PURE__ */ X("div", {
+							class: "uw-prompt-list",
+							children: o.slice(0, 8).map((t) => /* @__PURE__ */ X("button", {
+								type: "button",
+								class: "uw-prompt-item",
+								onClick: () => f(t),
+								children: [/* @__PURE__ */ X("strong", { children: t.title }), /* @__PURE__ */ X("span", {
+									class: "subtitle",
+									children: t.department || e("ws.prompts.default_dept")
+								})]
+							}, t.id))
+						})]
+					})]
+				}),
+				/* @__PURE__ */ X("button", {
+					type: "button",
+					class: "btn btn-sm btn-outline",
+					id: "btn-uw-settings",
+					onClick: l,
+					children: e("ws.model_settings")
+				}),
+				/* @__PURE__ */ X("button", {
+					type: "button",
+					class: "btn btn-sm btn-outline",
+					id: "btn-uw-clear",
+					onClick: p,
+					children: e("ws.clear")
+				})
+			]
+		})]
+	});
+}
+// src/components/workspace/WorkspaceSidebar.tsx
+function ft({ t: e, railMode: t, onSwitchMode: n, sessionFilter: r, onSessionFilterChange: i, filteredSessions: a, activeChatId: o, onCreateNewChat: s, onOpenChatSession: c, onDeleteChatSession: l, workspaces: u, activeWorkspaceId: d, onSelectWorkspace: f, newWsName: p, onNewWsNameChange: m, onCreateWorkspace: h, wsSessions: g, activeWsSessionId: _, onCreateWsSession: v, onLoadWsMessages: y, onExportWorkspaceDpo: b, onDownloadDpo: x }) {
+	return /* @__PURE__ */ X("aside", {
+		class: "uw-rail card",
+		"aria-label": "Chat history and workspaces",
+		children: [/* @__PURE__ */ X("div", {
+			class: "uw-rail-mode",
+			role: "group",
+			children: [/* @__PURE__ */ X("button", {
+				type: "button",
+				class: `uw-mode-pill${t === "chat" ? " active" : ""}`,
+				id: "btn-uw-mode-chat",
+				onClick: () => n("chat"),
+				children: e("ws.mode.chat")
+			}), /* @__PURE__ */ X("button", {
+				type: "button",
+				class: `uw-mode-pill${t === "workspace" ? " active" : ""}`,
+				id: "btn-uw-mode-ws",
+				onClick: () => n("workspace"),
+				children: e("ws.mode.dpo")
+			})]
+		}), t === "chat" ? /* @__PURE__ */ X(S, { children: [
+			/* @__PURE__ */ X("button", {
+				type: "button",
+				class: "btn btn-ok btn-sm uw-full-btn",
+				id: "btn-uw-new-chat",
+				onClick: s,
+				children: e("ws.new_chat")
+			}),
+			/* @__PURE__ */ X("input", {
+				type: "search",
+				class: "uw-rail-search",
+				placeholder: e("ws.search_sessions"),
+				value: r,
+				onInput: (e) => i(e.currentTarget.value)
+			}),
+			/* @__PURE__ */ X("div", {
+				class: "uw-sess-list",
+				children: a.length === 0 ? /* @__PURE__ */ X("div", {
+					class: "subtitle uw-empty-rail",
+					children: e("ws.empty_sessions")
+				}) : a.map((t) => /* @__PURE__ */ X("div", {
+					class: `chat-sess-item${t.chat_id === o ? " active" : ""}`,
+					onClick: () => c(t.chat_id),
+					children: [/* @__PURE__ */ X("div", {
+						class: "chat-sess-title",
+						title: t.title,
+						children: t.title
+					}), /* @__PURE__ */ X("div", {
+						class: "uw-sess-meta",
+						children: [/* @__PURE__ */ X("span", {
+							class: "subtitle",
+							children: t.message_count ?? 0
+						}), /* @__PURE__ */ X("button", {
+							type: "button",
+							class: "btn-del-chat-sess",
+							title: e("ws.delete"),
+							"aria-label": e("ws.delete"),
+							onClick: (e) => {
+								e.stopPropagation(), l(t.chat_id);
+							},
+							children: "✕"
+						})]
+					})]
+				}, t.chat_id))
+			})
+		] }) : /* @__PURE__ */ X("div", {
+			class: "uw-ws-pane",
+			children: [
+				/* @__PURE__ */ X("div", {
+					class: "uw-ws-create",
+					children: [/* @__PURE__ */ X("input", {
+						type: "text",
+						placeholder: e("ws.new_ws_placeholder"),
+						value: p,
+						onInput: (e) => m(e.currentTarget.value)
+					}), /* @__PURE__ */ X("button", {
+						type: "button",
+						class: "btn btn-ok btn-sm",
+						onClick: h,
+						children: "➕"
+					})]
+				}),
+				/* @__PURE__ */ X("label", {
+					for: "uw-ws-select",
+					children: "Workspace (SQLite)"
+				}),
+				/* @__PURE__ */ X("select", {
+					id: "uw-ws-select",
+					value: d,
+					onChange: (e) => f(e.currentTarget.value),
+					children: u.map((e) => {
+						let t = e.ma_workspace || e.id || "mac_dinh";
+						return /* @__PURE__ */ X("option", {
+							value: t,
+							children: e.ten || e.name || t
+						}, t);
+					})
+				}),
+				/* @__PURE__ */ X("div", {
+					class: "uw-ws-btns",
+					children: [/* @__PURE__ */ X("button", {
+						type: "button",
+						class: "btn btn-ok btn-sm",
+						onClick: v,
+						children: e("ws.new_session")
+					}), /* @__PURE__ */ X("button", {
+						type: "button",
+						class: "btn btn-outline btn-sm",
+						onClick: b,
+						children: e("ws.export_dpo")
+					})]
+				}),
+				/* @__PURE__ */ X("div", {
+					class: "uw-sess-list",
+					children: g.length === 0 ? /* @__PURE__ */ X("div", {
+						class: "subtitle uw-empty-rail",
+						children: e("ws.empty_sessions")
+					}) : g.map((e) => {
+						let t = e.ma_phien || e.id || "";
+						return /* @__PURE__ */ X("div", {
+							class: `chat-sess-item${t === _ ? " active" : ""}`,
+							onClick: () => y(t),
+							children: /* @__PURE__ */ X("div", {
+								class: "chat-sess-title",
+								children: e.tieu_de || e.title || t
+							})
+						}, t);
+					})
+				}),
+				x && /* @__PURE__ */ X("button", {
+					type: "button",
+					class: "btn btn-outline btn-sm uw-full-btn",
+					onClick: x,
+					children: e("ws.download_dpo")
+				})
+			]
+		})]
+	});
+}
+// src/components/workspace/workspaceStreams.ts
+async function pt(e) {
+	let t = {
+		tools: [],
+		answer: "",
+		pending: [],
+		structValid: null,
+		schemaErrors: []
+	};
+	e.onUpdateMessages((t) => [
+		...t,
+		{
+			role: "user",
+			content: e.text,
+			images: e.images.length ? e.images : void 0
+		},
+		{
+			role: "assistant",
+			content: "🔧 Đang khởi chạy vòng lặp Native ReAct MCP..."
+		}
+	]);
+	try {
+		await Ve("/api/enterprise/agents/tool-chat/stream", rt({
+			message: e.text,
+			tenantId: e.tenantId,
+			images: e.images,
+			responseSchema: e.activeSchema,
+			responseSchemaName: e.schemaName
+		}), (n, r) => {
+			let i = ot(t, n, r);
+			e.onUpdateMessages((e) => [...e.slice(0, -1), i]);
+		}, e.signal);
+	} catch (t) {
+		if (!(t instanceof Error && t.name === "AbortError")) {
+			let n = t instanceof Error ? t.message : String(t);
+			e.onUpdateMessages((e) => [...e.slice(0, -1), {
+				role: "assistant",
+				content: `❌ ${n}`
+			}]), e.notify(n, "error");
+		}
+	}
+}
+async function mt(e) {
+	let t = e.chatId;
+	if (!t) try {
+		t = (await Q("/api/chat/sessions", {
+			title: e.text.slice(0, 42),
+			system_prompt: e.form.systemPrompt.trim(),
+			tenant_id: e.tenantId
+		})).session?.chat_id || "", e.onEnsureChatId(t);
+	} catch {}
+	e.onUpdateMessages((t) => [
+		...t,
+		{
+			role: "user",
+			content: e.text,
+			images: e.images.length ? e.images : void 0
+		},
+		{
+			role: "assistant",
+			content: ""
+		}
+	]);
+	let n = performance.now(), r = "", i = [], a = "", o = "", s = null, c = [], l = null;
+	try {
+		if (await Ve("/api/chat/stream", nt({
+			message: e.text,
+			history: e.history,
+			chatId: t,
+			tenantId: e.tenantId,
+			enableMemgpt: e.enableMemgpt,
+			enableRag: e.enableRag,
+			form: e.form,
+			images: e.images,
+			responseSchema: e.activeSchema,
+			responseSchemaName: e.schemaName
+		}), (t, n) => {
+			t === "token" ? (n.delta === void 0 ? n.text !== void 0 && (r = String(n.text)) : r += String(n.delta), e.onUpdateMessages((e) => e.length ? [...e.slice(0, -1), {
+				...e[e.length - 1],
+				content: r
+			}] : e)) : t === "done" ? (n.text !== void 0 && (r = String(n.text)), Array.isArray(n.citations) && (i = n.citations), typeof n.trace_id == "string" && (a = n.trace_id), typeof n.dlp_action == "string" && (o = n.dlp_action), typeof n.structured_valid == "boolean" && (s = n.structured_valid), Array.isArray(n.schema_errors) && (c = n.schema_errors.map(String))) : t === "error" && (l = Error(String(n.error || n.detail || "Lỗi suy luận SSE")));
+		}, e.signal), l) throw l;
+		e.onUpdateMessages((t) => t.length ? [...t.slice(0, -1), {
+			role: "assistant",
+			content: r || "(Trống)",
+			citations: i,
+			trace_id: a || void 0,
+			dlp_action: o || void 0,
+			speed_label: it(r, performance.now() - n),
+			model: e.loadedModelName,
+			structured_valid: s,
+			schema_errors: c
+		}] : t), await e.onAfterDone();
+	} catch (t) {
+		if (t instanceof Error && t.name === "AbortError") e.onUpdateMessages((e) => [...e.slice(0, -1), {
+			role: "assistant",
+			content: r || "(Đã dừng bởi người dùng)",
+			speed_label: "⏹ Đã dừng"
+		}]);
+		else {
+			let n = t instanceof Error ? t.message : String(t);
+			e.onUpdateMessages((e) => [...e.slice(0, -1), {
+				role: "assistant",
+				content: `❌ ${n}`
+			}]), e.notify(n, "error");
+		}
+	}
+}
+// src/views/UnifiedWorkspaceView.tsx
+function ht({ bridge: e = {} }) {
+	let { t } = Ee(), n = typeof window < "u" && window.evoEdition === "Enterprise", [r, i] = G("unified-chat"), [a, o] = G(!0), s = q(null), c = q(!1), [l, u] = G([]), [d, f] = G(() => e.initialPrompt?.starter_message || ""), [p, m] = G(!1), [h, g] = G({
+		idx: null,
+		text: ""
+	}), _ = q(null), v = q(null), [y, b] = G(() => !!e.initialEnableRag), [x, S] = G(!1), [C, w] = G(!1), [T, E] = G([]), [D, O] = G(""), [ee, k] = G(null), [A, j] = G(!1), [M, N] = G(!1), [P, F] = G([]), [te, ne] = G({
+		enabled: !1,
+		name: Ze.summary.name,
+		text: Ze.summary.schema
+	}), re = q(null), ie = q(null), [ae, I] = G(!1), [oe, L] = G(!1), [se, R] = G([]), [ce, le] = G("general"), [z, ue] = G({
 		backend: "edge",
 		model: "micro-core-edge"
-	}), [Ve, He] = U("edge"), [We, Je] = U("micro-core-edge"), [Ye, Xe] = U(""), [Ze, Qe] = U(""), [$e, et] = U(() => e.initialPrompt?.system_prompt || Ke.general.prompt), [tt, nt] = U("0.7"), [rt, it] = U("0.9"), [at, ot] = U("1024"), [st, ct] = U("1.1"), [lt, ut] = U(!1), $ = ve((t, n = "info") => {
-		e.toast ? e.toast(t, n) : Ae(t, n);
-	}, [e]);
-	ge(() => () => {
-		if (P.current) try {
-			P.current.abort();
+	}), [B, de] = G(!1), [V, fe] = G(() => ({
+		backend: "edge",
+		modelPath: "micro-core-edge",
+		baseUrl: "",
+		apiKey: "",
+		systemPrompt: e.initialPrompt?.system_prompt || Qe.general.prompt,
+		temperature: "0.7",
+		topP: "0.9",
+		maxTokens: "1024",
+		repPenalty: "1.1"
+	})), H = J((e) => {
+		fe((t) => ({
+			...t,
+			...e
+		}));
+	}, []), U = J((t, n = "info") => {
+		e.toast ? e.toast(t, n) : He(t, n);
+	}, [e]), W = J(() => g({
+		idx: null,
+		text: ""
+	}), []), pe = J((e) => {
+		e.systemPrompt && H({ systemPrompt: e.systemPrompt }), e.tenantId !== void 0 && O(e.tenantId);
+	}, [H]), K = ut({
+		selectedTenantId: D,
+		systemPrompt: V.systemPrompt,
+		notify: U,
+		downloadFile: e.downloadFile,
+		onReplaceMessages: u,
+		onSyncSessionMeta: pe,
+		onResetDpoEdit: W
+	});
+	me(() => () => {
+		try {
+			_.current?.abort();
 		} catch {}
-	}, []), ge(() => {
-		ne.current?.scrollIntoView({
+	}, []), me(() => {
+		v.current?.scrollIntoView({
 			behavior: "smooth",
 			block: "end"
 		});
-	}, [k.length, M]), ge(() => {
-		r === "model-runner" && a.current && !o.current && e.renderModelRunnerLab && (o.current = !0, e.renderModelRunnerLab(a.current));
+	}, [l.length, p]), me(() => {
+		r === "model-runner" && s.current && !c.current && e.renderModelRunnerLab && (c.current = !0, e.renderModelRunnerLab(s.current));
 	}, [r, e]);
-	let dt = ve(async () => {
+	let he = J(async () => {
 		try {
-			let e = await J("/api/chat/sessions");
-			m(e.sessions || []);
-		} catch {}
-	}, []), ft = ve(async () => {
-		try {
-			let e = (await J("/api/workspaces")).workspaces || [];
-			v(e);
-			let t = e.find((e) => (e.ma_workspace || e.id) === y)?.ma_workspace || e[0]?.ma_workspace || e[0]?.id || "mac_dinh";
-			b(t);
-			let n = await J(`/api/workspaces/sessions?workspace_id=${encodeURIComponent(t)}`);
-			C(n.sessions || []);
-		} catch {}
-	}, [y]), pt = ve(async () => {
-		try {
-			let e = await J("/api/rag/stats");
-			fe(e);
+			let e = await Z("/api/rag/stats");
+			k(e);
 		} catch {}
 	}, []);
-	ge(() => {
+	me(() => {
 		let t = !0;
 		return (async () => {
 			try {
-				let [n, r] = await Promise.all([J("/api/chat/config"), J("/api/prompts").catch(() => ({ prompts: [] }))]);
+				let [n, r] = await Promise.all([Z("/api/chat/config"), Z("/api/prompts").catch(() => ({ prompts: [] }))]);
 				if (!t) return;
 				let i = n.config || {}, a = n.loaded || {};
-				Be({
+				ue({
 					backend: a.backend && a.backend !== "none" ? a.backend : i.backend || "edge",
 					model: a.model || i.model_path || "micro-core-edge",
 					lora_path: a.lora_path || ""
-				}), i.backend && He(i.backend), i.model_path && Je(i.model_path), i.base_url && Xe(i.base_url), i.system_prompt && !e.initialPrompt?.system_prompt && et(i.system_prompt), i.temperature !== void 0 && nt(String(i.temperature)), i.max_tokens !== void 0 && ot(String(i.max_tokens)), Pe(r.prompts || []);
+				}), fe((t) => ({
+					...t,
+					backend: i.backend || t.backend,
+					modelPath: i.model_path || t.modelPath,
+					baseUrl: i.base_url || t.baseUrl,
+					systemPrompt: i.system_prompt && !e.initialPrompt?.system_prompt ? i.system_prompt : t.systemPrompt,
+					temperature: i.temperature === void 0 ? t.temperature : String(i.temperature),
+					maxTokens: i.max_tokens === void 0 ? t.maxTokens : String(i.max_tokens)
+				})), R(r.prompts || []);
 			} catch {}
 			if (t && (await Promise.all([
-				dt(),
-				ft(),
-				pt()
+				K.loadChatSessions(),
+				K.loadWorkspaces(),
+				he()
 			]), n && t)) try {
-				let e = await J("/api/enterprise/my-tenants");
-				t && ue(e.tenants || []);
+				let e = await Z("/api/enterprise/my-tenants");
+				t && E(e.tenants || []);
 			} catch {}
 		})(), () => {
 			t = !1;
@@ -2182,388 +3964,161 @@ function Je({ bridge: e = {} }) {
 	}, [
 		e.initialPrompt,
 		n,
-		dt,
-		ft,
-		pt
+		he,
+		K.loadChatSessions,
+		K.loadWorkspaces
 	]);
-	let mt = async (e) => {
-		try {
-			let t = (await J(`/api/chat/sessions/${encodeURIComponent(e)}`)).session;
-			if (!t) return;
-			u("chat"), g(e), A(t.messages || []), t.system_prompt && et(t.system_prompt), t.tenant_id !== void 0 && B(t.tenant_id || ""), F(null);
-		} catch (e) {
-			$(e instanceof Error ? e.message : String(e), "error");
-		}
-	}, ht = async () => {
-		try {
-			let e = (await Y("/api/chat/sessions", {
-				title: "Cuộc trò chuyện mới",
-				system_prompt: $e.trim(),
-				tenant_id: z
-			})).session?.chat_id || "";
-			u("chat"), g(e), A([]), F(null), await dt(), $("Đã tạo cuộc trò chuyện mới!", "ok");
-		} catch (e) {
-			$(e instanceof Error ? e.message : String(e), "error");
-		}
-	}, gt = async (e) => {
-		try {
-			await De(`/api/chat/sessions/${encodeURIComponent(e)}`), h === e && (g(""), A([])), await dt();
-		} catch (e) {
-			$(e instanceof Error ? e.message : String(e), "error");
-		}
-	}, _t = async (e) => {
-		if (T(e), !e) A([]);
-		else try {
-			let t = ((await J(`/api/workspaces/messages?session_id=${encodeURIComponent(e)}`)).messages || []).map((e) => ({
-				role: e.vai_tro === "user" || e.role === "user" ? "user" : "assistant",
-				content: e.noi_dung || e.content || "",
-				rating: e.danh_gia || e.rating || "",
-				workspace_msg_id: e.id || e.id_tin_nhan
-			}));
-			A(t), F(null);
-		} catch (e) {
-			$(e instanceof Error ? e.message : String(e), "error");
-		}
-	}, vt = async (e) => {
-		b(e);
-		try {
-			let t = (await J(`/api/workspaces/sessions?workspace_id=${encodeURIComponent(e)}`)).sessions || [];
-			C(t);
-			let n = t[0]?.ma_phien || t[0]?.id || "";
-			await _t(n);
-		} catch (e) {
-			$(e instanceof Error ? e.message : String(e), "error");
-		}
-	}, yt = async () => {
-		let e = E.trim();
-		if (e) try {
-			await Y("/api/workspaces", { name: e }), D(""), $(`Đã tạo workspace '${e}'`, "ok"), await ft();
-		} catch (e) {
-			$(e instanceof Error ? e.message : String(e), "error");
-		}
-	}, bt = async () => {
-		try {
-			let e = await Y("/api/workspaces/sessions", {
-				workspace_id: y || "mac_dinh",
-				title: `Phiên ${(/* @__PURE__ */ new Date()).toLocaleTimeString()}`
-			}), t = e.ma_phien || e.id || "";
-			await vt(y || "mac_dinh"), t && await _t(t), $("Đã tạo phiên Workspace SQLite mới!", "ok");
-		} catch (e) {
-			$(e instanceof Error ? e.message : String(e), "error");
-		}
-	}, xt = async () => {
-		try {
-			let t = await Y("/api/workspaces/export-dpo", { workspace_id: y || null });
-			t.duong_dan && ee(t.duong_dan), $("Đã xuất DPO dataset từ Workspace!", "ok"), e.downloadFile && t.duong_dan && e.downloadFile(t.duong_dan);
-		} catch (e) {
-			$(e instanceof Error ? e.message : String(e), "error");
-		}
-	}, St = async (e) => {
+	let ge = async (e) => {
 		let t = Array.from(e);
 		if (t.length) {
-			V(!0);
+			j(!0);
 			try {
 				for (let e of t) {
 					let t = new FormData();
 					t.append("file", e), t.append("chunk_size", "300");
-					let n = await Oe("/api/rag/upload", t);
-					$(`📎 Đã nạp '${e.name}' vào .vaidb (${n.chunks ?? 0} chunks${n.ocr_used ? " • OCR" : ""}) & tự bật RAG!`, "ok");
+					let n = await ze("/api/rag/upload", t);
+					U(`📎 Đã nạp '${e.name}' vào .vaidb (${n.chunks ?? 0} chunks${n.ocr_used ? " • OCR" : ""}) & tự bật RAG!`, "ok");
 				}
-				oe(!0), await pt();
+				b(!0), await he();
 			} catch (e) {
-				$(e instanceof Error ? e.message : String(e), "error");
+				U(e instanceof Error ? e.message : String(e), "error");
 			} finally {
-				V(!1), he.current && (he.current.value = "");
+				j(!1), re.current && (re.current.value = "");
 			}
 		}
-	}, Ct = async (e) => {
-		let t = Array.from(e).filter((e) => e.type.startsWith("image/"));
-		if (!t.length) {
-			$("Vui lòng chọn tệp ảnh PNG, JPEG, WEBP hoặc GIF.", "warn");
-			return;
-		}
-		let n = Math.max(0, 4 - W.length);
-		if (n <= 0) {
-			$("Tối đa 4 ảnh Vision mỗi lượt gửi.", "warn");
-			return;
-		}
-		let r = [];
-		for (let e of t.slice(0, n)) {
-			if (e.size > 8388608) {
-				$(`Ảnh '${e.name}' vượt quá 8 MB.`, "warn");
-				continue;
-			}
-			let t = await new Promise((t, n) => {
-				let r = new FileReader();
-				r.onload = () => t(String(r.result || "")), r.onerror = () => n(/* @__PURE__ */ Error("Không thể đọc tệp ảnh.")), r.readAsDataURL(e);
-			});
-			r.push({
-				name: e.name,
-				mime_type: e.type || "image/png",
-				data_url: t,
-				size_bytes: e.size
-			});
-		}
-		r.length > 0 && (ye((e) => [...e, ...r].slice(0, 4)), $(`🖼️ Đã đính kèm ${r.length} ảnh Vision!`, "ok")), be.current && (be.current.value = "");
-	}, wt = () => {
-		if (!xe) return null;
+	}, _e = async (e) => {
 		try {
-			let e = JSON.parse(Te);
-			return e && typeof e == "object" && !Array.isArray(e) ? e : ($("JSON Schema phải là một JSON object hợp lệ.", "error"), null);
+			let t = await at(e, P.length, U);
+			t.length > 0 && (F((e) => [...e, ...t].slice(0, 4)), U(`🖼️ Đã đính kèm ${t.length} ảnh Vision!`, "ok"));
 		} catch (e) {
-			return $(`JSON Schema lỗi cú pháp: ${e instanceof Error ? e.message : String(e)}`, "error"), null;
-		}
-	}, Tt = async () => {
-		ut(!0);
-		try {
-			let e = await Y("/api/chat/load", {
-				backend: Ve,
-				model_path: We.trim() || "micro-core-edge",
-				base_url: Ye.trim(),
-				api_key: Ze.trim(),
-				save_config: !0,
-				system_prompt: $e.trim(),
-				temperature: qe(tt, .7),
-				max_tokens: qe(at, 1024)
-			});
-			e.loaded && Be(e.loaded), Qe(""), $(e.status || "Đã lưu & kết nối model thành công!", "ok"), q(!1);
-		} catch (e) {
-			$(e instanceof Error ? e.message : String(e), "error");
+			U(e instanceof Error ? e.message : String(e), "error");
 		} finally {
-			ut(!1);
+			ie.current && (ie.current.value = "");
 		}
-	}, Et = async (e, t, n) => {
-		let r = k[e];
+	}, ve = async () => {
+		de(!0);
+		try {
+			let e = await Q("/api/chat/load", {
+				backend: V.backend,
+				model_path: V.modelPath.trim() || "micro-core-edge",
+				base_url: V.baseUrl.trim(),
+				api_key: V.apiKey.trim(),
+				save_config: !0,
+				system_prompt: V.systemPrompt.trim(),
+				temperature: et(V.temperature, .7),
+				max_tokens: et(V.maxTokens, 1024)
+			});
+			e.loaded && ue(e.loaded), H({ apiKey: "" }), U(e.status || "Đã lưu & kết nối model thành công!", "ok"), I(!1);
+		} catch (e) {
+			U(e instanceof Error ? e.message : String(e), "error");
+		} finally {
+			de(!1);
+		}
+	}, ye = async (e, t, n) => {
+		let r = l[e];
 		if (r) try {
-			if (l === "workspace" && r.workspace_msg_id) await Y("/api/workspaces/feedback", {
+			if (K.railMode === "workspace" && r.workspace_msg_id) await Q("/api/workspaces/feedback", {
 				message_id: r.workspace_msg_id,
 				rating: t,
 				...n ? { corrected_answer: n } : {}
 			});
-			else if (h) await Y(`/api/chat/sessions/${encodeURIComponent(h)}/feedback`, {
+			else if (K.activeChatId) await Q(`/api/chat/sessions/${encodeURIComponent(K.activeChatId)}/feedback`, {
 				message_index: e,
 				rating: t,
 				...n ? { corrected_answer: n } : {}
 			});
 			else {
-				$("Hãy lưu trong phiên Chat hoặc Workspace để ghi nhận DPO.", "warn");
+				U("Hãy lưu trong phiên Chat hoặc Workspace để ghi nhận DPO.", "warn");
 				return;
 			}
-			A((n) => n.map((n, r) => r === e ? {
+			u((n) => n.map((n, r) => r === e ? {
 				...n,
 				rating: t
-			} : n)), F(null), ae(""), $(n ? "✅ Đã lưu cặp sửa (Chosen) vào DPO!" : `Đã ghi nhận đánh giá ${t === "up" ? "👍" : "👎"}!`, "ok");
+			} : n)), W(), U(n ? "✅ Đã lưu cặp sửa (Chosen) vào DPO!" : `Đã ghi nhận đánh giá ${t === "up" ? "👍" : "👎"}!`, "ok");
 		} catch (e) {
-			$(e instanceof Error ? e.message : String(e), "error");
+			U(e instanceof Error ? e.message : String(e), "error");
 		}
-	}, Dt = async (e) => {
-		if (M) return;
-		let t = (e ?? te).trim();
+	}, be = async (e) => {
+		if (p) return;
+		let t = (e ?? d).trim();
 		if (!t) return;
-		if (j(""), l === "workspace") {
-			N(!0);
+		if (f(""), K.railMode === "workspace") {
+			m(!0);
 			try {
-				let e = w;
+				let e = K.activeWsSessionId;
 				if (!e) {
-					let n = await Y("/api/workspaces/sessions", {
-						workspace_id: y || "mac_dinh",
+					let n = await Q("/api/workspaces/sessions", {
+						workspace_id: K.activeWorkspaceId || "mac_dinh",
 						title: t.slice(0, 36)
 					});
-					e = n.ma_phien || n.id || "", T(e);
+					e = n.ma_phien || n.id || "", K.setActiveWsSessionId(e);
 				}
-				await Y("/api/workspaces/messages", {
+				await Q("/api/workspaces/messages", {
 					session_id: e,
 					message: t
-				}), await vt(y || "mac_dinh"), e && await _t(e);
+				}), await K.selectWorkspace(K.activeWorkspaceId || "mac_dinh"), e && await K.loadWorkspaceMessages(e);
 			} catch (e) {
-				$(e instanceof Error ? e.message : String(e), "error");
+				U(e instanceof Error ? e.message : String(e), "error");
 			} finally {
-				N(!1);
+				m(!1);
 			}
 			return;
 		}
-		let r = wt();
-		if (xe && !r) return;
-		let i = [...W];
-		if (ye([]), n && R) {
-			N(!0);
-			let e = new AbortController();
-			P.current = e;
-			let n = [], a = "", o = [], s = null, c = [];
-			A((e) => [
-				...e,
-				{
-					role: "user",
-					content: t,
-					images: i.length ? i : void 0
-				},
-				{
-					role: "assistant",
-					content: "🔧 Đang khởi chạy vòng lặp Native ReAct MCP..."
-				}
-			]);
-			try {
-				await ke("/api/enterprise/agents/tool-chat/stream", {
-					message: t,
-					tenant_id: z || null,
-					max_steps: 4,
-					images: i,
-					response_schema: r,
-					response_schema_name: Ce
-				}, (e, t) => {
-					if (e === "tool_call") n.push({
-						tool: String(t.name || "tool"),
-						name: String(t.name || "tool"),
-						arguments: t.arguments || {},
-						status: "running"
-					});
-					else if (e === "tool_result") {
-						let e = n.findIndex((e) => e.name === String(t.name || "") && e.status === "running");
-						e >= 0 ? n[e] = {
-							...n[e],
-							status: String(t.status || "ok"),
-							approval_id: typeof t.approval_id == "string" ? t.approval_id : void 0
-						} : n.push({
-							tool: String(t.name || "tool"),
-							status: String(t.status || "ok"),
-							approval_id: typeof t.approval_id == "string" ? t.approval_id : void 0
-						});
-					} else if (e === "hitl_pending") {
-						let e = String(t.approval_id || "");
-						e && !o.includes(e) && o.push(e);
-					} else if (e === "token") t.delta === void 0 ? t.text !== void 0 && (a = String(t.text)) : a += String(t.delta);
-					else if (e === "done") typeof t.answer == "string" && (a = t.answer), Array.isArray(t.pending_approvals) && (o = t.pending_approvals.map(String)), typeof t.structured_valid == "boolean" && (s = t.structured_valid), Array.isArray(t.schema_errors) && (c = t.schema_errors.map(String));
-					else if (e === "error") throw Error(String(t.error || "MCP Stream Error"));
-					A((e) => {
-						let t = [...e];
-						return t[t.length - 1] = {
-							role: "assistant",
-							content: a || "🔧 Đang thực thi công cụ MCP...",
-							tool_calls: [...n],
-							pending_approvals: [...o],
-							structured_valid: s,
-							schema_errors: c
-						}, t;
-					});
-				}, e.signal);
-			} catch (e) {
-				if (!(e instanceof Error && e.name === "AbortError")) {
-					let t = e instanceof Error ? e.message : String(e);
-					A((e) => {
-						let n = [...e];
-						return n[n.length - 1] = {
-							role: "assistant",
-							content: `❌ ${t}`
-						}, n;
-					}), $(t, "error");
-				}
-			} finally {
-				N(!1), P.current = null;
+		let r = null;
+		if (te.enabled) {
+			let e = tt(te.text);
+			if (!e.ok) {
+				U(e.error, "error");
+				return;
 			}
-			return;
+			r = e.value;
 		}
-		let a = h;
-		if (!a) try {
-			a = (await Y("/api/chat/sessions", {
-				title: t.slice(0, 42),
-				system_prompt: $e.trim(),
-				tenant_id: z
-			})).session?.chat_id || "", g(a);
-		} catch {}
-		let o = k.slice(-12).map((e) => ({
-			role: e.role,
-			content: e.content
-		}));
-		A((e) => [
-			...e,
-			{
-				role: "user",
-				content: t,
-				images: i.length ? i : void 0
-			},
-			{
-				role: "assistant",
-				content: ""
-			}
-		]), N(!0);
-		let s = new AbortController();
-		P.current = s;
-		let c = performance.now(), u = "", d = [], f = "", p = "", m = null, _ = [], v = null;
+		let i = [...P];
+		F([]), m(!0);
+		let a = new AbortController();
+		_.current = a;
 		try {
-			if (await ke("/api/chat/stream", {
-				message: t,
-				history: o,
-				chat_id: a || void 0,
-				tenant_id: z || void 0,
-				enable_memgpt: L,
-				enable_rag: I,
-				show_speed: !r,
-				system_prompt: $e.trim(),
-				temperature: qe(tt, .7),
-				top_p: qe(rt, .9),
-				max_tokens: qe(at, 1024),
-				repetition_penalty: qe(st, 1.1),
+			n && C ? await pt({
+				text: t,
+				tenantId: D,
 				images: i,
-				response_schema: r,
-				response_schema_name: Ce
-			}, (e, t) => {
-				e === "token" ? (t.delta === void 0 ? t.text !== void 0 && (u = String(t.text)) : u += String(t.delta), A((e) => {
-					let t = [...e];
-					return t.length > 0 && (t[t.length - 1] = {
-						...t[t.length - 1],
-						content: u
-					}), t;
-				})) : e === "done" ? (t.text !== void 0 && (u = String(t.text)), Array.isArray(t.citations) && (d = t.citations), typeof t.trace_id == "string" && (f = t.trace_id), typeof t.dlp_action == "string" && (p = t.dlp_action), typeof t.structured_valid == "boolean" && (m = t.structured_valid), Array.isArray(t.schema_errors) && (_ = t.schema_errors.map(String))) : e === "error" && (v = Error(String(t.error || t.detail || "Lỗi suy luận SSE")));
-			}, s.signal), v) throw v;
-			let e = Math.max(.05, (performance.now() - c) / 1e3), n = `⚡ ${(Math.max(1, Math.round(u.split(/\s+/).filter(Boolean).length * 1.3)) / e).toFixed(1)} tok/s • ${e.toFixed(1)}s`;
-			A((e) => {
-				let t = [...e];
-				return t.length > 0 && (t[t.length - 1] = {
-					role: "assistant",
-					content: u || "(Trống)",
-					citations: d,
-					trace_id: f || void 0,
-					dlp_action: p || void 0,
-					speed_label: n,
-					model: ze.model,
-					structured_valid: m,
-					schema_errors: _
-				}), t;
-			}), await dt();
-		} catch (e) {
-			if (e instanceof Error && e.name === "AbortError") A((e) => {
-				let t = [...e];
-				return t.length > 0 && (t[t.length - 1] = {
-					role: "assistant",
-					content: u || "(Đã dừng bởi người dùng)",
-					speed_label: "⏹ Đã dừng"
-				}), t;
+				activeSchema: r,
+				schemaName: te.name,
+				signal: a.signal,
+				onUpdateMessages: u,
+				notify: U
+			}) : await mt({
+				text: t,
+				history: l,
+				chatId: K.activeChatId,
+				tenantId: D,
+				enableMemgpt: x,
+				enableRag: y,
+				form: V,
+				loadedModelName: z.model,
+				images: i,
+				activeSchema: r,
+				schemaName: te.name,
+				signal: a.signal,
+				onEnsureChatId: K.setActiveChatId,
+				onUpdateMessages: u,
+				onAfterDone: K.loadChatSessions,
+				notify: U
 			});
-			else {
-				let t = e instanceof Error ? e.message : String(e);
-				A((e) => {
-					let n = [...e];
-					return n.length > 0 && (n[n.length - 1] = {
-						role: "assistant",
-						content: `❌ ${t}`
-					}), n;
-				}), $(t, "error");
-			}
 		} finally {
-			N(!1), P.current = null;
+			m(!1), _.current = null;
 		}
-	}, Ot = _e(() => {
-		let e = d.trim().toLowerCase();
-		return e ? p.filter((t) => t.title.toLowerCase().includes(e)) : p;
-	}, [p, d]), kt = Number(de?.total_docs ?? 0), At = Number(de?.total_chunks ?? 0), jt = de?.embedding_status?.mode === "dense";
-	return /* @__PURE__ */ Z("div", {
+	}, xe = (e) => {
+		e.openRunner ? i("model-runner") : (e.enableRag && b(!0), e.prompt && be(e.prompt));
+	}, Se = Number(ee?.total_docs ?? 0), Ce = Number(ee?.total_chunks ?? 0), we = ee?.embedding_status?.mode === "dense";
+	return /* @__PURE__ */ X("div", {
 		class: "u-ws-root",
 		"data-preact-root": "1",
 		children: [
-			/* @__PURE__ */ Z("div", {
+			/* @__PURE__ */ X("div", {
 				class: "subtabs u-ws-top-tabs",
 				role: "tablist",
-				children: [/* @__PURE__ */ Z("button", {
+				children: [/* @__PURE__ */ X("button", {
 					type: "button",
 					role: "tab",
 					"aria-selected": r === "unified-chat" ? "true" : "false",
@@ -2572,7 +4127,7 @@ function Je({ bridge: e = {} }) {
 					"data-sub": "unified-chat",
 					onClick: () => i("unified-chat"),
 					children: t("ws.tab.workspace")
-				}), /* @__PURE__ */ Z("button", {
+				}), /* @__PURE__ */ X("button", {
 					type: "button",
 					role: "tab",
 					"aria-selected": r === "model-runner" ? "true" : "false",
@@ -2583,843 +4138,172 @@ function Je({ bridge: e = {} }) {
 					children: t("ws.tab.runner")
 				})]
 			}),
-			/* @__PURE__ */ Z("div", {
+			/* @__PURE__ */ X("div", {
 				class: `subpanel${r === "unified-chat" ? " active" : ""}`,
 				id: "sub-unified-chat",
 				role: "tabpanel",
 				"aria-hidden": r === "unified-chat" ? "false" : "true",
-				children: /* @__PURE__ */ Z("div", {
-					class: `uw-shell${s ? "" : " rail-collapsed"}`,
+				children: /* @__PURE__ */ X("div", {
+					class: `uw-shell${a ? "" : " rail-collapsed"}`,
 					children: [
-						/* @__PURE__ */ Z("aside", {
-							class: "uw-rail card",
-							"aria-label": "Chat history and workspaces",
-							children: [/* @__PURE__ */ Z("div", {
-								class: "uw-rail-mode",
-								role: "group",
-								children: [/* @__PURE__ */ Z("button", {
-									type: "button",
-									class: `uw-mode-pill${l === "chat" ? " active" : ""}`,
-									id: "btn-uw-mode-chat",
-									onClick: () => {
-										u("chat"), F(null);
-									},
-									children: t("ws.mode.chat")
-								}), /* @__PURE__ */ Z("button", {
-									type: "button",
-									class: `uw-mode-pill${l === "workspace" ? " active" : ""}`,
-									id: "btn-uw-mode-ws",
-									onClick: () => {
-										u("workspace"), ft();
-									},
-									children: t("ws.mode.dpo")
-								})]
-							}), l === "chat" ? /* @__PURE__ */ Z(S, { children: [
-								/* @__PURE__ */ Z("button", {
-									type: "button",
-									class: "btn btn-ok btn-sm uw-full-btn",
-									id: "btn-uw-new-chat",
-									onClick: () => void ht(),
-									children: t("ws.new_chat")
-								}),
-								/* @__PURE__ */ Z("input", {
-									type: "search",
-									class: "uw-rail-search",
-									placeholder: t("ws.search_sessions"),
-									value: d,
-									onInput: (e) => f(e.currentTarget.value)
-								}),
-								/* @__PURE__ */ Z("div", {
-									class: "uw-sess-list",
-									children: Ot.length === 0 ? /* @__PURE__ */ Z("div", {
-										class: "subtitle uw-empty-rail",
-										children: t("ws.empty_sessions")
-									}) : Ot.map((e) => /* @__PURE__ */ Z("div", {
-										class: `chat-sess-item${e.chat_id === h ? " active" : ""}`,
-										onClick: () => void mt(e.chat_id),
-										children: [/* @__PURE__ */ Z("div", {
-											class: "chat-sess-title",
-											title: e.title,
-											children: e.title
-										}), /* @__PURE__ */ Z("div", {
-											class: "uw-sess-meta",
-											children: [/* @__PURE__ */ Z("span", {
-												class: "subtitle",
-												children: e.message_count ?? 0
-											}), /* @__PURE__ */ Z("button", {
-												type: "button",
-												class: "btn-del-chat-sess",
-												title: "Xóa",
-												onClick: (t) => {
-													t.stopPropagation(), gt(e.chat_id);
-												},
-												children: "✕"
-											})]
-										})]
-									}, e.chat_id))
-								})
-							] }) : /* @__PURE__ */ Z("div", {
-								class: "uw-ws-pane",
-								children: [
-									/* @__PURE__ */ Z("div", {
-										class: "uw-ws-create",
-										children: [/* @__PURE__ */ Z("input", {
-											type: "text",
-											placeholder: t("ws.new_ws_placeholder"),
-											value: E,
-											onInput: (e) => D(e.currentTarget.value)
-										}), /* @__PURE__ */ Z("button", {
-											type: "button",
-											class: "btn btn-ok btn-sm",
-											onClick: () => void yt(),
-											children: "➕"
-										})]
-									}),
-									/* @__PURE__ */ Z("label", {
-										for: "uw-ws-select",
-										children: "Workspace (SQLite)"
-									}),
-									/* @__PURE__ */ Z("select", {
-										id: "uw-ws-select",
-										value: y,
-										onChange: (e) => void vt(e.currentTarget.value),
-										children: _.map((e) => {
-											let t = e.ma_workspace || e.id || "mac_dinh";
-											return /* @__PURE__ */ Z("option", {
-												value: t,
-												children: e.ten || e.name || t
-											}, t);
-										})
-									}),
-									/* @__PURE__ */ Z("div", {
-										class: "uw-ws-btns",
-										children: [/* @__PURE__ */ Z("button", {
-											type: "button",
-											class: "btn btn-ok btn-sm",
-											onClick: () => void bt(),
-											children: t("ws.new_session")
-										}), /* @__PURE__ */ Z("button", {
-											type: "button",
-											class: "btn btn-outline btn-sm",
-											onClick: () => void xt(),
-											children: t("ws.export_dpo")
-										})]
-									}),
-									/* @__PURE__ */ Z("div", {
-										class: "uw-sess-list",
-										children: x.length === 0 ? /* @__PURE__ */ Z("div", {
-											class: "subtitle uw-empty-rail",
-											children: t("ws.empty_sessions")
-										}) : x.map((e) => {
-											let t = e.ma_phien || e.id || "";
-											return /* @__PURE__ */ Z("div", {
-												class: `chat-sess-item${t === w ? " active" : ""}`,
-												onClick: () => void _t(t),
-												children: /* @__PURE__ */ Z("div", {
-													class: "chat-sess-title",
-													children: e.tieu_de || e.title || t
-												})
-											}, t);
-										})
-									}),
-									e.downloadFile && /* @__PURE__ */ Z("button", {
-										type: "button",
-										class: "btn btn-outline btn-sm uw-full-btn",
-										onClick: () => e.downloadFile && void e.downloadFile(O),
-										children: "⬇️ Tải DPO (.jsonl)"
-									})
-								]
-							})]
-						}),
-						/* @__PURE__ */ Z("section", {
-							class: `uw-stage card${H ? " is-dragging" : ""}`,
-							onDragOver: (e) => {
-								e.preventDefault(), me(!0);
+						/* @__PURE__ */ X(ft, {
+							t,
+							railMode: K.railMode,
+							onSwitchMode: (e) => {
+								K.setRailMode(e), W(), e === "workspace" && K.loadWorkspaces();
 							},
-							onDragLeave: () => me(!1),
+							sessionFilter: K.sessionFilter,
+							onSessionFilterChange: K.setSessionFilter,
+							filteredSessions: K.filteredSessions,
+							activeChatId: K.activeChatId,
+							onCreateNewChat: () => void K.createNewChat(),
+							onOpenChatSession: (e) => void K.openChatSession(e),
+							onDeleteChatSession: (e) => void K.deleteChatSession(e),
+							workspaces: K.workspaces,
+							activeWorkspaceId: K.activeWorkspaceId,
+							onSelectWorkspace: (e) => void K.selectWorkspace(e),
+							newWsName: K.newWsName,
+							onNewWsNameChange: K.setNewWsName,
+							onCreateWorkspace: () => void K.createWorkspace(),
+							wsSessions: K.wsSessions,
+							activeWsSessionId: K.activeWsSessionId,
+							onCreateWsSession: () => void K.createWsSession(),
+							onLoadWsMessages: (e) => void K.loadWorkspaceMessages(e),
+							onExportWorkspaceDpo: () => void K.exportWorkspaceDpo(),
+							onDownloadDpo: e.downloadFile ? () => void e.downloadFile?.(K.lastDpoPath) : void 0
+						}),
+						/* @__PURE__ */ X("section", {
+							class: `uw-stage card${M ? " is-dragging" : ""}`,
+							onDragOver: (e) => {
+								e.preventDefault(), N(!0);
+							},
+							onDragLeave: () => N(!1),
 							onDrop: (e) => {
-								e.preventDefault(), me(!1), e.dataTransfer?.files?.length && St(e.dataTransfer.files);
+								e.preventDefault(), N(!1), e.dataTransfer?.files?.length && ge(e.dataTransfer.files);
 							},
 							children: [
-								H && /* @__PURE__ */ Z("div", {
+								M && /* @__PURE__ */ X("div", {
 									class: "uw-drop-overlay",
-									children: /* @__PURE__ */ Z("div", {
+									children: /* @__PURE__ */ X("div", {
 										class: "uw-drop-box",
 										children: t("ws.drop_hint")
 									})
 								}),
-								/* @__PURE__ */ Z("header", {
-									class: "uw-header",
-									children: [/* @__PURE__ */ Z("div", {
-										class: "uw-header-left",
-										children: [
-											/* @__PURE__ */ Z("button", {
-												type: "button",
-												class: "btn btn-sm btn-outline",
-												title: "Toggle history rail",
-												onClick: () => c((e) => !e),
-												children: "☰"
-											}),
-											/* @__PURE__ */ Z("button", {
-												type: "button",
-												class: "uw-model-pill",
-												id: "btn-uw-model-pill",
-												onClick: () => q(!0),
-												children: [
-													/* @__PURE__ */ Z("span", {
-														class: "uw-dot-ok",
-														"aria-hidden": "true"
-													}),
-													/* @__PURE__ */ Z("strong", { children: ze.model || "micro-core-edge" }),
-													/* @__PURE__ */ Z("span", {
-														class: "uw-pill-sub",
-														children: [
-															"(",
-															ze.backend || "edge",
-															")"
-														]
-													}),
-													ze.lora_path && /* @__PURE__ */ Z(Q, {
-														tone: "accent",
-														compact: !0,
-														children: "🧩 LoRA"
-													})
-												]
-											}),
-											At > 0 && /* @__PURE__ */ Z(Q, {
-												tone: jt ? "ok" : "info",
-												compact: !0,
-												children: [
-													"📚 ",
-													kt,
-													" docs • ",
-													At,
-													" chunks"
-												]
-											})
-										]
-									}), /* @__PURE__ */ Z("div", {
-										class: "uw-header-right",
-										children: [
-											/* @__PURE__ */ Z("div", {
-												class: "uw-popover-wrap",
-												children: [/* @__PURE__ */ Z("button", {
-													type: "button",
-													class: "btn btn-sm btn-outline",
-													id: "btn-uw-prompts",
-													onClick: () => Me((e) => !e),
-													children: t("ws.prompt_lib")
-												}), X && /* @__PURE__ */ Z("div", {
-													class: "uw-popover card",
-													children: [/* @__PURE__ */ Z("div", {
-														class: "u-card-head",
-														children: [/* @__PURE__ */ Z("strong", { children: "📚 Thư viện Prompt Phòng ban" }), /* @__PURE__ */ Z("button", {
-															type: "button",
-															class: "btn btn-sm btn-outline",
-															onClick: () => Me(!1),
-															children: "✕"
-														})]
-													}), Ne.length === 0 ? /* @__PURE__ */ Z("div", {
-														class: "subtitle",
-														children: "Chưa có mẫu Prompt. Tạo tại mục Agents & DAG → Thư viện Prompt."
-													}) : /* @__PURE__ */ Z("div", {
-														class: "uw-prompt-list",
-														children: Ne.slice(0, 8).map((e) => /* @__PURE__ */ Z("button", {
-															type: "button",
-															class: "uw-prompt-item",
-															onClick: () => {
-																e.system_prompt && et(e.system_prompt), e.starter_message && j(e.starter_message), Me(!1), $(`Đã nạp Prompt '${e.title}'!`, "ok");
-															},
-															children: [/* @__PURE__ */ Z("strong", { children: e.title }), /* @__PURE__ */ Z("span", {
-																class: "subtitle",
-																children: e.department || "Chung"
-															})]
-														}, e.id))
-													})]
-												})]
-											}),
-											/* @__PURE__ */ Z("button", {
-												type: "button",
-												class: "btn btn-sm btn-outline",
-												id: "btn-uw-settings",
-												onClick: () => q((e) => !e),
-												children: t("ws.model_settings")
-											}),
-											/* @__PURE__ */ Z("button", {
-												type: "button",
-												class: "btn btn-sm btn-outline",
-												id: "btn-uw-clear",
-												onClick: () => {
-													A([]), g(""), F(null);
-												},
-												children: t("ws.clear")
-											})
-										]
-									})]
+								/* @__PURE__ */ X(dt, {
+									t,
+									loadedModel: z,
+									ragDocCount: Se,
+									ragChunkCount: Ce,
+									ragIsDense: we,
+									promptsOpen: oe,
+									promptTemplates: se,
+									onToggleRail: () => o((e) => !e),
+									onOpenSettings: () => I(!0),
+									onToggleSettings: () => I((e) => !e),
+									onTogglePrompts: () => L((e) => !e),
+									onClosePrompts: () => L(!1),
+									onApplyPromptTemplate: (e) => {
+										e.system_prompt && H({ systemPrompt: e.system_prompt }), e.starter_message && f(e.starter_message), L(!1), U(`Đã nạp Prompt '${e.title}'!`, "ok");
+									},
+									onClearChat: () => {
+										u([]), K.setActiveChatId(""), W();
+									}
 								}),
-								/* @__PURE__ */ Z("div", {
-									class: "chat-box uw-feed",
-									id: "uw-chat-box",
-									"data-no-i18n": "1",
-									children: [k.length === 0 ? /* @__PURE__ */ Z("div", {
-										class: "uw-welcome",
-										children: [
-											/* @__PURE__ */ Z("div", {
-												class: "uw-welcome-badge",
-												children: "✨ EvoNet-Studio v3.0"
-											}),
-											/* @__PURE__ */ Z("h3", { children: t("ws.welcome_title") }),
-											/* @__PURE__ */ Z("p", {
-												class: "subtitle",
-												children: t("ws.welcome_sub")
-											}),
-											/* @__PURE__ */ Z("div", {
-												class: "uw-starters",
-												children: [
-													/* @__PURE__ */ Z("button", {
-														type: "button",
-														class: "uw-starter-card",
-														onClick: () => {
-															oe(!0), Dt("Tóm tắt những điểm quan trọng nhất trong kho tài liệu .vaidb hiện tại và kèm trích dẫn nguồn.");
-														},
-														children: [/* @__PURE__ */ Z("strong", { children: "📚 Hỏi đáp Tài liệu .vaidb" }), /* @__PURE__ */ Z("span", { children: "Tìm kiếm lai ONNX + FTS5 kèm trích dẫn [1]" })]
-													}),
-													/* @__PURE__ */ Z("button", {
-														type: "button",
-														class: "uw-starter-card",
-														onClick: () => void Dt("So sánh ưu nhược điểm giữa QLoRA, DoRA và Full Fine-Tuning cho mô hình tiếng Việt 7B."),
-														children: [/* @__PURE__ */ Z("strong", { children: "🚀 Kiến trúc Fine-Tuning" }), /* @__PURE__ */ Z("span", { children: "So sánh QLoRA, DoRA, GRPO & VRAM" })]
-													}),
-													/* @__PURE__ */ Z("button", {
-														type: "button",
-														class: "uw-starter-card",
-														onClick: () => void Dt("Đề xuất checklist bảo vệ dữ liệu cá nhân theo Nghị định 13/2023/NĐ-CP khi triển khai AI nội bộ."),
-														children: [/* @__PURE__ */ Z("strong", { children: "🛡️ Tuân thủ NĐ13 / DLP" }), /* @__PURE__ */ Z("span", { children: "Thiết kế AI Privacy Gateway nội bộ" })]
-													}),
-													/* @__PURE__ */ Z("button", {
-														type: "button",
-														class: "uw-starter-card",
-														onClick: () => {
-															i("model-runner");
-														},
-														children: [/* @__PURE__ */ Z("strong", { children: "⚡ Chọn Model HF / LoRA / Ollama" }), /* @__PURE__ */ Z("span", { children: "Mở danh mục Qwen3, Gemma 3, Llama 4 & LoRA" })]
-													})
-												]
-											})
-										]
-									}) : k.map((e, n) => e.role === "user" ? /* @__PURE__ */ Z("div", {
-										class: "msg msg-user uw-msg-user",
-										children: [e.images && e.images.length > 0 && /* @__PURE__ */ Z("div", {
-											class: "uw-vision-msg-thumbs",
-											children: e.images.map((e, t) => /* @__PURE__ */ Z("img", {
-												src: e.data_url,
-												alt: e.name,
-												class: "uw-vision-msg-img"
-											}, t))
-										}), /* @__PURE__ */ Z("div", { children: e.content })]
-									}, n) : /* @__PURE__ */ Z("div", {
-										class: "msg msg-bot uw-msg-bot",
-										children: [
-											e.content ? /* @__PURE__ */ Z(Le, {
-												text: e.content,
-												thinkingLabel: t("rag.thinking")
-											}) : /* @__PURE__ */ Z("div", {
-												class: "subtitle",
-												children: "⏳ Đang suy luận..."
-											}),
-											e.tool_calls && e.tool_calls.length > 0 && /* @__PURE__ */ Z("div", {
-												class: "u-badge-row u-mt-sm",
-												children: e.tool_calls.map((e, t) => /* @__PURE__ */ Z(Q, {
-													tone: e.status === "approval_required" ? "warn" : "info",
-													compact: !0,
-													children: [
-														"🔧 ",
-														e.tool,
-														" (",
-														e.status || "ok",
-														")"
-													]
-												}, t))
-											}),
-											e.pending_approvals && e.pending_approvals.length > 0 && /* @__PURE__ */ Z("div", {
-												class: "uw-hitl-alert",
-												children: [/* @__PURE__ */ Z("span", { children: ["⏸️ Chờ phê duyệt HITL: ", e.pending_approvals.join(", ")] }), /* @__PURE__ */ Z("button", {
-													type: "button",
-													class: "btn btn-sm btn-ok",
-													onClick: () => {
-														window.evoApp?.navigate && window.evoApp.navigate("enterprise", "ent-ops");
-													},
-													children: "🔐 Mở Hàng đợi Phê duyệt HITL"
-												})]
-											}),
-											/* @__PURE__ */ Z(Re, {
-												citations: e.citations,
-												headerLabel: t("rag.citations_header")
-											}),
-											/* @__PURE__ */ Z("div", {
-												class: "msg-actions uw-msg-actions",
-												children: [
-													/* @__PURE__ */ Z("button", {
-														type: "button",
-														class: "btn btn-sm btn-outline",
-														onClick: () => void je(e.content, "Phản hồi AI"),
-														children: t("ws.copy")
-													}),
-													/* @__PURE__ */ Z("button", {
-														type: "button",
-														class: `btn btn-sm btn-outline btn-ch-rate${e.rating === "up" ? " is-rated-ok" : ""}`,
-														onClick: () => void Et(n, "up"),
-														children: t("ws.rate_up")
-													}),
-													/* @__PURE__ */ Z("button", {
-														type: "button",
-														class: `btn btn-sm btn-outline btn-ch-rate${e.rating === "down" ? " is-rated-bad" : ""}`,
-														onClick: () => {
-															F(re === n ? null : n), ae("");
-														},
-														children: t("ws.rate_down")
-													}),
-													e.structured_valid === !0 && /* @__PURE__ */ Z(Q, {
-														tone: "ok",
-														compact: !0,
-														children: "✅ JSON Schema Valid"
-													}),
-													e.structured_valid === !1 && /* @__PURE__ */ Z(Q, {
-														tone: "warn",
-														compact: !0,
-														children: [
-															"⚠️ Schema (",
-															(e.schema_errors || []).length,
-															" lỗi)"
-														]
-													}),
-													e.dlp_action && e.dlp_action !== "allow" && /* @__PURE__ */ Z(Q, {
-														tone: "warn",
-														compact: !0,
-														children: ["🛡️ DLP: ", e.dlp_action.toUpperCase()]
-													}),
-													e.trace_id && /* @__PURE__ */ Z(Q, {
-														tone: "info",
-														compact: !0,
-														children: ["🔎 ", e.trace_id.slice(0, 12)]
-													}),
-													e.speed_label && /* @__PURE__ */ Z("span", {
-														class: "subtitle uw-speed-meta",
-														children: e.speed_label
-													})
-												]
-											}),
-											re === n && /* @__PURE__ */ Z("div", {
-												class: "uw-dpo-box",
-												children: [/* @__PURE__ */ Z("textarea", {
-													rows: 2,
-													placeholder: "Nhập câu trả lời chuẩn (Chosen) để nạp cặp DPO vào Flywheel...",
-													value: ie,
-													onInput: (e) => ae(e.currentTarget.value)
-												}), /* @__PURE__ */ Z("div", {
-													class: "btn-row",
-													children: [/* @__PURE__ */ Z("button", {
-														type: "button",
-														class: "btn btn-sm btn-ok",
-														onClick: () => {
-															ie.trim() ? Et(n, "down", ie.trim()) : $("Nhập câu trả lời chuẩn trước khi lưu DPO!", "warn");
-														},
-														children: t("ws.save_dpo")
-													}), /* @__PURE__ */ Z("button", {
-														type: "button",
-														class: "btn btn-sm btn-outline",
-														onClick: () => F(null),
-														children: "✕"
-													})]
-												})]
-											})
-										]
-									}, n)), /* @__PURE__ */ Z("div", { ref: ne })]
+								/* @__PURE__ */ X(ct, {
+									t,
+									messages: l,
+									editingIdx: h.idx,
+									correctionText: h.text,
+									rateButtonClass: "btn-ch-rate",
+									feedEndRef: v,
+									onSelectStarter: xe,
+									onRateMessage: (e, t, n) => void ye(e, t, n),
+									onToggleEditDpo: (e) => g((t) => ({
+										idx: t.idx === e ? null : e,
+										text: ""
+									})),
+									onCorrectionTextChange: (e) => g((t) => ({
+										...t,
+										text: e
+									})),
+									onSaveCorrection: (e) => {
+										h.text.trim() ? ye(e, "down", h.text.trim()) : U("Nhập câu trả lời chuẩn trước khi lưu DPO!", "warn");
+									},
+									onCancelEditDpo: W,
+									onOpenHitlQueue: () => {
+										window.evoApp?.navigate && window.evoApp.navigate("enterprise", "ent-ops");
+									}
 								}),
-								/* @__PURE__ */ Z("div", {
-									class: "uw-composer",
-									children: [
-										/* @__PURE__ */ Z("div", {
-											class: "uw-composer-bar",
-											children: [
-												/* @__PURE__ */ Z("input", {
-													ref: he,
-													type: "file",
-													class: "u-sr-file",
-													multiple: !0,
-													accept: ".pdf,.docx,.xlsx,.pptx,.csv,.tsv,.txt,.md,.json,.jsonl,.png,.jpg,.jpeg,.webp",
-													onChange: (e) => {
-														let t = e.currentTarget.files;
-														t && t.length && St(t);
-													}
-												}),
-												/* @__PURE__ */ Z("button", {
-													type: "button",
-													class: "uw-tool-pill",
-													id: "btn-uw-attach",
-													disabled: pe,
-													onClick: () => he.current?.click(),
-													children: pe ? "⏳ Uploading..." : t("ws.attach_doc")
-												}),
-												/* @__PURE__ */ Z("input", {
-													ref: be,
-													type: "file",
-													class: "u-sr-file",
-													multiple: !0,
-													accept: "image/png,image/jpeg,image/webp,image/gif",
-													onChange: (e) => {
-														let t = e.currentTarget.files;
-														t && t.length && Ct(t);
-													}
-												}),
-												/* @__PURE__ */ Z("button", {
-													type: "button",
-													class: `uw-tool-pill${W.length > 0 ? " active" : ""}`,
-													id: "btn-uw-vision",
-													onClick: () => be.current?.click(),
-													children: [t("ws.attach_vision"), W.length > 0 && /* @__PURE__ */ Z("span", {
-														class: "uw-pill-count",
-														children: W.length
-													})]
-												}),
-												/* @__PURE__ */ Z("button", {
-													type: "button",
-													class: `uw-tool-pill${xe ? " active" : ""}`,
-													id: "uw-toggle-schema",
-													"aria-pressed": xe ? "true" : "false",
-													onClick: () => Se((e) => !e),
-													children: t("ws.schema_toggle")
-												}),
-												/* @__PURE__ */ Z("button", {
-													type: "button",
-													class: `uw-tool-pill${I ? " active" : ""}`,
-													id: "uw-toggle-rag",
-													"aria-pressed": I ? "true" : "false",
-													onClick: () => oe((e) => !e),
-													children: [t("ws.rag_toggle"), At > 0 && /* @__PURE__ */ Z("span", {
-														class: "uw-pill-count",
-														children: At
-													})]
-												}),
-												/* @__PURE__ */ Z("button", {
-													type: "button",
-													class: `uw-tool-pill${L ? " active" : ""}`,
-													id: "uw-toggle-memgpt",
-													"aria-pressed": L ? "true" : "false",
-													onClick: () => se((e) => !e),
-													children: t("ws.memgpt_toggle")
-												}),
-												n && /* @__PURE__ */ Z("button", {
-													type: "button",
-													class: `uw-tool-pill${R ? " active" : ""}`,
-													id: "uw-toggle-mcp",
-													"aria-pressed": R ? "true" : "false",
-													onClick: () => ce((e) => !e),
-													children: t("ws.mcp_toggle")
-												}),
-												n && le.length > 0 && /* @__PURE__ */ Z("select", {
-													class: "uw-tenant-select",
-													"aria-label": "Tenant RAG",
-													value: z,
-													onChange: (e) => {
-														let t = e.currentTarget.value;
-														t !== z && k.length > 0 && (A([]), g(""), $("Đã chuyển Tenant RAG — tự động mở luồng trò chuyện mới để tránh rò rỉ ngữ cảnh liên Tenant.", "info")), B(t);
-													},
-													children: [/* @__PURE__ */ Z("option", {
-														value: "",
-														children: "🏢 Global RAG"
-													}), le.map((e) => /* @__PURE__ */ Z("option", {
-														value: e.tenant_id,
-														children: ["🏢 ", e.name || e.tenant_id]
-													}, e.tenant_id))]
-												})
-											]
-										}),
-										W.length > 0 && /* @__PURE__ */ Z("div", {
-											class: "uw-vision-strip",
-											id: "uw-vision-strip",
-											children: W.map((e, t) => /* @__PURE__ */ Z("div", {
-												class: "uw-vision-chip",
-												children: [
-													/* @__PURE__ */ Z("img", {
-														src: e.data_url,
-														alt: e.name,
-														class: "uw-vision-thumb"
-													}),
-													/* @__PURE__ */ Z("span", { children: e.name }),
-													/* @__PURE__ */ Z("button", {
-														type: "button",
-														class: "btn-del-chat-sess",
-														onClick: () => ye((e) => e.filter((e, n) => n !== t)),
-														children: "✕"
-													})
-												]
-											}, t))
-										}),
-										xe && /* @__PURE__ */ Z("div", {
-											class: "uw-schema-panel",
-											id: "uw-schema-panel",
-											children: [/* @__PURE__ */ Z("div", {
-												class: "uw-schema-head",
-												children: [/* @__PURE__ */ Z("strong", { children: [
-													"📐 Structured Output JSON Schema (",
-													Ce,
-													")"
-												] }), /* @__PURE__ */ Z("div", {
-													class: "uw-schema-presets",
-													children: Object.entries(Ge).map(([e, t]) => /* @__PURE__ */ Z("button", {
-														type: "button",
-														class: "pg-chip",
-														onClick: () => {
-															we(t.name), K(t.schema);
-														},
-														children: t.label
-													}, e))
-												})]
-											}), /* @__PURE__ */ Z("textarea", {
-												id: "uw-schema-input",
-												class: "uw-schema-textarea",
-												rows: 4,
-												value: Te,
-												onInput: (e) => K(e.currentTarget.value)
-											})]
-										}),
-										/* @__PURE__ */ Z("div", {
-											class: "uw-input-row",
-											children: [/* @__PURE__ */ Z("textarea", {
-												id: "uw-input",
-												rows: 2,
-												placeholder: t("ws.composer_placeholder"),
-												value: te,
-												onInput: (e) => j(e.currentTarget.value),
-												onPaste: (e) => {
-													let t = e.clipboardData?.items;
-													if (!t) return;
-													let n = [];
-													for (let e = 0; e < t.length; e += 1) if (t[e].type.startsWith("image/")) {
-														let r = t[e].getAsFile();
-														r && n.push(r);
-													}
-													n.length > 0 && (e.preventDefault(), Ct(n));
-												},
-												onKeyDown: (e) => {
-													e.key === "Enter" && !e.shiftKey && (e.preventDefault(), Dt());
-												}
-											}), M ? /* @__PURE__ */ Z("button", {
-												type: "button",
-												class: "btn btn-danger uw-send-btn",
-												id: "btn-uw-stop",
-												onClick: () => P.current?.abort(),
-												children: t("ws.stop")
-											}) : /* @__PURE__ */ Z("button", {
-												type: "button",
-												class: "btn btn-ok uw-send-btn",
-												id: "btn-uw-send",
-												onClick: () => void Dt(),
-												children: t("ws.send")
-											})]
-										})
-									]
+								/* @__PURE__ */ X(st, {
+									t,
+									draft: d,
+									onDraftChange: f,
+									streaming: p,
+									uploadingDoc: A,
+									enableRag: y,
+									ragChunkCount: Ce,
+									enableMemgpt: x,
+									enableMcpTools: C,
+									isEnterprise: n,
+									tenants: T,
+									selectedTenantId: D,
+									visionImages: P,
+									schemaConfig: te,
+									fileInputRef: re,
+									visionInputRef: ie,
+									onAttachFiles: (e) => void ge(e),
+									onAttachVisionImages: (e) => void _e(e),
+									onRemoveVisionImage: (e) => F((t) => t.filter((t, n) => n !== e)),
+									onToggleSchema: () => ne((e) => ({
+										...e,
+										enabled: !e.enabled
+									})),
+									onSelectSchemaPreset: (e, t) => ne((n) => ({
+										...n,
+										name: e,
+										text: t
+									})),
+									onSchemaTextChange: (e) => ne((t) => ({
+										...t,
+										text: e
+									})),
+									onToggleRag: () => b((e) => !e),
+									onToggleMemgpt: () => S((e) => !e),
+									onToggleMcp: () => w((e) => !e),
+									onSelectTenant: (e) => {
+										e !== D && l.length > 0 && (u([]), K.setActiveChatId(""), U("Đã chuyển Tenant RAG — tự động mở luồng trò chuyện mới để tránh rò rỉ ngữ cảnh liên Tenant.", "info")), O(e);
+									},
+									onSend: () => void be(),
+									onStop: () => _.current?.abort()
 								})
 							]
 						}),
-						Ee && /* @__PURE__ */ Z("div", {
-							class: "uw-drawer-backdrop",
-							onClick: () => q(!1),
-							children: /* @__PURE__ */ Z("aside", {
-								class: "uw-drawer card",
-								role: "dialog",
-								"aria-modal": "true",
-								"aria-label": t("ws.drawer_title"),
-								onClick: (e) => e.stopPropagation(),
-								children: [
-									/* @__PURE__ */ Z("div", {
-										class: "u-card-head",
-										children: [/* @__PURE__ */ Z("h3", { children: t("ws.drawer_title") }), /* @__PURE__ */ Z("button", {
-											type: "button",
-											class: "btn btn-sm btn-outline",
-											onClick: () => q(!1),
-											children: "✕"
-										})]
-									}),
-									/* @__PURE__ */ Z("div", {
-										class: "pg-filter-chips u-mb-md",
-										children: Object.entries(Ke).map(([e, t]) => /* @__PURE__ */ Z("button", {
-											type: "button",
-											class: `pg-chip${Fe === e ? " active" : ""}`,
-											onClick: () => {
-												Ie(e), et(t.prompt), t.enableRag && oe(!0);
-											},
-											children: t.label
-										}, e))
-									}),
-									/* @__PURE__ */ Z("div", {
-										class: "field",
-										children: [/* @__PURE__ */ Z("label", {
-											for: "uw-backend",
-											children: "Backend"
-										}), /* @__PURE__ */ Z("select", {
-											id: "uw-backend",
-											value: Ve,
-											onChange: (e) => He(e.currentTarget.value),
-											children: [
-												/* @__PURE__ */ Z("option", {
-													value: "edge",
-													children: "vietnamese-ai Edge Zero-GPU"
-												}),
-												/* @__PURE__ */ Z("option", {
-													value: "ollama",
-													children: "Local Ollama (Stream)"
-												}),
-												/* @__PURE__ */ Z("option", {
-													value: "vllm",
-													children: "Local vLLM (OpenAI Stream)"
-												}),
-												/* @__PURE__ */ Z("option", {
-													value: "gemini",
-													children: "Google Gemini (Stream)"
-												}),
-												/* @__PURE__ */ Z("option", {
-													value: "openai",
-													children: "OpenAI (Stream)"
-												}),
-												/* @__PURE__ */ Z("option", {
-													value: "transformers",
-													children: "HuggingFace Transformers + LoRA"
-												})
-											]
-										})]
-									}),
-									/* @__PURE__ */ Z("div", {
-										class: "field",
-										children: [/* @__PURE__ */ Z("label", {
-											for: "uw-model",
-											children: "Model Path / ID"
-										}), /* @__PURE__ */ Z("input", {
-											type: "text",
-											id: "uw-model",
-											value: We,
-											onInput: (e) => Je(e.currentTarget.value)
-										})]
-									}),
-									/* @__PURE__ */ Z("div", {
-										class: "form-row",
-										children: [/* @__PURE__ */ Z("div", { children: [/* @__PURE__ */ Z("label", {
-											for: "uw-baseurl",
-											children: "Base URL (tùy chọn)"
-										}), /* @__PURE__ */ Z("input", {
-											type: "text",
-											id: "uw-baseurl",
-											placeholder: "http://127.0.0.1:11434",
-											value: Ye,
-											onInput: (e) => Xe(e.currentTarget.value)
-										})] }), /* @__PURE__ */ Z("div", { children: [/* @__PURE__ */ Z("label", {
-											for: "uw-apikey",
-											children: "API Key (lưu an toàn)"
-										}), /* @__PURE__ */ Z("input", {
-											type: "password",
-											id: "uw-apikey",
-											placeholder: "Để trống nếu đã lưu...",
-											value: Ze,
-											onInput: (e) => Qe(e.currentTarget.value)
-										})] })]
-									}),
-									/* @__PURE__ */ Z("div", {
-										class: "field",
-										children: [/* @__PURE__ */ Z("label", {
-											for: "uw-sysprompt",
-											children: "System Prompt"
-										}), /* @__PURE__ */ Z("textarea", {
-											id: "uw-sysprompt",
-											rows: 3,
-											value: $e,
-											onInput: (e) => et(e.currentTarget.value)
-										})]
-									}),
-									/* @__PURE__ */ Z("div", {
-										class: "form-row",
-										children: [
-											/* @__PURE__ */ Z("div", { children: [/* @__PURE__ */ Z("label", {
-												for: "uw-temp",
-												children: "Temperature"
-											}), /* @__PURE__ */ Z("input", {
-												type: "number",
-												id: "uw-temp",
-												min: 0,
-												max: 2,
-												step: .1,
-												value: tt,
-												onInput: (e) => nt(e.currentTarget.value)
-											})] }),
-											/* @__PURE__ */ Z("div", { children: [/* @__PURE__ */ Z("label", {
-												for: "uw-topp",
-												children: "Top-P"
-											}), /* @__PURE__ */ Z("input", {
-												type: "number",
-												id: "uw-topp",
-												min: .05,
-												max: 1,
-												step: .05,
-												value: rt,
-												onInput: (e) => it(e.currentTarget.value)
-											})] }),
-											/* @__PURE__ */ Z("div", { children: [/* @__PURE__ */ Z("label", {
-												for: "uw-maxtok",
-												children: "Max Tokens"
-											}), /* @__PURE__ */ Z("input", {
-												type: "number",
-												id: "uw-maxtok",
-												min: 32,
-												max: 8192,
-												step: 64,
-												value: at,
-												onInput: (e) => ot(e.currentTarget.value)
-											})] }),
-											/* @__PURE__ */ Z("div", { children: [/* @__PURE__ */ Z("label", {
-												for: "uw-rep",
-												children: "Rep. Penalty"
-											}), /* @__PURE__ */ Z("input", {
-												type: "number",
-												id: "uw-rep",
-												min: 1,
-												max: 2,
-												step: .05,
-												value: st,
-												onInput: (e) => ct(e.currentTarget.value)
-											})] })
-										]
-									}),
-									/* @__PURE__ */ Z("div", {
-										class: "btn-row",
-										children: [/* @__PURE__ */ Z("button", {
-											type: "button",
-											class: "btn btn-ok",
-											id: "btn-uw-connect",
-											disabled: lt,
-											onClick: () => void Tt(),
-											children: lt ? "⏳..." : t("ws.connect_save")
-										}), /* @__PURE__ */ Z("button", {
-											type: "button",
-											class: "btn btn-outline",
-											onClick: () => {
-												q(!1), i("model-runner");
-											},
-											children: "⚡ HF Catalog & LoRA Lab"
-										})]
-									})
-								]
-							})
+						/* @__PURE__ */ X(lt, {
+							t,
+							open: ae,
+							activePreset: ce,
+							form: V,
+							connecting: B,
+							onClose: () => I(!1),
+							onSelectPreset: (e, t, n) => {
+								le(e), H({ systemPrompt: t }), n && b(!0);
+							},
+							onUpdateForm: H,
+							onConnect: () => void ve(),
+							onOpenModelRunner: () => {
+								I(!1), i("model-runner");
+							}
 						})
 					]
 				})
 			}),
-			/* @__PURE__ */ Z("div", {
+			/* @__PURE__ */ X("div", {
 				class: `subpanel${r === "model-runner" ? " active" : ""}`,
 				id: "sub-model-runner",
 				role: "tabpanel",
 				"aria-hidden": r === "model-runner" ? "false" : "true",
-				children: /* @__PURE__ */ Z("div", {
-					ref: a,
+				children: /* @__PURE__ */ X("div", {
+					ref: s,
 					id: "uw-model-runner-host"
 				})
 			})
@@ -3427,39 +4311,45 @@ function Je({ bridge: e = {} }) {
 	});
 }
 // src/main.tsx
-var Ye = null, Xe = {};
-function Ze() {
-	if (Ye) {
+var gt = null, _t = {};
+function vt() {
+	if (gt) {
 		try {
-			L(null, Ye);
+			L(null, gt);
 		} catch {}
-		Ye = null;
+		gt = null;
 	}
 }
-function Qe(e) {
-	Xe = {
-		...Xe,
+function yt(e) {
+	_t = {
+		..._t,
 		...e
 	};
 }
-function $e(e, t = {}) {
-	Ze();
+function bt(e, t = {}) {
+	vt();
 	let n = {
 		...t,
-		initialEnableRag: t.initialEnableRag ?? Xe.enableRag ?? !1,
-		initialPrompt: t.initialPrompt ?? Xe.prompt ?? null
+		initialEnableRag: t.initialEnableRag ?? _t.enableRag ?? !1,
+		initialPrompt: t.initialPrompt ?? _t.prompt ?? null
 	};
-	Xe = {}, e.innerHTML = "", L(/* @__PURE__ */ Z(Je, { bridge: n }), e), Ye = e;
+	_t = {}, e.innerHTML = "", L(/* @__PURE__ */ X(Me, {
+		name: "Unified Workspace",
+		children: /* @__PURE__ */ X(ht, { bridge: n })
+	}), e), gt = e;
 }
-function et(e, t = {}) {
-	Ze(), e.innerHTML = "", L(/* @__PURE__ */ Z(We, { bridge: t }), e), Ye = e;
+function xt(e, t = {}) {
+	vt(), e.innerHTML = "", L(/* @__PURE__ */ X(Me, {
+		name: "RAG Studio",
+		children: /* @__PURE__ */ X(Xe, { bridge: t })
+	}), e), gt = e;
 }
-var tt = {
-	mountUnifiedWorkspace: $e,
-	mountRagStudio: et,
-	unmountActiveView: Ze,
-	setPendingWorkspaceIntent: Qe,
+var St = {
+	mountUnifiedWorkspace: bt,
+	mountRagStudio: xt,
+	unmountActiveView: vt,
+	setPendingWorkspaceIntent: yt,
 	version: "3.0.0"
 };
-typeof window < "u" && (window.evoUI = tt);
-export { tt as default, et as mountRagStudio, $e as mountUnifiedWorkspace, Qe as setPendingWorkspaceIntent, Ze as unmountActiveView };
+typeof window < "u" && (window.evoUI = St);
+export { St as default, xt as mountRagStudio, bt as mountUnifiedWorkspace, yt as setPendingWorkspaceIntent, vt as unmountActiveView };

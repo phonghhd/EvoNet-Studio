@@ -361,13 +361,17 @@ def _parse_simulated_accelerator(env_val: str) -> Optional[AcceleratorTopology]:
             memory_total_gb=mem_gb,
             memory_used_gb=0.0,
             memory_kind=mem_kind,
-            supports_bf16=backend in (
-                AcceleratorBackend.CUDA,
-                AcceleratorBackend.ROCM,
-                AcceleratorBackend.XPU,
-                AcceleratorBackend.TPU_XLA,
-                AcceleratorBackend.NEURON,
-                AcceleratorBackend.MPS,
+            supports_bf16=(
+                _apple_brand_supports_bf16(name)
+                if backend == AcceleratorBackend.MPS
+                else backend
+                in (
+                    AcceleratorBackend.CUDA,
+                    AcceleratorBackend.ROCM,
+                    AcceleratorBackend.XPU,
+                    AcceleratorBackend.TPU_XLA,
+                    AcceleratorBackend.NEURON,
+                )
             ),
             supports_fp16=backend != AcceleratorBackend.TPU_XLA,
             supports_bnb_4bit=(backend == AcceleratorBackend.CUDA),
@@ -459,6 +463,58 @@ def _probe_tpu(
     ]
 
 
+def _cuda_cc_supports_bf16(cc_raw: Any) -> Optional[bool]:
+    """Determine native BF16 support from CUDA compute capability (Ampere sm_80+ => major >= 8)."""
+    if cc_raw is None:
+        return None
+    if isinstance(cc_raw, (tuple, list)) and cc_raw:
+        try:
+            major = int(cc_raw[0])
+            return (major >= 8) if major > 0 else None
+        except (TypeError, ValueError):
+            return None
+    s = str(cc_raw).strip()
+    if not s or s.upper() in ("N/A", "[N/A]"):
+        return None
+    m = re.match(r"^(\d+)(?:\.(\d+))?$", s)
+    if not m:
+        return None
+    major = int(m.group(1))
+    return (major >= 8) if major > 0 else None
+
+
+def _cuda_name_bf16_fallback(name: str) -> bool:
+    """Fallback BF16 heuristic by GPU model name used ONLY when CUDA compute capability is unavailable."""
+    upper = str(name or "").upper()
+    return any(
+        tag in upper
+        for tag in (
+            "RTX 30",
+            "RTX 40",
+            "RTX 50",
+            "A10",
+            "A30",
+            "A40",
+            "A100",
+            "H100",
+            "H200",
+            "B100",
+            "B200",
+            "L4",
+            "L40",
+            "RTX A",
+        )
+    )
+
+
+def _apple_brand_supports_bf16(brand_str: str) -> bool:
+    """Apple M2+ (Apple8+ GPU) supports hardware BF16; M1 and unknown Apple Silicon default conservatively to False."""
+    s = str(brand_str or "").strip()
+    if not s:
+        return False
+    return bool(re.search(r"\bM([2-9]|\d{2,})\b", s, re.IGNORECASE))
+
+
 def _probe_cuda(
     *,
     nvml_devices: Optional[Sequence[Dict[str, Any]]] = None,
@@ -480,10 +536,11 @@ def _probe_cuda(
             if vram_total_gb <= 0:
                 continue
             name = str(g.get("ten") or g.get("name") or f"NVIDIA GPU #{idx}")
-            bf16_likely = any(
-                tag in name.upper()
-                for tag in ("RTX 30", "RTX 40", "RTX 50", "A10", "A30", "A40", "A100", "H100", "H200", "B100", "B200", "L4", "L40", "RTX A")
-            )
+            cc_raw = g.get("compute_capability", g.get("cc"))
+            if cc_raw is None and g.get("major") is not None:
+                cc_raw = f"{g.get('major')}.{g.get('minor', 0)}"
+            cc_bf16 = _cuda_cc_supports_bf16(cc_raw)
+            bf16_ok = cc_bf16 if cc_bf16 is not None else _cuda_name_bf16_fallback(name)
             devices.append(
                 AcceleratorDevice(
                     backend=AcceleratorBackend.CUDA,
@@ -496,9 +553,10 @@ def _probe_cuda(
                     temp_c=float(g.get("nhiet_do_c", g.get("temp", 0)) or 0),
                     util_pct=float(g.get("tai_phan_tram", g.get("util", 0)) or 0),
                     power_w=float(g.get("cong_suat_w", g.get("power_w", 0)) or 0),
-                    supports_bf16=bf16_likely,
+                    supports_bf16=bf16_ok,
                     supports_fp16=True,
                     supports_bnb_4bit=True,
+                    compute_capability=str(cc_raw or ""),
                 )
             )
         if devices:
@@ -511,7 +569,7 @@ def _probe_cuda(
             is_hip = bool(getattr(getattr(torch_mod, "version", None), "hip", None))
             if not is_hip and getattr(getattr(torch_mod, "cuda", None), "is_available", lambda: False)():
                 count = int(torch_mod.cuda.device_count())
-                bf16_ok = bool(getattr(torch_mod.cuda, "is_bf16_supported", lambda: False)())
+                global_bf16 = bool(getattr(torch_mod.cuda, "is_bf16_supported", lambda: False)())
                 for i in range(count):
                     props = torch_mod.cuda.get_device_properties(i)
                     total_gb = round(float(getattr(props, "total_memory", 0)) / (1024.0**3), 2)
@@ -520,7 +578,10 @@ def _probe_cuda(
                         used_gb = round(float(torch_mod.cuda.memory_allocated(i)) / (1024.0**3), 2)
                     except Exception:
                         pass
-                    cc = f"{getattr(props, 'major', 0)}.{getattr(props, 'minor', 0)}"
+                    major = int(getattr(props, "major", 0) or 0)
+                    minor = int(getattr(props, "minor", 0) or 0)
+                    cc = f"{major}.{minor}" if major > 0 else ""
+                    bf16_ok = (major >= 8) if major > 0 else global_bf16
                     devices.append(
                         AcceleratorDevice(
                             backend=AcceleratorBackend.CUDA,
@@ -546,10 +607,18 @@ def _probe_cuda(
         rc, out, _ = run_cmd(
             [
                 "nvidia-smi",
-                "--query-gpu=index,name,memory.total,memory.used,temperature.gpu,utilization.gpu,power.draw",
+                "--query-gpu=index,name,memory.total,memory.used,temperature.gpu,utilization.gpu,power.draw,compute_cap",
                 "--format=csv,noheader,nounits",
             ]
         )
+        if rc != 0 or not out.strip():
+            rc, out, _ = run_cmd(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=index,name,memory.total,memory.used,temperature.gpu,utilization.gpu,power.draw",
+                    "--format=csv,noheader,nounits",
+                ]
+            )
         if rc == 0 and out.strip():
             for line in out.strip().splitlines():
                 cols = [c.strip() for c in line.split(",")]
@@ -563,14 +632,13 @@ def _probe_cuda(
                     temp = float(cols[4]) if len(cols) > 4 and cols[4] not in ("", "N/A", "[N/A]") else 0.0
                     util = float(cols[5]) if len(cols) > 5 and cols[5] not in ("", "N/A", "[N/A]") else 0.0
                     pwr = float(cols[6]) if len(cols) > 6 and cols[6] not in ("", "N/A", "[N/A]") else 0.0
+                    cc_str = cols[7] if len(cols) > 7 and cols[7] not in ("", "N/A", "[N/A]") else ""
                 except ValueError:
                     continue
                 if tot_gb <= 0:
                     continue
-                bf16_likely = any(
-                    tag in name.upper()
-                    for tag in ("RTX 30", "RTX 40", "RTX 50", "A10", "A30", "A40", "A100", "H100", "H200", "B100", "B200", "L4", "L40", "RTX A")
-                )
+                cc_bf16 = _cuda_cc_supports_bf16(cc_str)
+                bf16_ok = cc_bf16 if cc_bf16 is not None else _cuda_name_bf16_fallback(name)
                 devices.append(
                     AcceleratorDevice(
                         backend=AcceleratorBackend.CUDA,
@@ -583,9 +651,10 @@ def _probe_cuda(
                         temp_c=temp,
                         util_pct=util,
                         power_w=pwr,
-                        supports_bf16=bf16_likely,
+                        supports_bf16=bf16_ok,
                         supports_fp16=True,
                         supports_bnb_4bit=True,
+                        compute_capability=cc_str,
                     )
                 )
     return devices
@@ -735,10 +804,12 @@ def _probe_mps(
     if sys_name != "Darwin" or machine not in ("arm64", "aarch64"):
         return []
 
+    brand_str = ""
     chip_name = "Apple Silicon GPU (Metal/MPS)"
     rc_b, out_b, _ = run_cmd(["sysctl", "-n", "machdep.cpu.brand_string"])
     if rc_b == 0 and out_b.strip():
-        chip_name = f"{out_b.strip()} GPU (Metal/MPS)"
+        brand_str = out_b.strip()
+        chip_name = f"{brand_str} GPU (Metal/MPS)"
 
     total_ram = float(ram_total_gb or 0.0)
     if total_ram <= 0:
@@ -757,7 +828,7 @@ def _probe_mps(
             memory_total_gb=usable_unified_gb,
             memory_used_gb=0.0,
             memory_kind="unified",
-            supports_bf16=True,
+            supports_bf16=_apple_brand_supports_bf16(brand_str),
             supports_fp16=True,
             supports_bnb_4bit=False,
             compute_capability="apple-silicon",
@@ -1011,12 +1082,19 @@ def resolve_runtime_policy(
         )
 
     if backend == AcceleratorBackend.MPS:
+        bf16_ok = False if bf16_supported is None else bool(bf16_supported)
         if q_mode in ("4bit", "4bit-nf4", "8bit"):
             warnings.append(
                 "Apple Silicon MPS không hỗ trợ bitsandbytes 4-bit/8-bit (CUDA-only); "
                 "tự động chạy FP16/BF16 trên Metal (khuyến nghị cài mlx-lm để chạy lượng tử 4-bit tốc độ gốc)."
             )
-        dtype = "bfloat16" if q_mode == "bf16" else "float16"
+        if q_mode == "bf16" and not bf16_ok:
+            warnings.append(
+                "Apple Silicon M1 không hỗ trợ BF16 phần cứng trên Metal; tự động chuyển sang float16."
+            )
+            dtype = "float16"
+        else:
+            dtype = "bfloat16" if (q_mode == "bf16" and bf16_ok) else "float16"
         return RuntimePolicy(
             backend=backend,
             torch_device="mps",
@@ -1047,7 +1125,7 @@ def resolve_runtime_policy(
             use_grad_scaler=False,
             requires_static_shapes=False,
             recommended_training_backend="hf_peft_accelerate",
-            recommended_serving_backend="openvino_genai",
+            recommended_serving_backend="native",
             install_extra="xpu",
             install_cmd="pip install -e '.[xpu]'",
             warnings=warnings,
@@ -1087,8 +1165,8 @@ def resolve_runtime_policy(
             use_bnb_8bit=False,
             use_grad_scaler=False,
             requires_static_shapes=True,
-            recommended_training_backend="torch_xla_neuron",
-            recommended_serving_backend="vllm_neuron",
+            recommended_training_backend="hf_peft_accelerate",
+            recommended_serving_backend="native",
             install_extra="tpu",
             install_cmd="pip install optimum-neuron",
             warnings=warnings,
@@ -1159,11 +1237,16 @@ def resolve_torch_runtime_policy(
     # 3. Apple Silicon MPS
     mps_mod = getattr(getattr(torch_mod, "backends", None), "mps", None)
     if mps_mod is not None and bool(getattr(mps_mod, "is_available", lambda: False)()):
+        mps_bf16 = False
+        if platform.system() == "Darwin":
+            rc_b, out_b, _ = _run_cmd(["sysctl", "-n", "machdep.cpu.brand_string"])
+            if rc_b == 0 and out_b.strip():
+                mps_bf16 = _apple_brand_supports_bf16(out_b.strip())
         return resolve_runtime_policy(
             AcceleratorBackend.MPS,
             requested_quant=q_mode,
             has_bnb=has_bnb,
-            bf16_supported=True,
+            bf16_supported=mps_bf16,
         )
 
     # 4. Intel XPU

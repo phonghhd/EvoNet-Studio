@@ -240,17 +240,32 @@ class StudioRuntimeSwitcher:
             pass
 
     async def __call__(self, scope: Dict[str, Any], receive: Callable[..., Any], send: Callable[..., Any]) -> None:
-        if scope.get("type") == "lifespan":
-            while True:
-                message = await receive()
-                msg_type = message.get("type")
-                if msg_type == "lifespan.startup":
-                    await send({"type": "lifespan.startup.complete"})
-                elif msg_type == "lifespan.shutdown":
-                    self.close()
-                    await send({"type": "lifespan.shutdown.complete"})
-                    return
         target = self.current_app
+        if scope.get("type") == "lifespan":
+            closed = False
+            shutdown_seen = False
+
+            async def _wrapped_receive() -> Dict[str, Any]:
+                nonlocal shutdown_seen
+                msg = await receive()
+                if msg.get("type") == "lifespan.shutdown":
+                    shutdown_seen = True
+                return msg
+
+            async def _wrapped_send(message: Dict[str, Any]) -> None:
+                nonlocal closed
+                if message.get("type") in ("lifespan.shutdown.complete", "lifespan.shutdown.failed") and not closed:
+                    closed = True
+                    self.close()
+                await send(message)
+
+            try:
+                await target(scope, _wrapped_receive, _wrapped_send)
+            finally:
+                if shutdown_seen and not closed:
+                    closed = True
+                    self.close()
+            return
         await target(scope, receive, send)
 
 

@@ -1,6 +1,6 @@
-{{- $multiReplica := or (gt (int .Values.replicaCount) 1) (and .Values.autoscaling.enabled (gt (int .Values.autoscaling.maxReplicas) 1)) -}}
+{{- $multiReplica := or .Values.ha.enabled (gt (int .Values.replicaCount) 1) (and .Values.autoscaling.enabled (gt (int .Values.autoscaling.maxReplicas) 1)) -}}
 {{- if and $multiReplica .Values.persistence.enabled (eq .Values.persistence.accessMode "ReadWriteOnce") -}}
-{{- fail "HA safety guard: replicaCount > 1 (or autoscaling.maxReplicas > 1) cannot use persistence.accessMode=ReadWriteOnce (causes Multi-Attach pod deadlock). Set persistence.accessMode=ReadWriteMany or persistence.enabled=false with external PostgreSQL/Redis/S3/Qdrant." -}}
+{{- fail "HA safety guard: ha.enabled=true, replicaCount > 1, or autoscaling.maxReplicas > 1 cannot use persistence.accessMode=ReadWriteOnce (causes Multi-Attach pod deadlock). Set persistence.accessMode=ReadWriteMany or persistence.enabled=false with external PostgreSQL/Redis/S3/Qdrant." -}}
 {{- end -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -35,6 +35,7 @@ spec:
         prometheus.io/port: {{ .Values.service.port | quote }}
       {{- end }}
     spec:
+      automountServiceAccountToken: false
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}

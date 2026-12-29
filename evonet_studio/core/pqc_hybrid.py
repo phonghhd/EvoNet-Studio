@@ -22,6 +22,32 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
+PQC_E2EE_ALLOWED_KEYS = frozenset(
+    {
+        "version",
+        "alg",
+        "key_id",
+        "ephemeral_x25519_pk",
+        "mlkem768_ct",
+        "nonce",
+        "ciphertext",
+        "aad",
+    }
+)
+
+
+def _validate_pqc_e2ee_envelope_strict(envelope: Dict[str, Any]) -> None:
+    """Validate strict PQC E2EE envelope schema (version == 1 and allowlisted top-level keys only)."""
+    if not isinstance(envelope, dict):
+        raise ValueError("Invalid PQC E2EE envelope: expected JSON object.")
+    unexpected_keys = sorted(set(envelope.keys()) - PQC_E2EE_ALLOWED_KEYS)
+    if unexpected_keys:
+        raise ValueError(f"Unexpected top-level keys in PQC E2EE envelope: {unexpected_keys}")
+    ver = envelope.get("version")
+    if type(ver) is not int or ver != 1:
+        raise ValueError(f"Unsupported PQC E2EE envelope version: {ver!r}")
+
+
 try:
     from vietnamese_ai.crypto.pqc import (  # type: ignore
         ED25519_KEY_DOMAIN,
@@ -35,14 +61,14 @@ try:
         PQC_HYBRID_SCHEME,
         THONG_SO_PQC_HYBRID,
         X25519_KEM_KEY_DOMAIN,
-        HybridKemKeypair,
+        HybridKemKeypair as _VaiHybridKemKeypair,
         canonical_json_bytes,
         compute_pqc_hybrid_public_keys,
         derive_pqc_hybrid_signing_keypair,
         is_pqc_available,
         ky_artifact_pqc_hybrid,
         ky_poi_pqc_hybrid,
-        pqc_open_bytes,
+        pqc_open_bytes as _vai_pqc_open_bytes,
         pqc_seal_bytes,
         pqc_seal_json,
         sign_pqc_hybrid_envelope,
@@ -50,6 +76,28 @@ try:
         xac_thuc_artifact_pqc_hybrid,
         xac_thuc_poi_pqc_hybrid,
     )
+
+    def pqc_open_bytes(
+        envelope: Dict[str, Any],
+        x25519_priv: Any,
+        mlkem768_priv: Any,
+        recipient_x25519_pub_raw: Optional[bytes] = None,
+        expected_aad: Optional[str] = None,
+    ) -> bytes:
+        _validate_pqc_e2ee_envelope_strict(envelope)
+        return _vai_pqc_open_bytes(
+            envelope,
+            x25519_priv,
+            mlkem768_priv,
+            recipient_x25519_pub_raw=recipient_x25519_pub_raw,
+            expected_aad=expected_aad,
+        )
+
+    class HybridKemKeypair(_VaiHybridKemKeypair):  # type: ignore[misc,valid-type]
+        def open_bytes(self, envelope: Dict[str, Any], expected_aad: Optional[str] = None) -> bytes:
+            _validate_pqc_e2ee_envelope_strict(envelope)
+            return super().open_bytes(envelope, expected_aad=expected_aad)
+
 except Exception:
     PQC_HYBRID_SCHEME = "pqc-hybrid-v4"
     PQC_HYBRID_ALGORITHMS = ["Ed25519", "ML-DSA-65"]
@@ -330,6 +378,19 @@ except Exception:
             "ciphertext": _b64e(ct_and_tag),
         }
 
+    PQC_E2EE_ALLOWED_KEYS = frozenset(
+        {
+            "version",
+            "alg",
+            "key_id",
+            "ephemeral_x25519_pk",
+            "mlkem768_ct",
+            "nonce",
+            "ciphertext",
+            "aad",
+        }
+    )
+
     def pqc_open_bytes(
         envelope: Dict[str, Any],
         x25519_priv: Any,
@@ -338,7 +399,15 @@ except Exception:
         expected_aad: Optional[str] = None,
     ) -> bytes:
         c = _load_pqc_primitives()
-        if not isinstance(envelope, dict) or envelope.get("alg") != PQC_E2EE_ALG:
+        if not isinstance(envelope, dict):
+            raise ValueError("Invalid PQC E2EE envelope: expected JSON object.")
+        unexpected_keys = sorted(set(envelope.keys()) - PQC_E2EE_ALLOWED_KEYS)
+        if unexpected_keys:
+            raise ValueError(f"Unexpected top-level keys in PQC E2EE envelope: {unexpected_keys}")
+        ver = envelope.get("version")
+        if type(ver) is not int or ver != 1:
+            raise ValueError(f"Unsupported PQC E2EE envelope version: {ver!r}")
+        if envelope.get("alg") != PQC_E2EE_ALG:
             raise ValueError("Unsupported PQC E2EE envelope.")
         eph_x_raw = _b64d(envelope.get("ephemeral_x25519_pk", ""))
         kem_ct = _b64d(envelope.get("mlkem768_ct", ""))
@@ -454,11 +523,15 @@ class ServerPqcIdentity:
             if len(existing) >= 32:
                 return existing
         fresh = secrets.token_hex(32)
-        seed_file.write_text(fresh, encoding="utf-8")
+        tmp = seed_file.with_suffix(".tmp")
+        fd = os.open(str(tmp), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(fresh)
         try:
-            os.chmod(seed_file, 0o600)
+            os.chmod(tmp, 0o600)
         except OSError:
             pass
+        os.replace(tmp, seed_file)
         return fresh
 
     def public_kem_document(self) -> Dict[str, Any]:

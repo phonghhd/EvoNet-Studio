@@ -1,16 +1,53 @@
 export type ToastKind = "info" | "ok" | "warn" | "error";
 
-function mergeHeaders(extra: Record<string, string> = {}): Record<string, string> {
-  return {
+function hasHeaderCaseInsensitive(headers: Record<string, string>, name: string): boolean {
+  const target = name.toLowerCase();
+  return Object.keys(headers).some((k) => k.toLowerCase() === target);
+}
+
+export function mergeHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  const hdrs: Record<string, string> = {
     "X-Requested-With": "XMLHttpRequest",
     ...extra,
   };
+  const tok = typeof window !== "undefined" ? String(window.evoApp?.getEntToken?.() || "").trim() : "";
+  if (tok && !hasHeaderCaseInsensitive(hdrs, "authorization") && !hasHeaderCaseInsensitive(hdrs, "x-api-key")) {
+    hdrs.Authorization = `Bearer ${tok}`;
+  }
+  return hdrs;
 }
 
-function handleUnauthorized(status: number): void {
+function handleUnauthorized(status: number, extra: Record<string, string> = {}): void {
+  if (hasHeaderCaseInsensitive(extra, "x-api-key")) return;
   if (status === 401 && window.evoEdition === "Enterprise" && window.evoApp?.requireLogin) {
     window.evoApp.requireLogin();
   }
+}
+
+export function humanizeError(rawMsg: string, status: number): string {
+  const s = String(rawMsg || "").trim();
+  const low = s.toLowerCase();
+  if (low.includes("admin role required")) {
+    return "Chức năng này chỉ dành cho Quản trị viên (Admin).";
+  }
+  if (low.includes("is read-only and cannot invoke")) {
+    return "Tài khoản vai trò Viewer chỉ có quyền xem, không thể thực hiện thao tác thay đổi dữ liệu.";
+  }
+  if (low.includes("enterprise sso bearer token required")) {
+    return "Vui lòng đăng nhập Enterprise SSO để tiếp tục.";
+  }
+  if (low.includes("license user limit reached")) {
+    return s.replace("License user limit reached", "Đã đạt giới hạn tài khoản của gói bản quyền");
+  }
+  if (low.includes("license tenant limit reached")) {
+    return s.replace("License tenant limit reached", "Đã đạt giới hạn Tenant của gói bản quyền");
+  }
+  if (s) return s;
+  if (status === 401) return "Phiên đăng nhập đã hết hạn hoặc thiếu xác thực (HTTP 401).";
+  if (status === 403) return "Bạn không có quyền thực hiện thao tác này (HTTP 403).";
+  if (status === 429) return "Quá nhiều yêu cầu trong thời gian ngắn, vui lòng thử lại sau (HTTP 429).";
+  if (status >= 500) return `Lỗi máy chủ nội bộ (HTTP ${status}). Vui lòng thử lại.`;
+  return `Lỗi yêu cầu (HTTP ${status})`;
 }
 
 async function extractError(res: Response): Promise<Error> {
@@ -35,7 +72,7 @@ async function extractError(res: Response): Promise<Error> {
   } catch {
     // ignore read failures
   }
-  const err = new Error(raw || `HTTP ${res.status}`);
+  const err = new Error(humanizeError(raw, res.status));
   (err as Error & { status?: number }).status = res.status;
   return err;
 }

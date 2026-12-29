@@ -18,6 +18,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -42,6 +43,8 @@ class ComputeWorkerDaemon:
         role: Optional[str] = None,
         work_dir: Optional[Path] = None,
         poll_interval: float = 2.0,
+        heartbeat_interval: float = 30.0,
+        device_id: Optional[int] = None,
     ) -> None:
         self.queue = queue
         self.role = (role or os.environ.get("EVONET_WORKER_ROLE") or "compute_worker").strip().lower()
@@ -51,6 +54,8 @@ class ComputeWorkerDaemon:
         self.work_dir = Path(work_dir or os.environ.get("EVONET_DATA_DIR", "data")).resolve()
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self.poll_interval = max(0.1, float(poll_interval))
+        self.heartbeat_interval = max(0.05, float(heartbeat_interval))
+        self.device_id = device_id
         self._stop = False
 
     def supported_accelerators(self) -> List[str]:
@@ -87,6 +92,30 @@ class ComputeWorkerDaemon:
             ) from exc
         return resolved
 
+    def _resolve_device_id(self, spec: Dict[str, Any]) -> Optional[int]:
+        """Resolve multi-GPU device index from job spec, explicit worker device_id, EVONET_WORKER_DEVICE_ID, or topology."""
+        if not self.topology.has_accelerator:
+            return None
+        available = [int(d.index) for d in (self.topology.devices or [])]
+        candidates: List[Any] = [
+            spec.get("device_id"),
+            self.device_id,
+            os.environ.get("EVONET_WORKER_DEVICE_ID"),
+        ]
+        for raw in candidates:
+            if raw is None or str(raw).strip() == "":
+                continue
+            try:
+                parsed = int(str(raw).strip())
+            except ValueError:
+                continue
+            if parsed < 0:
+                continue
+            if available and parsed not in available:
+                return available[parsed % len(available)]
+            return parsed
+        return available[0] if available else 0
+
     def _run_training_subprocess(self, job_id: str, spec: Dict[str, Any]) -> Dict[str, Any]:
         eff_spec = dict(spec)
         eff_spec.setdefault("accelerator_backend", self.topology.primary_backend.value)
@@ -106,7 +135,7 @@ class ComputeWorkerDaemon:
         spec_file = out_dir / f".cluster_spec_{job_id}.json"
         spec_file.write_text(json.dumps(eff_spec, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        dev_id: Optional[int] = 0 if self.topology.has_accelerator else None
+        dev_id: Optional[int] = self._resolve_device_id(eff_spec)
         iso_env = build_device_isolation_env(self.topology.primary_backend, dev_id)
         repo_root = str(Path(__file__).resolve().parents[2])
         worker_env = dict(os.environ)
@@ -162,6 +191,21 @@ class ComputeWorkerDaemon:
 
         job_id = str(claimed["job_id"])
         spec = dict(claimed.get("spec") or {})
+        hb_stop = threading.Event()
+
+        def _hb_loop() -> None:
+            while not hb_stop.wait(self.heartbeat_interval):
+                try:
+                    self.send_heartbeat()
+                except Exception:
+                    pass
+
+        hb_thread = threading.Thread(
+            target=_hb_loop,
+            name=f"evonet-worker-hb-{job_id[:16]}",
+            daemon=True,
+        )
+        hb_thread.start()
         try:
             res = self._run_training_subprocess(job_id, spec)
             self.queue.complete_job(job_id, res)
@@ -169,6 +213,9 @@ class ComputeWorkerDaemon:
         except Exception as exc:
             self.queue.fail_job(job_id, str(exc))
             return {"job_id": job_id, "status": "failed", "worker_id": self.worker_id, "error": str(exc)}
+        finally:
+            hb_stop.set()
+            hb_thread.join(timeout=2.0)
 
     def run_forever(self, *, once: bool = False) -> int:
         if once:

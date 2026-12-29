@@ -330,6 +330,7 @@ POSTGRES_HA_MIGRATIONS: Sequence[SchemaMigration] = (
                 key_hash TEXT PRIMARY KEY,
                 key_prefix TEXT NOT NULL,
                 department TEXT NOT NULL DEFAULT 'General',
+                owner TEXT NOT NULL DEFAULT 'admin',
                 tenant_id TEXT,
                 quota BIGINT NOT NULL DEFAULT 1000000,
                 used BIGINT NOT NULL DEFAULT 0,
@@ -395,6 +396,7 @@ POSTGRES_HA_MIGRATIONS: Sequence[SchemaMigration] = (
         version=2,
         name="v2_ha_performance_indexes",
         statements=(
+            "ALTER TABLE evonet_api_keys ADD COLUMN IF NOT EXISTS owner TEXT NOT NULL DEFAULT 'admin'",
             "CREATE INDEX IF NOT EXISTS idx_evonet_usage_ts ON evonet_usage_events (ts)",
             "CREATE INDEX IF NOT EXISTS idx_evonet_usage_tenant_ts ON evonet_usage_events (tenant_id, ts)",
             "CREATE INDEX IF NOT EXISTS idx_evonet_audit_ts ON evonet_audit_chain (ts)",

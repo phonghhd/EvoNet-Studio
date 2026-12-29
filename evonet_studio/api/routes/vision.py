@@ -30,21 +30,104 @@ from evonet_studio.services.vision_service import (
     StudioMultimodalStore,
     analyze_document_file,
     has_framework_vision_v314,
+    list_vision_models,
     load_sanitized_rgb_from_bytes,
+    pull_vision_model,
     redact_image_pii_bytes,
 )
 
 _ALLOWED_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"})
+_RESERVED_ADMIN_TENANTS = frozenset({"global", "org_admin"})
 
 
-def _resolve_tenant_id(request: Request) -> str:
-    """Resolve active tenant_id from Enterprise RBAC state (`request.state.user`) or default to 'global' in OSS."""
+def _sanitize_header_tenant_id(request: Request, raw_tid: str) -> str:
+    tenant_mgr = getattr(request.app.state, "tenant_manager", None)
+    if tenant_mgr is not None and hasattr(tenant_mgr, "sanitize_tenant_id"):
+        try:
+            return str(tenant_mgr.sanitize_tenant_id(raw_tid))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    import re
+
+    clean = str(raw_tid or "").strip()
+    if not clean or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", clean):
+        raise HTTPException(status_code=400, detail=f"Invalid tenant_id '{raw_tid}'.")
+    return clean
+
+
+def _resolve_tenant_id(request: Request, *, allow_unbound_read: bool = False) -> Optional[str]:
+    """Resolve and strictly enforce tenant isolation for Multimodal `.vaidb`.
+
+    - Enterprise edition: NEVER falls back to shared `"global"`. Validates `X-EvoNet-Tenant-Id`
+      against tenant membership / admin privileges, falls back to authenticated user's bound
+      `tenant_id`, scopes unbound `admin` requests to isolated `"org_admin"`, and fails closed
+      with HTTP `403` for any non-admin user lacking an authorized tenant binding.
+    - Open-Source edition: falls back to `"global"`.
+    """
+    edition = str(getattr(request.app.state, "edition", "") or "").strip().lower()
+    is_enterprise = edition == "enterprise"
     ent_user = getattr(request.state, "user", None) or getattr(request.state, "enterprise_user", None)
-    if isinstance(ent_user, dict):
-        tid = str(ent_user.get("tenant_id") or "").strip()
-        if tid:
-            return tid
-    return "global"
+
+    if not is_enterprise:
+        if isinstance(ent_user, dict):
+            tid = str(ent_user.get("tenant_id") or "").strip()
+            if tid:
+                return tid
+        return "global"
+
+    if not isinstance(ent_user, dict) or not str(ent_user.get("username") or "").strip():
+        raise HTTPException(status_code=401, detail="Enterprise authentication required.")
+
+    username = str(ent_user.get("username") or "").strip()
+    role = str(ent_user.get("role") or "viewer").strip().lower()
+    gw = getattr(request.app.state, "enterprise_gateway", None)
+    hdr_tid = (request.headers.get("X-EvoNet-Tenant-Id") or "").strip()
+
+    if hdr_tid:
+        clean_tid = _sanitize_header_tenant_id(request, hdr_tid)
+        if gw is not None and hasattr(gw, "is_tenant_deleted") and gw.is_tenant_deleted(clean_tid):
+            raise HTTPException(status_code=404, detail=f"Tenant '{clean_tid}' has been deleted.")
+        if role != "admin":
+            if clean_tid.lower() in _RESERVED_ADMIN_TENANTS:
+                raise HTTPException(status_code=403, detail=f"Access denied to tenant '{clean_tid}'.")
+            if gw is not None and hasattr(gw, "user_can_access_tenant"):
+                if not gw.user_can_access_tenant(username, role, clean_tid):
+                    raise HTTPException(status_code=403, detail=f"Access denied to tenant '{clean_tid}'.")
+            else:
+                allowed = set(ent_user.get("tenants") or [])
+                if ent_user.get("tenant_id"):
+                    allowed.add(str(ent_user.get("tenant_id")))
+                if clean_tid not in allowed:
+                    raise HTTPException(status_code=403, detail=f"Access denied to tenant '{clean_tid}'.")
+        return clean_tid
+
+    bound_tid = str(ent_user.get("tenant_id") or "").strip()
+    if not bound_tid and gw is not None and hasattr(gw, "list_user_tenants"):
+        try:
+            active = [
+                str(t).strip()
+                for t in gw.list_user_tenants(username)
+                if str(t or "").strip() and not (hasattr(gw, "is_tenant_deleted") and gw.is_tenant_deleted(str(t).strip()))
+            ]
+            if active:
+                bound_tid = active[0]
+        except Exception:
+            bound_tid = ""
+
+    if bound_tid:
+        if role != "admin" and bound_tid.lower() in _RESERVED_ADMIN_TENANTS:
+            raise HTTPException(status_code=403, detail="Enterprise user is not bound to an authorized tenant workspace.")
+        return bound_tid
+
+    if role == "admin":
+        return "org_admin"
+
+    if allow_unbound_read:
+        return None
+    raise HTTPException(
+        status_code=403,
+        detail="Enterprise user is not bound to any tenant workspace. Specify an authorized X-EvoNet-Tenant-Id header or ask Admin to grant tenant membership.",
+    )
 
 
 def build_vision_router(rctx: StudioRouteContext) -> APIRouter:
@@ -82,12 +165,13 @@ def build_vision_router(rctx: StudioRouteContext) -> APIRouter:
             pass
 
         indexed_count = 0
-        tenant_id = _resolve_tenant_id(request)
-        try:
-            with StudioMultimodalStore(_multimodal_db_path(), tenant_id=tenant_id) as mm:
-                indexed_count = mm.count()
-        except Exception:
-            indexed_count = 0
+        tenant_id = _resolve_tenant_id(request, allow_unbound_read=True)
+        if tenant_id:
+            try:
+                with StudioMultimodalStore(_multimodal_db_path(), tenant_id=tenant_id) as mm:
+                    indexed_count = mm.count()
+            except Exception:
+                indexed_count = 0
 
         return {
             "available": True,
@@ -111,6 +195,7 @@ def build_vision_router(rctx: StudioRouteContext) -> APIRouter:
     ) -> Dict[str, Any]:
         """Analyze scanned Vietnamese documents: CDR + Auto-Deskew + BFS Layout + OCR + optional Decree 13 Shield."""
         safe_name, ext, raw = await _read_image_upload(file)
+        models_dir = studio_engine.config.data_dir / "vision_models"
 
         def _run() -> Dict[str, Any]:
             tmp_path: Optional[Path] = None
@@ -123,6 +208,7 @@ def build_vision_router(rctx: StudioRouteContext) -> APIRouter:
                     safe_name=safe_name,
                     auto_deskew=bool(auto_deskew),
                     mask_visual_pii=bool(mask_visual_pii),
+                    models_dir=models_dir,
                 )
             finally:
                 if tmp_path is not None:
@@ -148,6 +234,7 @@ def build_vision_router(rctx: StudioRouteContext) -> APIRouter:
         if method not in ("pixelate", "gaussian", "box"):
             raise HTTPException(status_code=400, detail="method must be 'pixelate', 'gaussian', or 'box'.")
         safe_name, ext, raw = await _read_image_upload(file)
+        models_dir = studio_engine.config.data_dir / "vision_models"
 
         try:
             png_bytes, bao_cao = await anyio.to_thread.run_sync(
@@ -160,6 +247,7 @@ def build_vision_router(rctx: StudioRouteContext) -> APIRouter:
                     mask_qr=bool(mask_qr),
                     method=method,
                     block_size=int(block_size),
+                    models_dir=models_dir,
                 )
             )
         except ValueError as exc:
@@ -260,5 +348,46 @@ def build_vision_router(rctx: StudioRouteContext) -> APIRouter:
         with StudioMultimodalStore(_multimodal_db_path(), tenant_id=tenant_id) as mm:
             deleted = mm.delete(clean_id)
             return {"tenant_id": tenant_id, "doc_id": clean_id, "deleted": deleted}
+
+    @router.get("/api/vision/models")
+    def api_vision_models() -> Dict[str, Any]:
+        """List 1-Click Vision ONNX Hub presets (YuNet, SCRFD, DocLayout-YOLO, VietOCR ONNX) & cache status."""
+        models_dir = studio_engine.config.data_dir / "vision_models"
+        items = list_vision_models(models_dir)
+        return {
+            "models_dir": str(models_dir),
+            "count": len(items),
+            "installed_count": sum(1 for it in items if it.get("da_tai_cuc_bo")),
+            "models": items,
+        }
+
+    @router.post("/api/vision/models/pull")
+    async def api_vision_models_pull(
+        preset: str = Form(...),
+        dry_run: bool = Form(False),
+        force: bool = Form(False),
+        hf_token: Optional[str] = Form(None),
+    ) -> Dict[str, Any]:
+        """Download a pinned-SHA256 Edge Vision ONNX model into Studio's local models directory."""
+        if studio_engine.config.offline_mode and not bool(dry_run):
+            raise HTTPException(
+                status_code=403,
+                detail="Blocked: downloading Vision ONNX models is disabled in offline air-gapped mode.",
+            )
+        models_dir = studio_engine.config.data_dir / "vision_models"
+        try:
+            return await anyio.to_thread.run_sync(
+                lambda: pull_vision_model(
+                    preset,
+                    models_dir,
+                    dry_run=bool(dry_run),
+                    force=bool(force),
+                    hf_token=hf_token or None,
+                )
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Failed to download Vision ONNX preset '{preset}': {exc}")
 
     return router

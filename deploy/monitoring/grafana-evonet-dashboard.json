@@ -2,37 +2,91 @@
   "uid": "evonet-studio-prod-v3",
   "title": "EvoNet-Studio Pro — Production LLMOps & Multi-Accelerator Observability",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 3,
   "refresh": "15s",
   "tags": ["evonet-studio", "llmops", "gpu", "tpu", "production"],
   "panels": [
     {
       "id": 1,
       "type": "stat",
-      "title": "Total API Requests",
+      "title": "Total Gateway Requests (30d)",
       "gridPos": {"x": 0, "y": 0, "w": 6, "h": 4},
-      "targets": [{"expr": "evonet_requests_total", "legendFormat": "Requests"}]
+      "targets": [{"expr": "evonet_gateway_requests_total", "legendFormat": "Gateway Requests"}]
     },
     {
       "id": 2,
       "type": "stat",
-      "title": "Error Rate (%)",
+      "title": "Total Gateway Tokens (30d)",
       "gridPos": {"x": 6, "y": 0, "w": 6, "h": 4},
-      "targets": [{"expr": "100 * (evonet_errors_total / clamp_min(evonet_requests_total, 1))", "legendFormat": "Error %"}]
+      "targets": [{"expr": "evonet_gateway_tokens_total", "legendFormat": "Tokens"}]
     },
     {
       "id": 3,
-      "type": "timeseries",
-      "title": "Inference & API Latency (ms)",
-      "gridPos": {"x": 0, "y": 4, "w": 12, "h": 8},
-      "targets": [{"expr": "evonet_latency_avg_ms", "legendFormat": "Avg Latency (ms)"}]
+      "type": "stat",
+      "title": "Audit Hash-Chain Integrity",
+      "gridPos": {"x": 12, "y": 0, "w": 6, "h": 4},
+      "targets": [{"expr": "evonet_audit_chain_valid", "legendFormat": "Chain Valid (1=OK)"}]
     },
     {
       "id": 4,
+      "type": "stat",
+      "title": "Studio Process Uptime (s)",
+      "gridPos": {"x": 18, "y": 0, "w": 6, "h": 4},
+      "targets": [{"expr": "evonet_studio_uptime_seconds", "legendFormat": "Uptime (s)"}]
+    },
+    {
+      "id": 5,
       "type": "timeseries",
-      "title": "Streaming & RAG Throughput",
+      "title": "Gateway Request & Token Volume",
+      "gridPos": {"x": 0, "y": 4, "w": 12, "h": 8},
+      "targets": [
+        {"expr": "evonet_gateway_requests_total", "legendFormat": "Requests"},
+        {"expr": "evonet_gateway_tokens_total", "legendFormat": "Tokens"}
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Process Uptime & Audit Chain Health",
       "gridPos": {"x": 12, "y": 4, "w": 12, "h": 8},
-      "targets": [{"expr": "rate(evonet_requests_total[5m])", "legendFormat": "Req/sec"}]
+      "targets": [
+        {"expr": "evonet_studio_uptime_seconds", "legendFormat": "Uptime (s)"},
+        {"expr": "evonet_audit_chain_valid", "legendFormat": "Audit Chain Valid"},
+        {"expr": "evonet_audit_chain_entries_total", "legendFormat": "Audit Entries"}
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "FinOps Spend (USD) & Semantic Cache Hits",
+      "gridPos": {"x": 0, "y": 12, "w": 12, "h": 8},
+      "targets": [
+        {"expr": "evonet_gateway_cost_usd_total", "legendFormat": "Gateway Cost USD (30d)"},
+        {"expr": "evonet_gpu_cost_usd_total", "legendFormat": "GPU Training Cost USD"},
+        {"expr": "evonet_gateway_cache_hits_total", "legendFormat": "Semantic Cache Hits"}
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Active Enterprise Tenants & Background Jobs",
+      "gridPos": {"x": 12, "y": 12, "w": 12, "h": 8},
+      "targets": [
+        {"expr": "evonet_tenants_total", "legendFormat": "Active Tenants"},
+        {"expr": "evonet_jobs_total", "legendFormat": "Jobs ({{status}})"}
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "EvoNet Anti-Agent Defense Shield (On-Premise)",
+      "gridPos": {"x": 0, "y": 20, "w": 24, "h": 8},
+      "targets": [
+        {"expr": "evonet_agent_defense_blocks_total", "legendFormat": "Blocked Requests"},
+        {"expr": "evonet_agent_defense_canary_hits_total", "legendFormat": "Canary / Honeypot Hits"},
+        {"expr": "evonet_agent_defense_rag_injections_total", "legendFormat": "RAG Indirect Injections"},
+        {"expr": "evonet_agent_defense_mcp_blocks_total", "legendFormat": "MCP Tool-Chain Blocks"}
+      ]
     }
   ]
 }

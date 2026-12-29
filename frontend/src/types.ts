@@ -194,6 +194,14 @@ declare global {
       requireLogin: () => void;
       syncSession: () => Promise<boolean>;
       openAccountModal: (tab?: string) => Promise<void>;
+      getEntToken?: () => string;
+    };
+    evoI18n?: {
+      LANGUAGES?: ReadonlyArray<{ code: string; short: string; flag: string; name: string }>;
+      DICT?: Record<string, Partial<Record<LangCode, string>>>;
+      getLang?: () => string;
+      setLang?: (code: string) => string;
+      t?: (key: string, fallback?: string) => string;
     };
     evoUI?: {
       mountUnifiedWorkspace: (container: HTMLElement, bridge?: StudioBridge) => void;
